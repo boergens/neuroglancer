@@ -1,0 +1,251 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Serve the viewer, Precomputed metadata, and multiplexed reads on loopback."""
+
+import asyncio
+import json
+import logging
+import re
+import struct
+import sys
+import urllib.parse
+from collections import defaultdict
+from pathlib import Path
+
+import tornado.httpserver
+import tornado.netutil
+import tornado.web
+import tornado.websocket
+
+from .layout import FORMAT, MAX_PENDING
+from .reader import Reader
+
+LOG = logging.getLogger(__name__)
+
+
+class LocalOnly:
+    def prepare(self):
+        if self.request.host != self.settings["local_host"]:
+            raise tornado.web.HTTPError(403)
+        origin = self.request.headers.get("Origin")
+        if origin and origin != "http://" + self.request.host:
+            raise tornado.web.HTTPError(403)
+        self.set_header("Cross-Origin-Resource-Policy", "same-origin")
+        self.set_header("X-Content-Type-Options", "nosniff")
+
+    @property
+    def reader(self) -> Reader:
+        return self.settings["reader"]
+
+
+class Viewer(LocalOnly, tornado.web.StaticFileHandler):
+    pass
+
+
+class Start(LocalOnly, tornado.web.RequestHandler):
+    def get(self):
+        layout = self.reader.index.layout
+        state = {
+            "layers": [
+                {
+                    "name": "image",
+                    "type": "image",
+                    "opacity": 1,
+                    "source": f"precomputed://http://{self.request.host}/volume/{self.reader.dataset_id}",
+                },
+            ],
+            "layout": "4panel" if len(layout.views) == 3 else layout.views[0],
+            "dimensions": {axis: [layout.voxel_nm * 1e-9, "m"] for axis in "xyz"},
+            "position": [x // 2 + 0.5 for x in layout.size],
+            "crossSectionScale": 1,
+            "crossSectionBackgroundColor": "#000000",
+            "showDefaultAnnotations": False,
+            "concurrentDownloads": layout.batch_limit,
+        }
+        self.redirect("/viewer/index.html#!" + urllib.parse.quote(json.dumps(state)))
+
+
+class Info(LocalOnly, tornado.web.RequestHandler):
+    def get(self, mode):
+        layout = self.reader.index.layout
+        info = layout.info()
+        if mode == "volume":
+            info[FORMAT] = {
+                "grid": layout.grid,
+                "blockSize": layout.block_size,
+                "views": layout.views,
+                "io": "direct" if self.reader.direct else "buffered",
+                "simulation": self.reader.simulation,
+                "devices": self.reader.devices,
+                "diskBytes": self.reader.index.lengths,
+            }
+        self.set_header("Cache-Control", "no-store")
+        self.write(info)
+
+
+class Stats(LocalOnly, tornado.web.RequestHandler):
+    def get(self):
+        self.set_header("Cache-Control", "no-store")
+        self.write(self.reader.stats())
+
+
+class PrecomputedTile(LocalOnly, tornado.web.RequestHandler):
+    """Also allow ordinary untuned Precomputed clients to open the same data."""
+
+    async def get(self, level, key):
+        index = self.reader.index
+        level = int(level)
+        if level >= len(index.sizes):
+            raise tornado.web.HTTPError(404)
+        bounds = [tuple(map(int, pair.split("-"))) for pair in key.split("_")]
+        for i, view in enumerate(index.layout.views):
+            shape = index.layout.chunk_shape(view)
+            if all(
+                start % step == 0 and start < end == min(start + step, size)
+                for (start, end), step, size in zip(bounds, shape, index.sizes[level])
+            ):
+                position = tuple(a // t for (a, _), t in zip(bounds, shape))
+                tile = index.tile(level, i, position)
+                (data,) = await self.reader.read(tile.block, [tile])
+                self.set_header("Cache-Control", "no-store")
+                self.set_header("Content-Type", "application/octet-stream")
+                self.finish(bytes(data))
+                return
+        raise tornado.web.HTTPError(404)
+
+
+def requests(index, entries):
+    """Group tiles into at most one read per physical plane block."""
+    groups = defaultdict(list)
+    if not isinstance(entries, list) or len(entries) > index.layout.batch_limit:
+        raise ValueError("Invalid batch size")
+    seen = set()
+    for entry in entries:
+        if (
+            not isinstance(entry, list)
+            or len(entry) != 6
+            or not all(type(v) is int and 0 <= v <= 0xFFFFFFFF for v in entry)
+        ):
+            raise ValueError("Invalid request")
+        key, level, view, x, y, z = entry
+        if key in seen:
+            raise ValueError("Repeated id")
+        seen.add(key)
+        tile = index.tile(level, view, (x, y, z))
+        groups[tile.block].append((key, tile))
+    return groups
+
+
+class Tiles(LocalOnly, tornado.websocket.WebSocketHandler):
+    def open(self):
+        self.set_nodelay(True)
+        self.pending = {}
+
+    def on_message(self, message):
+        try:
+            msg = json.loads(message)
+            if not isinstance(msg, dict):
+                raise ValueError("Expected an object")
+            cancel = msg.get("cancel", [])
+            if (
+                not isinstance(cancel, list)
+                or len(cancel) > MAX_PENDING
+                or any(type(k) is not int or not 0 <= k <= 0xFFFFFFFF for k in cancel)
+            ):
+                raise ValueError("Invalid cancellation")
+            for key in cancel:
+                job = self.pending.pop(key, None)
+                if job is not None:
+                    task, keys = job
+                    keys.remove(key)
+                    if not keys:
+                        task.cancel()
+            entries = msg.get("read", [])
+            groups = requests(self.reader.index, entries)
+            if len(self.pending) + len(
+                entries
+            ) > self.reader.index.layout.batch_limit or any(
+                entry[0] in self.pending for entry in entries
+            ):
+                raise ValueError("Too many outstanding requests or duplicate ids")
+            for block, tiles in groups.items():
+                keys = {key for key, _ in tiles}
+                job = (asyncio.create_task(self.reply(block, tiles, keys)), keys)
+                for key in keys:
+                    self.pending[key] = job
+        except (TypeError, ValueError, RecursionError):
+            self.close(code=1008, reason="Invalid tile request")
+
+    async def reply(self, block, entries, keys):
+        try:
+            chunks = await self.reader.read(block, [tile for _, tile in entries])
+            # Each spindle can reply immediately, independently of all others.
+            parts = []
+            for (key, _), data in zip(entries, chunks):
+                if key in keys:
+                    parts.extend((struct.pack("<II", key, len(data)), data))
+            if parts:
+                await self.write_message(b"".join(parts), binary=True)
+        except tornado.websocket.WebSocketClosedError:
+            pass
+        except OSError:
+            LOG.exception("Disk read failed")
+            self.close(code=1011, reason="Disk read failed")
+        finally:
+            for key in keys:
+                self.pending.pop(key, None)
+
+    def on_close(self):
+        for task, _ in getattr(self, "pending", {}).values():
+            task.cancel()
+
+
+def listen(reader: Reader, viewer_dir: Path, port=0):
+    if not (viewer_dir / "index.html").is_file():
+        raise FileNotFoundError("Viewer missing. Run npm run build first.")
+    sockets = tornado.netutil.bind_sockets(port, address="127.0.0.1")
+    host = f"127.0.0.1:{sockets[0].getsockname()[1]}"
+    token = re.escape(reader.dataset_id)
+    app = tornado.web.Application(
+        [
+            (r"/", Start),
+            (r"/viewer/(.*)", Viewer, {"path": str(viewer_dir.resolve())}),
+            (rf"/(volume|stock)/{token}/info", Info),
+            (rf"/volume/{token}/tiles", Tiles),
+            (rf"/volume/{token}/stats", Stats),
+            (
+                rf"/(?:volume|stock)/{token}/([0-9]{{1,3}})/([0-9]{{1,10}}-[0-9]{{1,10}}_[0-9]{{1,10}}-[0-9]{{1,10}}_[0-9]{{1,10}}-[0-9]{{1,10}})",
+                PrecomputedTile,
+            ),
+        ],
+        reader=reader,
+        local_host=host,
+        websocket_max_message_size=256 << 10,
+        log_function=lambda handler: None,
+    )
+    server = tornado.httpserver.HTTPServer(app, max_body_size=256 << 10)
+    server.add_sockets(sockets)
+    return server, f"http://{host}/"
+
+
+async def serve(folder, viewer_dir, port, direct, simulation):
+    reader = Reader(folder, direct=direct, simulation=simulation)
+    try:
+        if reader.devices < len(reader.disks):
+            print(
+                f"Only {reader.devices} filesystem device(s) for {len(reader.disks)} stripes. "
+                "Use independent drives to get parallel seeks.",
+                file=sys.stderr,
+            )
+        if simulation != "none":
+            print(
+                f"Modeling {simulation} HDDs with a minimum service time per real read.",
+                file=sys.stderr,
+            )
+        server, url = listen(reader, viewer_dir, port)
+        print(url, flush=True)
+        try:
+            await asyncio.Event().wait()
+        finally:
+            server.stop()
+    finally:
+        reader.close()

@@ -92,6 +92,13 @@ export class ImageRenderLayer extends SliceViewVolumeRenderLayer<ShaderControlsB
   opacity: TrackableAlphaValue;
   blendMode: TrackableBlendModeValue;
   shaderControlState: ShaderControlState;
+
+  get opaqueGrayscale() {
+    return (
+      this.opacity.value === 1 &&
+      this.shaderControlState.fragmentMain.value === DEFAULT_FRAGMENT_MAIN
+    );
+  }
   constructor(
     multiscaleSource: MultiscaleVolumeChunkSource,
     options: ImageRenderLayerOptions,

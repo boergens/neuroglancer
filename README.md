@@ -1,3 +1,27 @@
+# Neuroglancer for local hard-drive arrays
+
+This fork adds fast random jumps through isotropic 8-bit image volumes. It packs 20 nm data into multiscale XY, XZ and YZ sections, groups visible tiles into contiguous reads and runs those reads in parallel on independent drives. Click **HDD** in the toolbar to size an array for your data and viewport, edit the drive assumptions, or **Time 48 jumps** on a local pack.
+
+The goal is a complete image within 30 ms. This is a hardware-dependent target. The [setup and measurements guide](hdd/README.md) covers the timing model, drive layout, measured results and limits. The upstream web demo below runs the original viewer.
+
+Try the planner with Node 24, even before installing dependencies.
+
+```sh
+node hdd/plan.mjs --size 10000x10000x10000 --views xy,xz,yz --panel 960x540
+```
+
+Build the viewer and open a small generated volume on Linux or macOS. Open the local URL printed by the last command.
+
+```sh
+npm ci
+npm run build
+python3 -m venv build/hdd-env
+. build/hdd-env/bin/activate
+python -m pip install -r hdd/requirements.txt
+python -m hdd demo build/demo --grid 1x1
+python -m hdd serve build/demo
+```
+
 ## Neuroglancer: Web-based volumetric data visualization
 
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)

@@ -41,6 +41,7 @@ import {
   VolumeChunkEncoding,
   VolumeChunkSourceParameters,
 } from "#src/datasource/precomputed/base.js";
+import { DiskConnection } from "#src/datasource/precomputed/hdd.js";
 import type {
   ShardedKvStore,
   ShardInfo,
@@ -114,6 +115,15 @@ export class PrecomputedVolumeChunkSource extends WithParameters(
   VolumeChunkSourceParameters,
 ) {
   chunkDecoder = chunkDecoders.get(this.parameters.encoding)!;
+  lowLatency = this.parameters.disk !== undefined;
+  private disk =
+    this.parameters.disk &&
+    this.registerDisposer(
+      this.chunkManager.memoize.get(
+        { type: "precomputed:hdd", url: this.parameters.disk.url },
+        () => new DiskConnection(this.parameters.disk!.url),
+      ),
+    );
   kvStore = this.sharedKvStoreContext.kvStoreContext.getKvStore(
     this.parameters.url,
   );
@@ -133,6 +143,18 @@ export class PrecomputedVolumeChunkSource extends WithParameters(
   })();
 
   async download(chunk: VolumeChunk, signal: AbortSignal): Promise<void> {
+    if (this.disk !== undefined) {
+      this.computeChunkBounds(chunk);
+      const bytes = await this.disk.read(
+        this.parameters.disk!,
+        chunk.chunkGridPosition,
+        signal,
+      );
+      // A canceled chunk may have been recycled for a different coordinate.
+      signal.throwIfAborted();
+      await decodeRawChunk(chunk, signal, bytes);
+      return;
+    }
     const { shardedKvStore } = this;
     let readResponse: ReadResponse | undefined;
     if (shardedKvStore === undefined) {

@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: Apache-2.0
+
+import type { Size } from "#src/sliceview/spindle_plan.js";
+import type { Viewer } from "#src/viewer.js";
+
+export interface Sample {
+  elapsed: number;
+  service: number;
+  reads: number;
+  serial: number;
+  partial: boolean;
+}
+
+interface Counters {
+  reads: number[];
+  service_ms: number[];
+}
+
+export function percentile(samples: number[], fraction: number) {
+  const values = samples.slice().sort((a, b) => a - b);
+  return values[Math.ceil(fraction * values.length) - 1];
+}
+
+export function compareCounters(before: Counters, after: Counters) {
+  if (before.reads.length !== after.reads.length) {
+    throw new Error("The disk layout changed during the test.");
+  }
+  const counts = after.reads.map((n, i) => n - before.reads[i]);
+  return {
+    reads: counts.reduce((a, b) => a + b, 0),
+    serial: Math.max(...counts),
+    service: Math.max(
+      ...after.service_ms.map((n, i) => n - before.service_ms[i]),
+    ),
+  };
+}
+
+async function timeFrame(
+  viewer: Viewer,
+  position: Float32Array,
+  zoom: number,
+  signal: AbortSignal,
+) {
+  signal.throwIfAborted();
+  return await new Promise<{ elapsed: number; partial: boolean }>(
+    (resolve, reject) => {
+      const { display, gl } = viewer;
+      const pixel = new Uint8Array(4);
+      let partial = false;
+      const abort = () => {
+        cleanup();
+        reject(signal.reason);
+      };
+      const timeout = setTimeout(() => {
+        cleanup();
+        reject(
+          new Error("The viewer could not complete a frame within 10 seconds."),
+        );
+      }, 10000);
+      const cleanup = () => {
+        signal.removeEventListener("abort", abort);
+        clearTimeout(timeout);
+        stop();
+      };
+      const stop = display.updateFinished.add(() => {
+        if (!viewer.isReady()) {
+          partial = true;
+          return;
+        }
+        cleanup();
+        // Synchronize the GPU once per jump. The test is opt-in so ordinary
+        // navigation never blocks for a CPU readback.
+        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+        const elapsed = performance.now() - start;
+        if (gl.isContextLost()) reject(new Error("Lost the WebGL context."));
+        else resolve({ elapsed, partial });
+      });
+      signal.addEventListener("abort", abort, { once: true });
+      const start = performance.now();
+      viewer.crossSectionScale.value = zoom;
+      viewer.position.value = position;
+      display.scheduleRedraw();
+    },
+  );
+}
+
+export async function runJumps(
+  viewer: Viewer,
+  url: string,
+  size: Size,
+  levels: number,
+  count: number,
+  signal: AbortSignal,
+  progress: (n: number) => void,
+) {
+  const counters = async (): Promise<Counters> => {
+    const response = await fetch(url, {
+      mode: "same-origin",
+      cache: "no-store",
+      signal,
+    });
+    if (!response.ok) throw new Error("Disk counters unavailable.");
+    return response.json();
+  };
+  const savedPosition = viewer.position.value.slice();
+  const savedZoom = viewer.crossSectionScale.value;
+  if (!viewer.isReady() || savedPosition.length !== 3)
+    throw new Error("Wait for the volume to finish loading.");
+  const samples: Sample[] = [];
+  try {
+    let before = await counters();
+    for (let i = 0; i < count; ++i) {
+      // Include full-resolution and fractional zooms across the entire pyramid.
+      const level = i % 2 === 0 ? 0 : (i >> 1) % levels;
+      const zoom = i % 4 === 0 ? 1 : (0.7 + Math.random() * 0.66) * 2 ** level;
+      const position = Float32Array.from(
+        size,
+        (n) => Math.floor(Math.random() * n) + 0.5,
+      );
+      const frame = await timeFrame(viewer, position, zoom, signal);
+      const after = await counters();
+      samples.push({ ...frame, ...compareCounters(before, after) });
+      before = after;
+      progress(i + 1);
+    }
+  } finally {
+    if (
+      !viewer.wasDisposed &&
+      viewer.position.value.length === savedPosition.length
+    ) {
+      viewer.crossSectionScale.value = savedZoom;
+      viewer.position.value = savedPosition;
+      viewer.display.scheduleRedraw();
+    }
+  }
+  return samples;
+}

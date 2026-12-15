@@ -1,0 +1,220 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Command line interface for the local disk viewer."""
+
+import argparse
+import asyncio
+import json
+from contextlib import ExitStack
+from pathlib import Path
+
+import numpy as np
+
+from .layout import AXES, Index, Layout
+from .pack import pack
+from .reader import PROFILES
+from .server import serve
+
+
+def dimensions(text):
+    return tuple(int(v) for v in text.lower().split("x"))
+
+
+class TestPattern:
+    """Generate a reproducible dataset one cube at a time, without a source file."""
+
+    dtype = np.uint8
+
+    def __init__(self, size):
+        self.shape = size[::-1]
+
+    def __getitem__(self, selection):
+        z, y, x = [
+            np.arange(*s.indices(d)).astype(np.uint8)
+            for s, d in zip(selection, self.shape)
+        ]
+        return ((x * 7) ^ (y[:, None] * 11)) + z[:, None, None] * 13
+
+
+def open_source(args, stack):
+    path = args.source
+    if args.size:
+        source = np.memmap(path, mode="r", dtype=np.uint8, shape=args.size[::-1])
+        if source.nbytes != path.stat().st_size:
+            raise ValueError("Raw file size must equal X × Y × Z bytes")
+        return source
+    if path.suffix == ".npy":
+        return np.load(path, mmap_mode="r", allow_pickle=False)
+    if path.suffix.lower() in (".tif", ".tiff"):
+        import tifffile
+
+        return tifffile.memmap(path, mode="r")
+    if path.suffix.lower() in (".h5", ".hdf5"):
+        import h5py
+
+        f = stack.enter_context(h5py.File(path, "r"))
+        return f[args.array]
+    if (path / "info").is_file():
+        import tensorstore as ts
+
+        # Precomputed uses XYZC with a possibly nonzero origin.
+        store = ts.open(
+            {
+                "driver": "neuroglancer_precomputed",
+                "kvstore": {"driver": "file", "path": str(path.resolve()) + "/"},
+                "scale_index": 0,
+            },
+            open=True,
+        ).result()
+        if store.shape[3] != 1:
+            raise ValueError("Expected one image channel")
+        store = store[ts.d[:].translate_to[0]][:, :, :, 0].T
+
+        class TensorSource:
+            shape = tuple(store.shape)
+            dtype = store.dtype.numpy_dtype
+
+            def __getitem__(self, selection):
+                return store[selection].read().result()
+
+        return TensorSource()
+    if path.is_dir():
+        import zarr
+
+        source = zarr.open(path, mode="r")
+        return source[args.array] if args.array else source
+    raise ValueError(
+        "Use .npy, uncompressed TIFF, HDF5, Zarr, Precomputed or --size XxYxZ for raw files"
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="python -m hdd")
+    sub = parser.add_subparsers(required=True, dest="command")
+    for name in ("plan", "pack", "demo"):
+        p = sub.add_parser(name)
+        if name == "pack":
+            p.add_argument("source", type=Path, help="Input volume in ZYX order")
+            p.add_argument(
+                "--size", type=dimensions, help="Headerless raw input size XxYxZ"
+            )
+            p.add_argument("--array", default="", help="Array path inside HDF5 or Zarr")
+        else:
+            p.add_argument(
+                "--size", type=dimensions, default=(1024, 1024, 257), help="XxYxZ"
+            )
+        if name == "plan":
+            p.add_argument(
+                "--panel", type=dimensions, default=(1920, 1080), help="WxH pixels"
+            )
+        else:
+            p.add_argument("folder", type=Path)
+            p.add_argument(
+                "--drives",
+                nargs="+",
+                type=Path,
+                help="One directory per spindle, in grid order",
+            )
+            p.add_argument(
+                "--resume",
+                action="store_true",
+                help="Resume an interrupted pack of the same data",
+            )
+        p.add_argument(
+            "--grid",
+            type=dimensions,
+            default=(4, 3),
+            help="Spindles per view, e.g. 4x3",
+        )
+        p.add_argument(
+            "--block",
+            type=int,
+            default=1024,
+            help="Physical plane block side in voxels",
+        )
+        p.add_argument(
+            "--tile", type=int, default=256, help="Neuroglancer tile side in voxels"
+        )
+        p.add_argument(
+            "--views", type=lambda v: tuple(v.split(",")), default=tuple(AXES)
+        )
+        p.add_argument("--voxel-nm", type=float, default=20)
+    server = sub.add_parser("serve")
+    server.add_argument("folder", type=Path)
+    server.add_argument(
+        "--viewer",
+        type=Path,
+        default=Path(__file__).resolve().parents[1] / "dist/client",
+    )
+    server.add_argument("--port", type=int, default=0)
+    server.add_argument(
+        "--direct",
+        action="store_true",
+        help="Bypass the OS file cache with Linux O_DIRECT",
+    )
+    server.add_argument(
+        "--simulate",
+        choices=["none", *PROFILES, *(v + "-worst" for v in PROFILES)],
+        default="none",
+    )
+    args = parser.parse_args()
+
+    if args.command == "serve":
+        try:
+            asyncio.run(
+                serve(args.folder, args.viewer, args.port, args.direct, args.simulate)
+            )
+        except KeyboardInterrupt:
+            pass
+        return
+    with ExitStack() as stack:
+        source = (
+            open_source(args, stack)
+            if args.command == "pack"
+            else TestPattern(args.size)
+        )
+        layout = Layout(
+            tuple(source.shape[::-1]),
+            args.grid,
+            args.block,
+            args.tile,
+            args.views,
+            args.voxel_nm,
+        )
+        index = Index(layout)
+        print(
+            json.dumps(
+                {
+                    "size": layout.size,
+                    "spindles": layout.disks,
+                    "levels": len(index.sizes),
+                    "total_bytes": sum(index.lengths),
+                    "largest_spindle_bytes": max(index.lengths),
+                    **(index.bounds(*args.panel) if args.command == "plan" else {}),
+                },
+                indent=2,
+            ),
+            flush=True,
+        )
+        if args.command != "plan":
+            source_id = {"pattern": 1}
+            if args.command == "pack":
+                path = args.source.resolve()
+                stamp = path.stat()
+                source_id = {
+                    "path": str(path),
+                    "array": args.array,
+                    "size": stamp.st_size,
+                    "mtime_ns": stamp.st_mtime_ns,
+                }
+            pack(
+                source,
+                args.folder,
+                layout,
+                drives=args.drives,
+                resume=args.resume,
+                source_id=source_id,
+            )
+
+
+if __name__ == "__main__":
+    main()

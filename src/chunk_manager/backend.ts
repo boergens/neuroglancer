@@ -187,6 +187,7 @@ export class Chunk implements Disposable {
       this.queueManager.updateChunkState(this, ChunkState.SYSTEM_MEMORY);
     } else {
       this.queueManager.updateChunkState(this, ChunkState.SYSTEM_MEMORY_WORKER);
+      if (this.source!.lowLatency) this.queueManager.flushAfterBatch();
     }
   }
 
@@ -291,6 +292,8 @@ const numSourceQueueLevels = 2;
  */
 // eslint-disable-next-line @typescript-eslint/no-unsafe-declaration-merging
 export class ChunkSourceBase extends SharedObject {
+  // For sources where continuing a stale read delays the next visible one.
+  lowLatency = false;
   private listeners_ = new Map<string, ChunkStateListener[]>();
   chunks: Map<string, Chunk> = new Map<string, Chunk>();
   freeChunks: Chunk[] = new Array<Chunk>();
@@ -767,6 +770,19 @@ export class ChunkQueueManager extends SharedObjectCounterpart {
     }
   }
 
+  private flushPending = false;
+
+  flushAfterBatch() {
+    if (this.flushPending) return;
+    this.flushPending = true;
+    queueMicrotask(() => {
+      this.flushPending = false;
+      if (this.updatePending === null || this.wasDisposed) return;
+      clearTimeout(this.updatePending);
+      this.process();
+    });
+  }
+
   *chunkQueuesForChunk(chunk: Chunk) {
     switch (chunk.state) {
       case ChunkState.QUEUED:
@@ -882,6 +898,14 @@ export class ChunkQueueManager extends SharedObjectCounterpart {
 
   performChunkPriorityUpdate(chunk: Chunk) {
     if (
+      chunk.newPriorityTier === ChunkPriorityTier.RECENT &&
+      chunk.state === ChunkState.DOWNLOADING &&
+      chunk.source!.lowLatency
+    ) {
+      cancelChunkDownload(chunk);
+      this.updateChunkState(chunk, ChunkState.QUEUED);
+    }
+    if (
       chunk.priorityTier === chunk.newPriorityTier &&
       chunk.priority === chunk.newPriority
     ) {
@@ -940,6 +964,8 @@ export class ChunkQueueManager extends SharedObjectCounterpart {
     const promotionCandidates = this.gpuMemoryPromotionQueue.candidates();
     const evictionCandidates = this.gpuMemoryEvictionQueue.candidates();
     const capacity = this.gpuMemoryCapacity;
+    const updates: any[] = [];
+    const transfers: Transferable[] = [];
     while (true) {
       const promotionCandidate = promotionCandidates.next().value;
       if (promotionCandidate === undefined) {
@@ -959,8 +985,21 @@ export class ChunkQueueManager extends SharedObjectCounterpart {
       ) {
         break;
       }
-      this.copyChunkToGPU(promotionCandidate);
+      if (promotionCandidate.source!.lowLatency) {
+        ++this.gpuMemoryGeneration;
+        updates.push(this.gpuUpdate(promotionCandidate, transfers));
+      } else {
+        this.copyChunkToGPU(promotionCandidate);
+      }
       this.updateChunkState(promotionCandidate, ChunkState.GPU_MEMORY);
+    }
+    if (updates.length) {
+      // One worker message and one visible-chunks notification per batch.
+      this.rpc!.invoke(
+        "Chunk.uploadBatch",
+        { queue: this.rpcId, updates },
+        transfers,
+      );
     }
   }
 
@@ -992,22 +1031,28 @@ export class ChunkQueueManager extends SharedObjectCounterpart {
     });
   }
 
-  copyChunkToGPU(chunk: Chunk) {
-    ++this.gpuMemoryGeneration;
-    const rpc = this.rpc!;
+  private gpuUpdate(chunk: Chunk, transfers: Transferable[]) {
     if (chunk.state === ChunkState.SYSTEM_MEMORY) {
-      rpc.invoke("Chunk.update", {
+      return {
         id: chunk.key,
         source: chunk.source!.rpcId,
         state: ChunkState.GPU_MEMORY,
-      });
-    } else {
-      const msg: any = {};
-      const transfers: any[] = [];
-      chunk.serialize(msg, transfers);
-      msg.state = ChunkState.GPU_MEMORY;
-      rpc.invoke("Chunk.update", msg, transfers);
+      };
     }
+    const msg: any = {};
+    chunk.serialize(msg, transfers);
+    msg.state = ChunkState.GPU_MEMORY;
+    return msg;
+  }
+
+  copyChunkToGPU(chunk: Chunk) {
+    ++this.gpuMemoryGeneration;
+    const transfers: Transferable[] = [];
+    this.rpc!.invoke(
+      "Chunk.update",
+      this.gpuUpdate(chunk, transfers),
+      transfers,
+    );
   }
 
   moveChunkToFrontend(chunk: Chunk) {
@@ -1255,6 +1300,14 @@ export class ChunkManager extends SharedObjectCounterpart {
     }
   }
 
+  flushPriorities() {
+    if (this.updatePending !== null) {
+      clearTimeout(this.updatePending);
+      this.recomputeChunkPriorities_();
+    }
+    this.queueManager.flushAfterBatch();
+  }
+
   registerLayer(layer: ChunkRenderLayerBackend) {
     const generation = this.recomputeChunkPriorities.count;
     if (layer.chunkManagerGeneration !== generation) {
@@ -1348,6 +1401,11 @@ export class ChunkManager extends SharedObjectCounterpart {
     this.queueManager.scheduleUpdate();
   }
 }
+
+registerRPC("ChunkManager.flushPriorities", function (x) {
+  const manager = this.get(x.id) as ChunkManager | undefined;
+  manager?.flushPriorities();
+});
 
 /**
  * Mixin for adding a `parameters` member to a ChunkSource, and for registering the shared object

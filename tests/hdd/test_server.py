@@ -1,0 +1,198 @@
+# SPDX-License-Identifier: Apache-2.0
+
+import asyncio
+import json
+import os
+import struct
+import tempfile
+import unittest
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
+
+import numpy as np
+from tornado.httpclient import AsyncHTTPClient, HTTPRequest
+from tornado.websocket import websocket_connect
+
+from hdd.layout import FORMAT, Layout
+from hdd.pack import pack
+from hdd.reader import Reader
+from hdd.server import listen, requests
+
+
+def parse(data):
+    result = {}
+    offset = 0
+    while offset < len(data):
+        key, count = struct.unpack_from("<II", data, offset)
+        offset += 8
+        result[key] = data[offset : offset + count]
+        offset += count
+    return result
+
+
+class ServerTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.volume = np.random.default_rng(42).integers(
+            256, size=(5, 139, 295), dtype=np.uint8
+        )
+        self.layout = Layout((295, 139, 5), grid=(2, 1), block_size=128, tile_size=64)
+        self.manifest = pack(self.volume, self.root, self.layout)
+        (self.root / "viewer").mkdir()
+        (self.root / "viewer/index.html").write_text("hello")
+        self.reader = Reader(self.root, simulation="15k-worst")
+        self.addCleanup(self.reader.close)
+        self.server, self.url = listen(self.reader, self.root / "viewer")
+        self.addAsyncCleanup(self.server.close_all_connections)
+        self.addCleanup(self.server.stop)
+        self.base = self.url + "volume/" + self.reader.dataset_id + "/"
+        self.http = AsyncHTTPClient(force_instance=True)
+        self.addCleanup(self.http.close)
+
+    async def connect(self):
+        conn = await websocket_connect(
+            HTTPRequest(
+                self.base.replace("http://", "ws://") + "tiles",
+                headers={"Origin": self.url[:-1]},
+            )
+        )
+        self.addCleanup(conn.close)
+        return conn
+
+    async def test_viewer_and_metadata(self):
+        root = await self.http.fetch(
+            self.url, follow_redirects=False, raise_error=False
+        )
+        location = urlsplit(root.headers["Location"])
+        state = json.loads(unquote(location.fragment[1:]))
+        self.assertEqual(
+            state["layers"][0]["source"], "precomputed://" + self.base[:-1]
+        )
+        self.assertEqual(state["dimensions"]["x"], [20e-9, "m"])
+        self.assertEqual(state["layout"], "4panel")
+        self.assertEqual(state["concurrentDownloads"], self.layout.batch_limit)
+        self.assertEqual(
+            (await self.http.fetch(self.url[:-1] + location.path)).body, b"hello"
+        )
+        info = json.loads((await self.http.fetch(self.base + "info")).body)
+        self.assertEqual(info[FORMAT]["grid"], [2, 1])
+        self.assertEqual(info[FORMAT]["diskBytes"], self.reader.index.lengths)
+        self.assertEqual(info[FORMAT]["simulation"], "15k-worst")
+        self.assertNotIn("files", info[FORMAT])
+        stock = self.base.replace("/volume/", "/stock/")
+        self.assertNotIn(
+            FORMAT, json.loads((await self.http.fetch(stock + "info")).body)
+        )
+        response = await self.http.fetch(stock + "0/256-295_128-139_2-3")
+        self.assertEqual(response.body, self.volume[2, 128:, 256:].tobytes())
+        for path in ["0/256-300_128-139_2-3", "0/0-64_0-64_1-3", "99/0-1_0-1_0-1"]:
+            error = await self.http.fetch(self.base + path, raise_error=False)
+            self.assertEqual(error.code, 404)
+
+    async def test_local_access(self):
+        for headers in [
+            {"Origin": "http://other.test"},
+            {"Host": "other.test"},
+            {"Origin": "null"},
+        ]:
+            result = await self.http.fetch(
+                self.base + "info", headers=headers, raise_error=False
+            )
+            self.assertEqual(result.code, 403)
+        for path in ["manifest.json", "viewer/../manifest.json", "volume/unknown/info"]:
+            result = await self.http.fetch(self.url + path, raise_error=False)
+            self.assertIn(result.code, (403, 404))
+
+    async def test_coalesces_and_measures(self):
+        conn = await self.connect()
+        conn.write_message(
+            {"read": [[17, 0, 0, 0, 0, 2], [18, 0, 0, 1, 1, 2], [19, 0, 0, 2, 0, 2]]}
+        )
+        tiles = {}
+        for _ in range(2):
+            tiles.update(parse(await asyncio.wait_for(conn.read_message(), 3)))
+        self.assertEqual(tiles[17], self.volume[2, :64, :64].tobytes())
+        self.assertEqual(tiles[18], self.volume[2, 64:128, 64:128].tobytes())
+        self.assertEqual(tiles[19], self.volume[2, :64, 128:192].tobytes())
+        stats = json.loads((await self.http.fetch(self.base + "stats")).body)
+        self.assertEqual(stats["reads"], [1, 1, 0, 0, 0, 0])
+        self.assertEqual(stats["bytes"], [16384, 4096, 0, 0, 0, 0])
+        for i in [0, 1]:
+            self.assertGreater(stats["modeled_ms"][i], 11)
+            self.assertGreaterEqual(stats["service_ms"][i], stats["modeled_ms"][i])
+
+    async def test_cancel_part_and_all_of_block(self):
+        conn = await self.connect()
+        started = asyncio.Event()
+        finish = asyncio.Event()
+        original = self.reader.read
+
+        async def hold(block, tiles):
+            started.set()
+            await finish.wait()
+            return await original(block, tiles)
+
+        self.reader.read = hold
+        conn.write_message(
+            {"read": [[1, 0, 0, 0, 0, 1], [2, 0, 0, 1, 0, 1], [3, 0, 0, 2, 0, 1]]}
+        )
+        await asyncio.wait_for(started.wait(), 3)
+        conn.write_message({"cancel": [1, 3], "read": [[4, 0, 0, 2, 0, 2]]})
+        # The new batch reached the server before we release the I/O.
+        started.clear()
+        await asyncio.wait_for(started.wait(), 3)
+        finish.set()
+        tiles = {}
+        for _ in range(2):
+            tiles.update(parse(await asyncio.wait_for(conn.read_message(), 3)))
+        self.assertEqual(set(tiles), {2, 4})
+        self.assertEqual(tiles[2], self.volume[1, :64, 64:128].tobytes())
+        self.assertEqual(self.reader.stats()["reads"][:2], [1, 1])
+
+    async def test_invalid_messages(self):
+        tile = [1, 0, 0, 0, 0, 0]
+        for msg in [
+            "[",
+            {"cancel": {}},
+            {"cancel": [False]},
+            {"read": [tile, tile]},
+            {"read": [[True, 0, 0, 0, 0, 0]]},
+            {"read": [[1, 0, 0, 100, 0, 0]]},
+        ]:
+            conn = await self.connect()
+            conn.write_message(msg)
+            self.assertIsNone(await asyncio.wait_for(conn.read_message(), 3))
+            self.assertEqual(conn.close_code, 1008)
+        with self.assertRaises(ValueError):
+            requests(self.reader.index, [tile] * (self.layout.batch_limit + 1))
+        self.assertEqual(sum(self.reader.stats()["reads"]), 0)
+
+    @unittest.skipUnless(hasattr(os, "O_DIRECT"), "O_DIRECT unavailable")
+    async def test_direct(self):
+        try:
+            reader = Reader(self.root, direct=True)
+        except OSError as e:
+            import errno
+
+            if e.errno in (errno.EINVAL, errno.EOPNOTSUPP):
+                self.skipTest("This filesystem does not support aligned O_DIRECT")
+            raise
+        self.addCleanup(reader.close)
+        tile = reader.index.tile(0, 0, (4, 2, 4))
+        (result,) = await reader.read(tile.block, [tile])
+        self.assertEqual(bytes(result), self.volume[4, 128:, 256:].tobytes())
+
+    def test_rejects_swapped_or_truncated_files(self):
+        file = self.root / "manifest.json"
+        self.manifest["files"].reverse()
+        file.write_text(json.dumps(self.manifest))
+        with self.assertRaisesRegex(ValueError, "Wrong dataset or spindle"):
+            Reader(self.root)
+        self.manifest["files"].reverse()
+        file.write_text(json.dumps(self.manifest))
+        with (self.root / self.manifest["files"][0]).open("r+b") as f:
+            f.truncate(4096)
+        with self.assertRaisesRegex(ValueError, "Unexpected file size"):
+            Reader(self.root)

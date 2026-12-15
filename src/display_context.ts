@@ -141,6 +141,9 @@ export abstract class RenderedPanel extends RefCounted {
 
   abstract isReady(): boolean;
 
+  /** Local slices can request a single presentation of the complete image. */
+  waitingForImage?(): boolean;
+
   ensureBoundsUpdated(canScaleForScreenshot: boolean = false) {
     const { context } = this;
     context.ensureBoundsUpdated();
@@ -636,8 +639,55 @@ export class DisplayContext extends RefCounted implements FrameNumberCounter {
     this.scheduleRedraw();
   }
 
+  private waitingSince: number | undefined;
+  private immediatePending = false;
+
+  get waitingForImage() {
+    return this.waitingSince !== undefined;
+  }
+
+  requestImmediateRedraw() {
+    if (
+      this.immediatePending ||
+      this.screenshotMode.value !== ScreenshotMode.OFF
+    )
+      return;
+    this.immediatePending = true;
+    // Let all views of a shared navigation state update their transforms.
+    queueMicrotask(() => {
+      this.immediatePending = false;
+      if (this.wasDisposed || this.screenshotMode.value !== ScreenshotMode.OFF)
+        return;
+      this.scheduleRedraw.cancel();
+      if (this.drawIfReady()) this.gl.flush();
+    });
+  }
+
+  private drawIfReady() {
+    // Keep the last presented canvas intact until the requested slices
+    // arrive. Limit the hold in case of an I/O error or a missing chunk.
+    const now = performance.now();
+    if (
+      this.screenshotMode.value === ScreenshotMode.OFF &&
+      (this.waitingSince === undefined || now - this.waitingSince < 250)
+    ) {
+      for (const panel of this.panels) {
+        if (panel.waitingForImage && panel.shouldDraw) {
+          panel.ensureBoundsUpdated();
+          if (panel.waitingForImage()) {
+            this.waitingSince ??= now;
+            this.scheduleRedraw();
+            return false;
+          }
+        }
+      }
+    }
+    this.draw();
+    return true;
+  }
+
   readonly scheduleRedraw = this.registerCancellable(
-    animationFrameDebounce(() => this.draw()),
+    animationFrameDebounce(() => this.drawIfReady()),
   );
 
   ensureBoundsUpdated() {
@@ -654,6 +704,7 @@ export class DisplayContext extends RefCounted implements FrameNumberCounter {
   }
 
   draw() {
+    this.waitingSince = undefined;
     ++this.frameNumber;
     this.updateStarted.dispatch();
     const gl = this.gl;

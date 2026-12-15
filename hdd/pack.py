@@ -1,0 +1,341 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Build an immutable multiscale volume with bounded working memory."""
+
+import errno
+import hashlib
+import json
+import math
+import os
+import re
+import secrets
+import shutil
+import sys
+import tempfile
+from contextlib import ExitStack, contextmanager
+from dataclasses import asdict
+from itertools import product
+from pathlib import Path
+
+import numpy as np
+
+from .layout import ALIGNMENT, AXES, FORMAT, Index, Layout
+
+# Reorder a few planes at once, even on very deep stacks.
+SLAB_BYTES = 16 << 20
+
+
+def header(manifest: dict, disk: int) -> bytes:
+    meta = {k: manifest[k] for k in ("format", "id", "layout")}
+    digest = hashlib.sha256(json.dumps(meta, sort_keys=True).encode()).hexdigest()
+    return f"{FORMAT} {digest} {disk}\n".encode().ljust(ALIGNMENT, b"\0")
+
+
+def load_manifest(folder: Path, name="manifest.json"):
+    manifest = json.loads((folder / name).read_text())
+    if manifest["format"] != FORMAT:
+        raise ValueError("Incompatible pack format")
+    if not re.fullmatch("[a-f0-9]{24}", manifest["id"]):
+        raise ValueError("Invalid dataset ID")
+    layout = Layout(**manifest["layout"])
+    if len(manifest["files"]) != layout.disks:
+        raise ValueError("Incorrect spindle count")
+    return manifest, Index(layout)
+
+
+def check_file(f, manifest: dict, index: Index, disk: int):
+    if f.read(ALIGNMENT) != header(manifest, disk):
+        raise ValueError(f"Wrong dataset or spindle at {f.name}")
+    if os.fstat(f.fileno()).st_size != index.lengths[disk]:
+        raise ValueError(f"Unexpected file size at {f.name}")
+
+
+def half(a: np.ndarray) -> np.ndarray:
+    """Box average 2×2×2 cells, replicating the odd final sample at each edge."""
+    shape = tuple((d + 1) // 2 for d in a.shape)
+    total = np.zeros(shape, dtype=np.uint16)
+    for offsets in product(range(2), repeat=3):
+        part = a[tuple(slice(i, None, 2) for i in offsets)]
+        # Avoid a padded copy of the entire volume. The last row/column
+        # from an odd-sized dimension is present in the even half only.
+        if part.shape == shape:
+            total += part
+        else:
+            indices = [
+                np.minimum(np.arange(k) * 2 + i, d - 1)
+                for k, i, d in zip(shape, offsets, a.shape)
+            ]
+            total += a[np.ix_(*indices)]
+    total += 4
+    total >>= 3
+    return total.astype(np.uint8)
+
+
+def transfer_cube(
+    files, index: Index, level: int, view: int, origin, cube, *, write: bool
+):
+    """Move a ZYX cube to/from the transposed disk layout in contiguous slabs."""
+    layout = index.layout
+    u, v, n = AXES[layout.views[view]]
+    planes = cube.transpose(2 - n, 2 - v, 2 - u)
+    depth, height, width = planes.shape
+    s, t = layout.block_size, layout.tile_size
+    block = index.block(level, view, origin[u] // s, origin[v] // s, origin[n])
+    assert (width, height) == (block.width, block.height)
+    f = files[block.disk]
+    f.seek(block.offset)
+    rows = max(1, SLAB_BYTES // block.stride)
+    for start in range(0, depth, rows):
+        slab = planes[start : start + rows]
+        data = np.zeros((len(slab), block.stride), dtype=np.uint8)
+        if not write and f.readinto(data) != data.nbytes:
+            raise OSError(f"Short read from {f.name}")
+        for y in range(0, height, t):
+            h = min(height - y, t)
+            for x in range(0, width, t):
+                w = min(width - x, t)
+                offset = y * width + x * h
+                raw = data[:, offset : offset + w * h]
+                # Neuroglancer's raw tiles have x fastest, then y, then z.
+                tile = (
+                    raw.reshape(-1, h, w)
+                    if u < v
+                    else raw.reshape(-1, w, h).transpose(0, 2, 1)
+                )
+                voxels = slab[:, y : y + h, x : x + w]
+                if write:
+                    tile[:] = voxels
+                else:
+                    voxels[:] = tile
+        if write and f.write(data) != data.nbytes:
+            raise OSError(f"Short write to {f.name}")
+
+
+def cube_shape(size, origin, s):
+    return tuple(min(s, n - i) for n, i in zip(size, origin))[::-1]
+
+
+def lower_resolution_cube(files, index: Index, level: int, origin):
+    """Use the previous scale as scratch space, without materializing a second volume."""
+    s = index.layout.block_size
+    result = np.empty(cube_shape(index.sizes[level], origin, s), dtype=np.uint8)
+    size = index.sizes[level - 1]
+    for delta in product((0, s // 2), repeat=3):
+        src = tuple(2 * (i + d) for i, d in zip(origin, delta))
+        if any(i >= n for i, n in zip(src, size)):
+            continue
+        child = np.empty(cube_shape(size, src, s), dtype=np.uint8)
+        transfer_cube(files, index, level - 1, 0, src, child, write=False)
+        reduced = half(child)
+        del child
+        result[tuple(slice(i, i + k) for i, k in zip(delta[::-1], reduced.shape))] = (
+            reduced
+        )
+    return result
+
+
+def save_manifest(path: Path, manifest: dict):
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as f:
+        tmp = Path(f.name)
+        try:
+            json.dump(manifest, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+    os.replace(tmp, path)
+    sync_directory(path.parent)
+
+
+def sync_directory(folder):
+    if not hasattr(os, "O_DIRECTORY"):
+        return
+    fd = os.open(folder, os.O_DIRECTORY | os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def writer_lock(folder):
+    """Release the lock automatically on interruption, including process death."""
+    folder.mkdir(parents=True, exist_ok=True)
+    with (folder / ".pack.lock").open("a+b") as lock:
+        if os.name == "posix":
+            import fcntl
+
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as e:
+                raise RuntimeError(f"Another packer is writing {folder}") from e
+        elif os.name == "nt":
+            import msvcrt
+
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        yield
+
+
+def check_space(paths, lengths):
+    by_device = {}
+    for file, count in zip(paths, lengths):
+        directory = file.parent
+        if not directory.is_dir():
+            raise NotADirectoryError(directory)
+        device = directory.stat().st_dev
+        _, total = by_device.get(device, (directory, 0))
+        by_device[device] = (directory, total + count)
+    for directory, total in by_device.values():
+        free = shutil.disk_usage(directory).free
+        if total > free:
+            raise OSError(
+                errno.ENOSPC, f"Need {total:,} bytes, only {free:,} free on {directory}"
+            )
+
+
+def reserve(f, length):
+    # Allocate extents once, before the interleaved writes. A single block
+    # should not be scattered across the disk by sparse-file allocation.
+    if hasattr(os, "posix_fallocate"):
+        try:
+            os.posix_fallocate(f.fileno(), 0, length)
+            return
+        except OSError as e:
+            if e.errno not in (errno.ENOSYS, errno.EOPNOTSUPP):
+                raise
+    f.truncate(length)
+
+
+def pack(
+    source,
+    folder: Path,
+    layout: Layout,
+    *,
+    drives: list[Path] | None = None,
+    resume=False,
+    source_id=None,
+    checkpoint_bytes=8 << 30,
+):
+    """Pack a uint8 ZYX sliceable array. Use a new output directory for each dataset."""
+    if tuple(source.shape) != tuple(layout.size[::-1]) or source.dtype != np.uint8:
+        raise ValueError("Expected a uint8 array with the specified ZYX shape")
+    with writer_lock(folder):
+        return _pack(
+            source, folder, layout, drives, resume, source_id, checkpoint_bytes
+        )
+
+
+def _pack(source, folder, layout, drives, resume, source_id, checkpoint_bytes):
+    index = Index(layout)
+    partial = folder / "partial.json"
+    complete = folder / "manifest.json"
+    if complete.exists():
+        raise FileExistsError(f"Already packed: {folder}")
+    if resume:
+        manifest, _ = load_manifest(folder, partial.name)
+        if manifest.get("source_id") != source_id:
+            raise ValueError("Cannot resume with a different or modified source")
+        if drives is not None and [p.resolve(strict=True) for p in drives] != [
+            (folder / name).resolve().parent for name in manifest["files"]
+        ]:
+            raise ValueError("Cannot change drive order when resuming")
+        if manifest["layout"] != json.loads(json.dumps(asdict(layout))):
+            raise ValueError("Cannot change the layout of an interrupted run")
+    else:
+        if drives is not None and len(drives) != layout.disks:
+            raise ValueError(f"Expected {layout.disks} independent mount directories")
+        if partial.exists():
+            raise FileExistsError(
+                f"Interrupted pack. Use --resume with the same source: {folder}"
+            )
+        dataset_id = secrets.token_hex(12)
+        paths = []
+        for i in range(layout.disks):
+            name = f"ng-{dataset_id}-{i:03d}.pack"
+            if drives is not None:
+                root = drives[i].resolve(strict=True)
+                paths.append(str(root / name))
+            else:
+                paths.append(name)
+        manifest = {
+            "format": FORMAT,
+            "id": dataset_id,
+            "layout": asdict(layout),
+            "files": paths,
+            "completed_cubes": 0,
+            "allocated": False,
+            "source_id": source_id,
+        }
+        check_space([folder / name for name in paths], index.lengths)
+        save_manifest(partial, manifest)
+
+    with ExitStack() as stack:
+        files = []
+        for disk, path in enumerate(manifest["files"]):
+            target = folder / path
+            allocating = not manifest.get("allocated", True)
+            create = allocating and not (resume and target.exists())
+            f = stack.enter_context(
+                target.open("x+b" if create else "r+b", buffering=0)
+            )
+            if not allocating:
+                check_file(f, manifest, index, disk)
+            else:
+                expected = header(manifest, disk)
+                if create:
+                    if f.write(expected) != len(expected):
+                        raise OSError(f"Short header write at {target}")
+                    os.fsync(f.fileno())
+                    sync_directory(target.parent)
+                elif f.read(ALIGNMENT) != expected:
+                    raise ValueError(f"Unexpected file at {target}")
+                reserve(f, index.lengths[disk])
+            files.append(f)
+
+        def checkpoint():
+            # Never record progress past data that is durable on every drive.
+            for f in files:
+                os.fsync(f.fileno())
+            save_manifest(partial, manifest)
+
+        if not manifest.get("allocated", True):
+            manifest["allocated"] = True
+            checkpoint()
+        s = layout.block_size
+        count = 0
+        pending = 0
+        for level, size in enumerate(index.sizes):
+            starts = [range(0, d, s) for d in size]
+            print(
+                f"Level {level}, {size}, {math.prod(map(len, starts))} cubes",
+                file=sys.stderr,
+            )
+            for origin in product(*starts):
+                count += 1
+                if count <= manifest["completed_cubes"]:
+                    continue
+                if level == 0:
+                    cube = np.ascontiguousarray(
+                        source[tuple(slice(i, i + s) for i in origin[::-1])]
+                    )
+                else:
+                    cube = lower_resolution_cube(files, index, level, origin)
+                if cube.shape != cube_shape(size, origin, s) or cube.dtype != np.uint8:
+                    raise ValueError(f"Invalid source region at {origin}")
+                for view in range(len(layout.views)):
+                    transfer_cube(files, index, level, view, origin, cube, write=True)
+                pending += cube.nbytes * len(layout.views)
+                del cube
+                manifest["completed_cubes"] = count
+                if pending >= checkpoint_bytes:
+                    checkpoint()
+                    pending = 0
+                    print(f"Wrote {count} cubes", file=sys.stderr)
+        checkpoint()
+    # Do not include the source path in the published metadata.
+    manifest.pop("source_id", None)
+    save_manifest(complete, manifest)
+    partial.unlink()
+    sync_directory(folder)
+    return manifest

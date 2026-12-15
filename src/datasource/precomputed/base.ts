@@ -18,6 +18,7 @@ import type {
   AnnotationPropertySpec,
   AnnotationType,
 } from "#src/annotation/index.js";
+import type { DiskSource } from "#src/datasource/precomputed/hdd.js";
 import type { VertexAttributeInfo } from "#src/skeleton/base.js";
 import type { mat4 } from "#src/util/geom.js";
 
@@ -33,6 +34,7 @@ export enum VolumeChunkEncoding {
 
 export class VolumeChunkSourceParameters {
   url: string;
+  disk?: DiskSource;
   encoding: VolumeChunkEncoding;
   sharding: ShardingParameters | undefined;
 

@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: Apache-2.0
+// Exercise the actual spindle planner and opt-in local timing controls.
+import assert from "node:assert/strict";
+import { chromium } from "playwright";
+
+const [url, screenshot] = process.argv.slice(2);
+if (new URL(url).hostname !== "127.0.0.1")
+  throw new Error("Pass the loopback server URL");
+const gpu = process.env.NG_HDD_VULKAN;
+const browser = await chromium.launch({
+  channel: gpu ? "chromium" : undefined,
+  args: gpu
+    ? [
+        "--enable-gpu",
+        "--ignore-gpu-blocklist",
+        "--use-gl=angle",
+        "--use-angle=vulkan",
+      ]
+    : ["--enable-unsafe-swiftshader"],
+});
+try {
+  const page = await browser.newPage({
+    viewport: { width: 1366, height: 900 },
+  });
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  page.on("response", (r) => {
+    if (!r.ok() && r.status() >= 400) console.log("HTTP", r.status(), r.url());
+  });
+  await page.goto(url);
+  await page.waitForFunction(
+    () =>
+      window.viewer?.isReady() &&
+      [...viewer.display.panels].some((p) => p.sliceView?.visibleLayers.size),
+  );
+  const widget = page.locator(".neuroglancer-spindles");
+  const plan = page.locator(".neuroglancer-spindle-plan");
+  await widget.click();
+  assert(await plan.isVisible());
+  console.log(await plan.locator("article").textContent());
+  const profile = plan.locator("select");
+  const inputs = plan.locator("input");
+  await profile.selectOption("capacity");
+  assert.match(await plan.locator("h3").textContent(), /Target out of reach/);
+  await profile.selectOption("fast");
+  assert.match(await plan.locator("h3").textContent(), /spindle/);
+  await inputs.nth(0).fill("0");
+  assert.match(await plan.locator("article").textContent(), /positive/i);
+  await inputs.nth(0).fill("30");
+  const camera = () =>
+    page.evaluate(() => [
+      ...viewer.position.value,
+      viewer.crossSectionScale.value,
+    ]);
+  const original = await camera();
+  const test = plan.locator(".measure button").first();
+  await test.click();
+  await page.waitForFunction(() =>
+    document.querySelector(".measure button").textContent.includes("Stop"),
+  );
+  await test.click();
+  await page.waitForFunction(
+    () =>
+      !document
+        .querySelector(".neuroglancer-spindle-plan")
+        .hasAttribute("aria-busy"),
+  );
+  assert.deepEqual(await camera(), original);
+  await page.waitForFunction(() => window.viewer.isReady());
+  await test.click();
+  await page.waitForFunction(
+    () =>
+      !document
+        .querySelector(".neuroglancer-spindle-plan")
+        .hasAttribute("aria-busy"),
+    null,
+    { timeout: 60000 },
+  );
+  const report = await plan.locator('[role="status"]').textContent();
+  console.log(report);
+  assert.match(report, /jumps with reads/);
+  assert.match(report, /0 partial first frames/);
+  assert.deepEqual(await camera(), original);
+  if (screenshot) await page.screenshot({ path: screenshot });
+  const use = plan.locator(".measure button").nth(1);
+  if (await use.isVisible()) {
+    const ms = Number((await use.textContent()).split(" ")[1]);
+    await use.click();
+    assert.equal(Number(await inputs.nth(6).inputValue()), ms);
+  }
+  await page.keyboard.press("Escape");
+  assert.equal(await plan.isVisible(), false);
+  await page.waitForFunction(() => window.viewer.isReady());
+  assert.deepEqual(errors, []);
+} finally {
+  await browser.close();
+}

@@ -62,6 +62,8 @@ import {
   VolumeChunkEncoding,
   VolumeChunkSourceParameters,
 } from "#src/datasource/precomputed/base.js";
+import type { DiskLayout } from "#src/datasource/precomputed/hdd.js";
+import { localDiskUrl } from "#src/datasource/precomputed/hdd.js";
 import type { AutoDetectRegistry } from "#src/kvstore/auto_detect.js";
 import { simpleFilePresenceAutoDetectDirectorySpec } from "#src/kvstore/auto_detect.js";
 import { WithSharedKvStoreContext } from "#src/kvstore/chunk_source_frontend.js";
@@ -125,7 +127,9 @@ import { ProgressSpan } from "#src/util/progress_listener.js";
 export class PrecomputedVolumeChunkSource extends WithParameters(
   WithSharedKvStoreContext(VolumeChunkSource),
   VolumeChunkSourceParameters,
-) {}
+) {
+  immediateChunkUpdates = this.parameters.disk !== undefined;
+}
 
 class PrecomputedMeshSource extends WithParameters(
   WithSharedKvStoreContext(MeshSource),
@@ -220,6 +224,7 @@ class ScaleInfo {
 }
 
 export interface MultiscaleVolumeInfo {
+  disk?: DiskLayout;
   dataType: DataType;
   volumeType: VolumeType;
   mesh: string | undefined;
@@ -296,6 +301,10 @@ export function parseMultiscaleVolumeInfo(obj: unknown): MultiscaleVolumeInfo {
 }
 
 export class PrecomputedMultiscaleVolumeChunkSource extends MultiscaleVolumeChunkSource {
+  get diskLayout() {
+    return this.info.disk;
+  }
+
   get dataType() {
     return this.info.dataType;
   }
@@ -318,11 +327,12 @@ export class PrecomputedMultiscaleVolumeChunkSource extends MultiscaleVolumeChun
 
   getSources(volumeSourceOptions: VolumeSourceOptions) {
     const modelResolution = this.info.scales[0].resolution;
+    const diskUrl = this.info.disk && localDiskUrl(this.url, location.origin);
     const { rank } = this;
     return transposeNestedArrays(
       this.info.scales
         .filter((x) => !x.hidden)
-        .map((scaleInfo) => {
+        .map((scaleInfo, level) => {
           const { resolution } = scaleInfo;
           const stride = rank + 1;
           const chunkToMultiscaleTransform = new Float32Array(stride * stride);
@@ -359,13 +369,17 @@ export class PrecomputedMultiscaleVolumeChunkSource extends MultiscaleVolumeChun
               scaleInfo.compressedSegmentationBlockSize,
             volumeSourceOptions,
           }).map(
-            (spec): SliceViewSingleResolutionSource<VolumeChunkSource> => ({
+            (
+              spec,
+              view,
+            ): SliceViewSingleResolutionSource<VolumeChunkSource> => ({
               chunkSource: this.chunkManager.getChunkSource(
                 PrecomputedVolumeChunkSource,
                 {
                   sharedKvStoreContext: this.sharedKvStoreContext,
-                  spec,
+                  spec: diskUrl ? { ...spec, singleScale: true } : spec,
                   parameters: {
+                    disk: diskUrl ? { url: diskUrl, level, view } : undefined,
                     url: kvstoreEnsureDirectoryPipelineUrl(
                       this.sharedKvStoreContext.kvStoreContext.resolveRelativePath(
                         this.url,
@@ -772,6 +786,23 @@ async function getVolumeDataSource(
   options: Partial<ProgressOptions>,
 ): Promise<DataSource> {
   const info = parseMultiscaleVolumeInfo(metadata);
+  if (metadata["neuroglancer-hdd-v1"] && localDiskUrl(url, location.origin)) {
+    const disk = verifyObject(metadata["neuroglancer-hdd-v1"]);
+    info.disk = {
+      grid: parseFixedLengthArray(
+        [0, 0] as [number, number],
+        disk.grid,
+        verifyPositiveInt,
+      ),
+      blockSize: verifyPositiveInt(disk.blockSize),
+      views: verifyStringArray(disk.views),
+      diskBytes: parseArray(disk.diskBytes, verifyPositiveInt),
+      statsUrl: url + "stats",
+      simulation: verifyString(disk.simulation),
+      io: verifyString(disk.io),
+      devices: verifyPositiveInt(disk.devices),
+    };
+  }
   const volume = new PrecomputedMultiscaleVolumeChunkSource(
     sharedKvStoreContext,
     url,

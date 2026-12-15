@@ -253,6 +253,10 @@ export abstract class RenderedDataPanel extends RenderedPanel {
     checkingBeforeDraw = false,
     block = false,
   ) {
+    if (this.context.waitingForImage) {
+      this.cancelPickRequests();
+      return;
+    }
     let currentFrameNumber = this.context.frameNumber;
     let cancelIfNotReadyFrameNumber = -1;
     if (checkingBeforeDraw) {
@@ -348,6 +352,7 @@ export abstract class RenderedDataPanel extends RenderedPanel {
   };
 
   private canIssuePickRequest(): boolean {
+    if (this.context.waitingForImage) return false;
     const time = Date.now();
     const { nextPickRequestTime, pendingPickRequestTimerId } = this;
     if (time < nextPickRequestTime) {

@@ -1,0 +1,141 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+.neuroglancer-spindles {
+  background: #183332;
+  border: 1px solid #3d6867;
+  border-radius: 4px;
+  color: #a3e7e1;
+  font:
+    600 11px/16px system-ui,
+    sans-serif;
+  margin: 1px 8px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.neuroglancer-spindles:hover {
+  background: #28504e;
+}
+.neuroglancer-spindles.warning,
+.neuroglancer-spindle-plan .warning {
+  color: #ffcf85;
+}
+
+.neuroglancer-spindle-plan {
+  color-scheme: dark;
+  background: #1b1e22;
+  color: #e9ebee;
+  border: 1px solid #494e56;
+  border-radius: 10px;
+  padding: 20px;
+  width: min(520px, 86vw);
+  max-height: 86vh;
+  box-shadow: 0 18px 60px #0009;
+  font:
+    13px/1.45 system-ui,
+    sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+.neuroglancer-spindle-plan::backdrop {
+  background: #05070ab0;
+}
+.neuroglancer-spindle-plan header,
+.neuroglancer-spindle-plan .profile {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.neuroglancer-spindle-plan h2 {
+  font-size: 19px;
+  margin: 0;
+}
+.neuroglancer-spindle-plan h3 {
+  color: #8fddd5;
+  font-size: 20px;
+  margin: 8px 0;
+}
+.neuroglancer-spindle-plan header button {
+  background: transparent;
+  color: #fff;
+  border: none;
+  font-size: 21px;
+  cursor: pointer;
+}
+.neuroglancer-spindle-plan article {
+  margin: 14px 0;
+  padding: 14px;
+  background: #121418;
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+.neuroglancer-spindle-plan p {
+  margin: 6px 0;
+}
+.neuroglancer-spindle-plan .cost {
+  display: flex;
+  gap: 2px;
+  margin: 12px 0 5px;
+}
+.neuroglancer-spindle-plan .cost span {
+  height: 6px;
+  background: #70c9bd;
+}
+.neuroglancer-spindle-plan .cost span:nth-child(2) {
+  background: #849be0;
+}
+.neuroglancer-spindle-plan .cost span:last-child {
+  background: #adb5c3;
+}
+.neuroglancer-spindle-plan code {
+  display: block;
+  color: #c5d9ff;
+  user-select: text;
+  margin: 12px 0;
+}
+.neuroglancer-spindle-plan .settings {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(105px, 1fr));
+  gap: 10px;
+  margin: 12px 0;
+}
+.neuroglancer-spindle-plan label,
+.neuroglancer-spindle-plan small,
+.neuroglancer-spindle-plan footer {
+  color: #b4bdc9;
+  font-size: 12px;
+}
+.neuroglancer-spindle-plan input,
+.neuroglancer-spindle-plan select {
+  display: block;
+  background: #282d34;
+  border: 1px solid #50565d;
+  border-radius: 4px;
+  color: #fff;
+  padding: 6px;
+  font: inherit;
+}
+.neuroglancer-spindle-plan input {
+  margin-top: 3px;
+  width: 100%;
+  box-sizing: border-box;
+}
+.neuroglancer-spindle-plan .measure {
+  margin-bottom: 14px;
+  font-size: 12px;
+}
+.neuroglancer-spindle-plan .measure button {
+  cursor: pointer;
+  font:
+    600 12px/1.4 system-ui,
+    sans-serif;
+  color: #b6f5eb;
+  background: #193836;
+  border: 1px solid #40736e;
+  border-radius: 5px;
+  padding: 6px 10px;
+  margin: 0 8px 6px 0;
+}
+.neuroglancer-spindle-plan .measure button:hover {
+  background: #28504e;
+}
+.neuroglancer-spindle-plan[aria-busy]::backdrop {
+  background: #05070aff;
+}

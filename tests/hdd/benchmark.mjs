@@ -1,0 +1,517 @@
+// SPDX-License-Identifier: Apache-2.0
+// Run against the production viewer served by python -m hdd serve.
+import { writeFile } from "node:fs/promises";
+import process from "node:process";
+import { parseArgs } from "node:util";
+import { chromium } from "playwright";
+import { minimalBrowser } from "./browser.mjs";
+
+const { values: args } = parseArgs({
+  options: {
+    url: { type: "string" },
+    count: { type: "string", default: "40" },
+    width: { type: "string", default: "1920" },
+    height: { type: "string", default: "1080" },
+    layout: { type: "string", default: "4panel" },
+    zoom: { type: "string", default: "mixed" },
+    seed: { type: "string", default: "42" },
+    output: { type: "string" },
+    screenshot: { type: "string" },
+    verify: { type: "boolean" },
+    warm: { type: "boolean" },
+    stock: { type: "boolean" },
+    hardware: { type: "boolean" },
+    vulkan: { type: "boolean" },
+    minimal: { type: "boolean" },
+    mesa: { type: "boolean" },
+    trace: { type: "boolean" },
+    strict: { type: "boolean" },
+    "mixed-edges": { type: "boolean" },
+    "no-overlays": { type: "boolean" },
+    "legacy-composite": { type: "boolean" },
+    "no-prefetch": { type: "boolean" },
+  },
+});
+if (!args.url || new URL(args.url).hostname !== "127.0.0.1") {
+  throw new Error("Pass --url http://127.0.0.1:PORT/ from python -m hdd serve");
+}
+const viewport = { width: +args.width, height: +args.height };
+const launchArgs = args.vulkan
+  ? [
+      "--enable-gpu",
+      "--ignore-gpu-blocklist",
+      "--use-gl=angle",
+      "--use-angle=vulkan",
+    ]
+  : args.hardware
+    ? ["--enable-gpu"]
+    : args.mesa
+      ? [
+          "--use-gl=angle",
+          "--use-angle=gl",
+          "--ignore-gpu-blocklist",
+          "--enable-webgl",
+        ]
+      : ["--enable-unsafe-swiftshader"];
+const errors = [];
+if (args.minimal && args.screenshot)
+  throw new Error("Omit --minimal for screenshots");
+const browser = args.minimal
+  ? await minimalBrowser(
+      chromium.executablePath(),
+      launchArgs,
+      viewport,
+      errors,
+    )
+  : await chromium.launch({
+      args: launchArgs,
+      channel: args.vulkan ? "chromium" : undefined,
+    });
+
+// Executed inside the viewer, so the timing excludes Playwright round trips.
+function navigate({ position, zoom, verify }) {
+  const { viewer } = window;
+  const { display, gl } = viewer;
+  const panels = [...display.panels].filter((p) => p.sliceView && p.shouldDraw);
+  const read = (width, height) => {
+    const bytes = new Uint8Array(width * height * 4);
+    gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, bytes);
+    return bytes;
+  };
+  // Sample actual rendered pixels, including both sides of tile boundaries,
+  // against CPU voxel values at the inverse-projected positions.
+  function checkPixels(panel, source, level) {
+    const slice = panel.sliceView;
+    const {
+      width,
+      height,
+      invViewProjectionMat: m,
+    } = slice.projectionParameters.value;
+    const before = gl.getParameter(gl.READ_FRAMEBUFFER_BINDING);
+    gl.bindFramebuffer(
+      gl.READ_FRAMEBUFFER,
+      slice.offscreenFramebuffer.framebuffer.framebuffer,
+    );
+    const pixels = read(width, height);
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, before);
+    const presented = new Uint8Array(width * height * 4);
+    gl.readPixels(
+      panel.canvasRelativeClippedLeft,
+      display.canvas.height - panel.canvasRelativeClippedTop - height,
+      width,
+      height,
+      gl.RGBA,
+      gl.UNSIGNED_BYTE,
+      presented,
+    );
+    const scale = 2 ** level;
+    const shape = source.spec.chunkDataSize;
+    const size = [...slice.visibleLayers.values()][0].visibleSources[0]
+      .upperClipBound;
+    let checked = 0;
+    for (let y = 3; y < height; y += 13) {
+      for (let x = 3; x < width; x += 13) {
+        const a = (2 * x + 1) / width - 1;
+        const b = (2 * y + 1) / height - 1;
+        const point = [0, 1, 2].map(
+          (i) => (m[i] * a + m[i + 4] * b + m[i + 12]) / scale,
+        );
+        // The rasterizer can round either way at an exact texel boundary.
+        if (
+          point.some(
+            (v, i) =>
+              v < 0 ||
+              v >= size[i] ||
+              (shape[i] > 1 && Math.abs(v - Math.round(v)) < 0.04),
+          )
+        )
+          continue;
+        const key = point.map((v, i) => Math.floor(v / shape[i])).join();
+        const chunk = source.chunks.get(key);
+        const local = Uint32Array.from(
+          point,
+          (v, i) => Math.floor(v) % shape[i],
+        );
+        const expected = chunk?.getValueAt(local);
+        const offset = (y * width + x) * 4;
+        const axes =
+          viewer.showAxisLines.value &&
+          (Math.abs(x - width / 2) < 3 || Math.abs(y - height / 2) < 3);
+        const bar = viewer.showScaleBar.value && y < 120;
+        if (
+          pixels[offset] !== expected ||
+          pixels[offset + 3] !== 255 ||
+          (!axes &&
+            !bar &&
+            (presented[offset] !== expected ||
+              presented[offset + 1] !== expected ||
+              presented[offset + 2] !== expected ||
+              presented[offset + 3] !== 255))
+        ) {
+          throw new Error(
+            JSON.stringify({
+              position,
+              zoom,
+              level,
+              x,
+              y,
+              point,
+              key,
+              expected,
+              actual: Array.from(pixels.subarray(offset, offset + 4)),
+              screen: Array.from(presented.subarray(offset, offset + 4)),
+              blit: panel.blitted,
+            }),
+          );
+        }
+        ++checked;
+      }
+    }
+    return checked;
+  }
+  return new Promise((resolve, reject) => {
+    let first,
+      lastUpload = 0,
+      frames = 0,
+      start;
+    const stopUpload = viewer.chunkQueueManager.visibleChunksChanged.add(() => {
+      lastUpload = performance.now() - start;
+    });
+    const timeout = setTimeout(() => {
+      stopUpload();
+      stopFrame();
+      reject(
+        new Error(
+          "No complete image for " + JSON.stringify({ position, zoom, frames }),
+        ),
+      );
+    }, 15000);
+    const stopFrame = display.updateFinished.add(() => {
+      const draw = performance.now() - start;
+      ++frames;
+      let needed = 0,
+        available = 0;
+      const targets = [];
+      for (const panel of panels) {
+        const slice = panel.sliceView;
+        for (const layer of slice.visibleLayers.values()) {
+          const t = layer.visibleSources[0];
+          if (!t) continue;
+          const source = t.source;
+          slice.forEachVisibleChunk(t, t.chunkLayout, (key) => {
+            ++needed;
+            if (source.chunks.get(key)?.state === 0) ++available;
+          });
+          const level = Number(
+            new URL(source.parameters.url).pathname.split("/").at(-2),
+          );
+          targets.push({ panel, source, level });
+        }
+      }
+      first ??= { draw, needed, available };
+      if (
+        needed === 0 ||
+        needed !== available ||
+        targets.length !== panels.length
+      )
+        return;
+      clearTimeout(timeout);
+      stopFrame();
+      stopUpload();
+      try {
+        // A synchronous pixel read fences the actual GL work. This is more
+        // stringent than timing draw submission and excludes monitor scanout.
+        read(1, 1);
+        const fence = performance.now() - start;
+        let checked = 0;
+        for (const { panel, source, level } of targets) {
+          const slice = panel.sliceView;
+          if (
+            !position.every(
+              (v, i) =>
+                v === slice.projectionParameters.value.globalPosition[i],
+            )
+          ) {
+            throw new Error("Stale camera transform");
+          }
+          if (verify) checked += checkPixels(panel, source, level);
+        }
+        if (gl.getError() !== gl.NO_ERROR) throw new Error("WebGL error");
+        resolve({
+          position,
+          zoom,
+          first,
+          draw,
+          fence,
+          frames,
+          lastUpload,
+          needed,
+          checked,
+          level: targets[0].level,
+          blitted: targets.every((t) => t.panel.blitted),
+        });
+      } catch (e) {
+        reject(e);
+      }
+    });
+    start = performance.now();
+    window.jumpTime = performance.timeOrigin + start;
+    window.events = [];
+    viewer.crossSectionScale.value = zoom;
+    viewer.position.value = Float32Array.from(position);
+    display.scheduleRedraw();
+  });
+}
+
+function percentiles(values) {
+  values.sort((a, b) => a - b);
+  const at = (p) => +values[Math.ceil(p * values.length) - 1].toFixed(2);
+  return { p50: at(0.5), p95: at(0.95), p99: at(0.99), max: at(1) };
+}
+
+function summarize(rows) {
+  if (!rows.length) return;
+  return {
+    count: rows.length,
+    blitted: rows.filter((r) => r.blitted).length,
+    partialFirstFrames: rows.filter((r) => r.first.available !== r.first.needed)
+      .length,
+    verifiedPixels: rows.reduce((n, r) => n + r.checked, 0),
+    levels: [...new Set(rows.map((r) => r.level))],
+    lastUploadMs: percentiles(rows.map((r) => r.lastUpload)),
+    longestDriveMs: percentiles(rows.map((r) => r.service)),
+    submitAfterUploadMs: percentiles(rows.map((r) => r.draw - r.lastUpload)),
+    drawMs: percentiles(rows.map((r) => r.draw)),
+    fenceMs: percentiles(rows.map((r) => r.fence)),
+    reads: percentiles(rows.map((r) => r.reads)),
+    maxSerialReads: Math.max(...rows.map((r) => r.serial)),
+    diskMiB: percentiles(rows.map((r) => r.bytes / 2 ** 20)),
+  };
+}
+
+try {
+  const page = await browser.newPage({ viewport });
+  if (args.trace) {
+    await page.addInitScript(() => {
+      window.record = (...args) =>
+        window.events?.push([
+          (
+            performance.timeOrigin +
+            performance.now() -
+            window.jumpTime
+          ).toFixed(2),
+          ...args,
+        ]);
+      const worker = window.Worker;
+      window.Worker = class extends worker {
+        constructor(...args) {
+          super(...args);
+          this.addEventListener("message", (e) =>
+            window.record("in", e.data.functionName, e.data.id),
+          );
+        }
+        postMessage(...args) {
+          window.record("out", args[0].functionName, args[0].id);
+          return super.postMessage(...args);
+        }
+      };
+      const gl = WebGL2RenderingContext.prototype;
+      const upload = gl.texImage2D;
+      gl.texImage2D = function (...args) {
+        const t = performance.now();
+        const value = upload.apply(this, args);
+        window.record("texture", args[3], args[4], performance.now() - t);
+        return value;
+      };
+    });
+  }
+  let workers = [];
+  page.on("pageerror", (e) => {
+    errors.push(String(e));
+    console.error(e);
+  });
+  page.on("console", (m) => {
+    if (m.type() === "error" || /Error retrieving/.test(m.text()))
+      console.error(m.text());
+  });
+  const response = await fetch(args.url, { redirect: "manual" });
+  const start = new URL(response.headers.get("location"), args.url);
+  const state = JSON.parse(decodeURIComponent(start.hash.slice(2)));
+  state.layers[0].opacity = 1;
+  state.crossSectionBackgroundColor = args["legacy-composite"]
+    ? "#808080"
+    : "#000000";
+  if (args["no-overlays"]) state.showAxisLines = state.showScaleBar = false;
+  const volume = state.layers[0].source.slice("precomputed://".length);
+  const metadata = await (await fetch(volume + "/info")).json();
+  const stats = async () => (await fetch(volume + "/stats")).json();
+  const size = metadata.scales[0].size;
+  if (args.stock)
+    state.layers[0].source = state.layers[0].source.replace(
+      "/volume/",
+      "/stock/",
+    );
+  if (args["no-prefetch"]) state.prefetch = false;
+  state.layout = args.layout;
+  start.hash = "#!" + encodeURIComponent(JSON.stringify(state));
+  await page.goto(start.href);
+  await page.waitForFunction(() => {
+    const v = window.viewer;
+    return (
+      v &&
+      v.isReady() &&
+      [...v.display.panels].some((p) => p.sliceView?.visibleLayers.size)
+    );
+  });
+  if (args.trace) {
+    workers = await page.workers();
+    for (const worker of workers) {
+      await worker.evaluate(() => {
+        self.trace = [];
+        const log = (...args) =>
+          self.trace.push([
+            performance.timeOrigin + performance.now(),
+            ...args,
+          ]);
+        const post = self.postMessage.bind(self);
+        self.postMessage = function (msg, ...args) {
+          log("worker out", msg.functionName, msg.updates?.length);
+          post(msg, ...args);
+        };
+        const sent = new WeakSet();
+        const send = WebSocket.prototype.send;
+        WebSocket.prototype.send = function (data) {
+          if (!sent.has(this)) {
+            sent.add(this);
+            this.addEventListener("message", (e) =>
+              log("ws result", e.data.byteLength),
+            );
+          }
+          log("ws read", data.length);
+          send.call(this, data);
+        };
+        self.addEventListener("message", (e) =>
+          log("worker", e.data.functionName),
+        );
+      });
+    }
+  }
+  const environment = await page.evaluate(() => {
+    const { gl, display } = window.viewer;
+    const ext = gl.getExtension("WEBGL_debug_renderer_info");
+    return {
+      gpu: ext && gl.getParameter(ext.UNMASKED_RENDERER_WEBGL),
+      panels: [...display.panels]
+        .filter((p) => p.sliceView && p.shouldDraw)
+        .map((p) => [p.renderViewport.width, p.renderViewport.height]),
+    };
+  });
+  if (args.screenshot) {
+    const widget = page.locator(".neuroglancer-spindles");
+    if (await widget.isVisible()) {
+      await widget.click();
+      await page.screenshot({
+        path: args.screenshot.replace(".png", "-plan.png"),
+      });
+      await page.keyboard.press("Escape");
+    }
+    await page.screenshot({ path: args.screenshot });
+  }
+  let seed = +args.seed;
+  const random = () =>
+    (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32;
+  const anchor = { position: state.position, zoom: 1 };
+  const results = [];
+  const run = async (target, repeat) => {
+    const before = await stats();
+    const row = await page.evaluate(navigate, {
+      ...target,
+      verify: args.verify,
+    });
+    if (args.trace) {
+      const { t, events } = await page.evaluate(() => ({
+        t: window.jumpTime,
+        events: window.events,
+      }));
+      const workerEvents = (
+        await Promise.all(
+          workers.map((w) => w.evaluate(() => self.trace.splice(0))),
+        )
+      )
+        .flat()
+        .filter(([x]) => x >= t);
+      const trace = [
+        ...workerEvents.map(([v, ...a]) => [(v - t).toFixed(2), ...a]),
+        ...events,
+      ].sort((a, b) => a[0] - b[0]);
+      console.log(trace.map((a) => a.join(" ")).join("\n"), row);
+    }
+    const after = await stats();
+    const delta = (key) => after[key].map((v, i) => v - before[key][i]);
+    const add = (sum, x) => sum + x;
+    results.push({
+      ...row,
+      repeat,
+      reads: delta("reads").reduce(add, 0),
+      bytes: delta("bytes").reduce(add, 0),
+      serial: Math.max(...delta("reads")),
+      service: Math.max(...delta("service_ms")),
+      modeled: after.modeled_ms && Math.max(...delta("modeled_ms")),
+      backing: after.backing_ms && Math.max(...delta("backing_ms")),
+    });
+  };
+  // Keep the initial shader compilation and layout out of per-jump timings.
+  await page.evaluate(navigate, anchor);
+  for (let i = 0; i < +args.count; ++i) {
+    const level = i % metadata.scales.length;
+    let zoom =
+      args.zoom === "mixed" ? (0.75 + random() * 0.6) * 2 ** level : +args.zoom;
+    const position = size.map((s) => Math.floor(random() * s) + 0.25);
+    if (args["mixed-edges"] && i % 2 === 0) {
+      const k = Math.floor(i / 2);
+      zoom = [0.15, 0.68, 1.3635, 1.3638, 2.727, 2.728, 4, 8, 64][k % 9];
+      for (let axis = 0; axis < 3; ++axis) {
+        const s = size[axis];
+        position[axis] = [
+          0.25,
+          s - 0.25,
+          Math.min(s - 0.25, 1024.25),
+          Math.min(s - 0.25, 255.75),
+          Math.floor(s / 2) + 0.25,
+        ][(k + axis) % 5];
+      }
+    }
+    const target = { position, zoom };
+    await run(target, false);
+    if (args.warm) {
+      await page.evaluate(navigate, anchor);
+      await run(target, true);
+    }
+  }
+  const io = await stats();
+  const summary = {
+    viewport,
+    ...environment,
+    size,
+    stock: !!args.stock,
+    io: { simulation: io.simulation, direct: io.direct, devices: io.devices },
+    disk: summarize(results.filter((r) => r.reads)),
+    cached: summarize(results.filter((r) => !r.reads)),
+    errors,
+  };
+  console.log(JSON.stringify(summary, null, 2));
+  if (args.output)
+    await writeFile(args.output, JSON.stringify({ summary, results }, null, 2));
+  if (
+    errors.length ||
+    (args.strict &&
+      (!summary.disk ||
+        summary.disk.partialFirstFrames ||
+        summary.cached?.partialFirstFrames ||
+        (args.verify && !summary.disk.verifiedPixels)))
+  ) {
+    process.exitCode = 1;
+  }
+} finally {
+  await browser.close();
+}

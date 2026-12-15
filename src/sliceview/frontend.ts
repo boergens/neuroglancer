@@ -174,6 +174,9 @@ export class SliceView extends Base {
 
   visibleChunksStale = true;
 
+  private singleScale = false;
+  private projectionPending = false;
+
   visibleLayerList = new Array<SliceViewRenderLayer>();
 
   declare visibleLayers: Map<SliceViewRenderLayer, FrontendVisibleLayerSources>;
@@ -309,6 +312,21 @@ export class SliceView extends Base {
       chunkManager: chunkManager.rpcId,
       projectionParameters: sharedProjectionParameters.rpcId,
     });
+    // Coalesce the position and zoom changes of one action, then start
+    // the seek without waiting for the usual projection debounce timer.
+    this.registerDisposer(
+      navigationState.changed.add(() => {
+        if (!this.singleScale || this.projectionPending) return;
+        this.projectionPending = true;
+        queueMicrotask(() => {
+          this.projectionPending = false;
+          if (this.wasDisposed) return;
+          this.projectionParameters.update.flush();
+          this.flushBackendProjectionParameters();
+          this.chunkManager.flushAfterNavigation();
+        });
+      }),
+    );
     this.registerDisposer(
       layerManager.layersChanged.add(() => {
         this.updateVisibleLayers();
@@ -341,7 +359,11 @@ export class SliceView extends Base {
     );
   }
 
-  isReady() {
+  get waitingForSingleScale() {
+    return this.singleScale && this.valid && !this.isReady(true);
+  }
+
+  isReady(singleScaleOnly = false) {
     if (!this.navigationState.valid) {
       return false;
     }
@@ -351,6 +373,7 @@ export class SliceView extends Base {
     let totalChunks = 0;
     for (const { visibleSources } of this.visibleLayers.values()) {
       for (const tsource of visibleSources) {
+        if (singleScaleOnly && !tsource.source.spec.singleScale) continue;
         const chunkLayout = getNormalizedChunkLayout(
           this.projectionParameters.value,
           tsource.chunkLayout,
@@ -487,6 +510,9 @@ export class SliceView extends Base {
     }
     if (changed) {
       this.visibleSourcesStale = true;
+      this.singleScale = Array.from(visibleLayers.values()).some(
+        ({ allSources }) => allSources[0]?.[0]?.source.spec.singleScale,
+      );
     }
     // Unconditionally call viewChanged, because layers may have been reordered even if the set of
     // sources is the same.

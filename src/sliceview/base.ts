@@ -386,6 +386,9 @@ export class SliceViewBase<
       // Reverse visibleSources list since we added sources from coarsest to finest resolution, but
       // we want them ordered from finest to coarsest.
       visibleSources.reverse();
+      // For local single-seek sources, every additional scale competes
+      // with the requested image for the same mechanical heads.
+      if (visibleSources[0]?.source.spec.singleScale) visibleSources.length = 1;
       if (DEBUG_VISIBLE_SOURCES) {
         console.log("visible sources chosen", visibleSources);
       }
@@ -637,6 +640,8 @@ export function getChunkDataSizes(
 export interface SliceViewChunkSpecification<
   ChunkDataSize extends Uint32Array | Float32Array = Uint32Array | Float32Array,
 > {
+  /** Request just the final rendering scale, without speculative reads. */
+  singleScale?: boolean;
   rank: number;
 
   /**

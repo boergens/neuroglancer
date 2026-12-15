@@ -100,6 +100,7 @@ export interface FrameNumberCounter {
 @registerSharedObjectOwner(CHUNK_QUEUE_MANAGER_RPC_ID)
 export class ChunkQueueManager extends SharedObject {
   visibleChunksChanged = new NullarySignal();
+  immediateRedrawRequested = new NullarySignal();
   pendingChunkUpdates: any = null;
   pendingChunkUpdatesTail: any = null;
 
@@ -356,6 +357,19 @@ registerRPC("Chunk.update", function (x) {
   updateChunk(this, x);
 });
 
+registerRPC("Chunk.uploadBatch", function (x) {
+  const queue = this.get(x.queue) as ChunkQueueManager | undefined;
+  if (!queue) return;
+  let changed = false;
+  for (const update of x.updates) {
+    if (queue.applyChunkUpdate(update)) changed = true;
+  }
+  if (changed) {
+    queue.visibleChunksChanged.dispatch();
+    queue.immediateRedrawRequested.dispatch();
+  }
+});
+
 registerPromiseRPC("Chunk.retrieve", function (x, signal): RPCPromise<any> {
   return new Promise<{ value: any }>((resolve, reject) => {
     x.promise = { resolve, reject, signal };
@@ -397,6 +411,19 @@ export interface ChunkSourceConstructor<
 @registerSharedObjectOwner(CHUNK_MANAGER_RPC_ID)
 export class ChunkManager extends SharedObject {
   memoize = new StringMemoize();
+  private flushPending = false;
+
+  flushAfterNavigation() {
+    if (this.flushPending) return;
+    this.flushPending = true;
+    // Dispatch after all orthogonal views have sent their new projections.
+    queueMicrotask(() => {
+      this.flushPending = false;
+      if (this.wasDisposed) return;
+      this.rpc!.invoke("ChunkManager.flushPriorities", { id: this.rpcId });
+      this.chunkQueueManager.immediateRedrawRequested.dispatch();
+    });
+  }
 
   prevStatisticsLayers: LayerChunkProgressInfo[] = [];
   layerChunkStatisticsUpdated = new NullarySignal();

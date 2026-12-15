@@ -30,6 +30,7 @@ import {
 import { LayerSidePanelManager } from "#src/ui/layer_side_panel.js";
 import { SelectionDetailsPanel } from "#src/ui/selection_details.js";
 import { SidePanelManager } from "#src/ui/side_panel.js";
+import { SpindleWidget } from "#src/ui/spindle_widget.js";
 import { StatisticsPanel } from "#src/ui/statistics.js";
 import {
   MultiToolPaletteDropdownButton,
@@ -112,6 +113,9 @@ export class ViewerChrome extends RefCounted {
       ),
     );
     topRow.appendChild(mousePositionWidget.element);
+    topRow.appendChild(
+      this.registerDisposer(new SpindleWidget(viewer)).element,
+    );
 
     if (typeof NEUROGLANCER_CREDIT_LINK !== "undefined") {
       let creditInfo = NEUROGLANCER_CREDIT_LINK!;

@@ -293,6 +293,8 @@ export class MultipleScaleBarTextures extends RefCounted {
     relativeDisplayScales: RelativeDisplayScales,
     effectiveZoom: number,
     options: ScaleBarOptions,
+    originX = 0,
+    originY = 0,
   ) {
     const { scaleBars } = this;
     const {
@@ -357,9 +359,11 @@ export class MultipleScaleBarTextures extends RefCounted {
       }
       scaleBar.update(options);
       gl.viewport(
-        options.leftPixelOffset * options.scaleFactor -
+        originX +
+          options.leftPixelOffset * options.scaleFactor -
           viewport.visibleLeftFraction * viewport.logicalWidth,
-        bottomPixelOffset -
+        originY +
+          bottomPixelOffset -
           (1 - (viewport.visibleTopFraction + viewport.visibleHeightFraction)) *
             viewport.logicalHeight,
         scaleBar.width,

@@ -1,0 +1,531 @@
+// SPDX-License-Identifier: Apache-2.0
+
+import "#src/ui/spindle_widget.css";
+import type { DiskLayout } from "#src/datasource/precomputed/hdd.js";
+import { SliceViewPanel } from "#src/sliceview/panel.js";
+import type {
+  Hardware,
+  PanelSize,
+  Plane,
+  Size,
+} from "#src/sliceview/spindle_plan.js";
+import {
+  capacityDrives,
+  fastDrives,
+  panelAxes,
+  spindlePlan,
+} from "#src/sliceview/spindle_plan.js";
+import { SliceViewVolumeRenderLayer } from "#src/sliceview/volume/renderlayer.js";
+import type { Sample } from "#src/ui/spindle_timing.js";
+import { percentile, runJumps } from "#src/ui/spindle_timing.js";
+import { DataType } from "#src/util/data_type.js";
+import { RefCounted } from "#src/util/disposable.js";
+import { mat4 } from "#src/util/geom.js";
+import type { Viewer } from "#src/viewer.js";
+
+interface Volume {
+  name: string;
+  size: Size;
+  disk?: DiskLayout;
+  tile: number;
+  panels: PanelSize[];
+  unsupported: boolean;
+  anisotropic: boolean;
+}
+
+function volumes(viewer: Viewer) {
+  const result = new Map<object, Volume>();
+  for (const panel of viewer.display.panels) {
+    if (!(panel instanceof SliceViewPanel) || !panel.visible) continue;
+    const { width, height } = panel.renderViewport;
+    if (!width || !height) continue;
+    const slice = panel.sliceView;
+    for (const [layer, { allSources }] of slice.visibleLayers) {
+      const t = allSources[0]?.[0];
+      if (
+        !t ||
+        !(layer instanceof SliceViewVolumeRenderLayer) ||
+        layer.dataType !== DataType.UINT8 ||
+        t.source.spec.rank !== 3
+      )
+        continue;
+      const managed =
+        viewer.layerManager.renderLayerToManagedLayerMap.get(layer);
+      if (!managed) continue;
+      const source = layer.multiscaleSource;
+      let volume = result.get(source);
+      if (!volume) {
+        const {
+          upperVoxelBound: upper,
+          lowerVoxelBound: lower,
+          chunkDataSize,
+        } = t.source.spec;
+        const disk = (source as { diskLayout?: DiskLayout }).diskLayout;
+        volume = {
+          name: managed.name,
+          size: [upper[0] - lower[0], upper[1] - lower[1], upper[2] - lower[2]],
+          disk,
+          tile: disk ? Math.max(...chunkDataSize) : 256,
+          panels: [],
+          unsupported: false,
+          anisotropic:
+            Math.max(...t.effectiveVoxelSize) >
+            1.0001 * Math.min(...t.effectiveVoxelSize),
+        };
+        result.set(source, volume);
+      }
+      const m = mat4.multiply(
+        mat4.create(),
+        t.chunkLayout.invTransform,
+        slice.projectionParameters.value.invViewMatrix,
+      );
+      const axis = (column: number) => {
+        const stride = Math.hypot(m[column], m[column + 1], m[column + 2]);
+        for (let i = 0; i < 3; ++i) {
+          if (stride > 0 && Math.abs(m[column + i]) >= stride * (1 - 1e-13))
+            return t.chunkDisplayDimensionIndices[i];
+        }
+        return -1;
+      };
+      const horizontal = axis(0);
+      const vertical = axis(4);
+      const plane = (Object.keys(panelAxes) as Plane[]).find((name) => {
+        const [u, v] = panelAxes[name];
+        return (
+          (horizontal === u && vertical === v) ||
+          (horizontal === v && vertical === u)
+        );
+      });
+      if (!plane || volume.panels.some((p) => p.plane === plane)) {
+        volume.unsupported = true;
+        continue;
+      }
+      const swap = horizontal !== panelAxes[plane][0];
+      volume.panels.push({
+        plane,
+        width: swap ? height : width,
+        height: swap ? width : height,
+        renderScaleTarget: layer.renderScaleTarget.value,
+      });
+    }
+  }
+  return Array.from(result.values());
+}
+
+function bytes(n: number) {
+  const unit = Math.min(5, Math.floor(Math.log10(Math.max(n, 1)) / 3));
+  return (
+    (n / 1000 ** unit).toFixed(2) +
+    " " +
+    ["B", "KB", "MB", "GB", "TB", "PB"][unit]
+  );
+}
+
+const controls: [keyof Hardware, string][] = [
+  ["targetMs", "Target (ms)"],
+  ["driveTB", "Usable TB / drive"],
+  ["rpm", "RPM"],
+  ["seekMs", "Full seek (ms)"],
+  ["rateMB", "Min. MB/s / drive"],
+  ["controllerGB", "Controller GB/s"],
+  ["softwareMs", "Viewer budget (ms)"],
+  ["refreshHz", "Display Hz"],
+];
+
+/** A per-volume estimate that is recomputed on layout or layer changes. */
+export class SpindleWidget extends RefCounted {
+  element = document.createElement("button");
+  private dialog = document.createElement("dialog");
+  private output = document.createElement("div");
+  private inputs = new Map<keyof Hardware, HTMLInputElement>();
+  private profile = document.createElement("select");
+  private data: Volume[] = [];
+  private signature = "";
+  private controller?: AbortController;
+  private benchmark = document.createElement("section");
+  private test = document.createElement("button");
+  private report = document.createElement("div");
+  private apply = document.createElement("button");
+  private budget = 0;
+  private levels = 0;
+  private userProfile = false;
+
+  constructor(private viewer: Viewer) {
+    super();
+    const { element, dialog, output, profile } = this;
+    element.className = "neuroglancer-spindles";
+    element.type = "button";
+    element.hidden = true;
+    element.title = "Estimate independent hard drives for arbitrary jumps";
+    element.setAttribute("aria-haspopup", "dialog");
+    dialog.className = "neuroglancer-spindle-plan";
+    dialog.setAttribute("aria-label", "Spindle estimate");
+    dialog.innerHTML = `
+      <header><h2>Spindle estimate</h2><button type="button" aria-label="Close">×</button></header>
+      <section></section>
+      <div class="profile"><strong>Drive assumptions</strong></div>
+      <div class="settings"></div>
+      <footer>Estimates cover random jumps at all zooms for isotropic 8-bit images in the current orthogonal panels. Each spindle serves one independent queue. The budget includes one refresh interval. OS scheduling, retries and display scanout can add delay.</footer>`;
+    dialog.querySelector("section")!.append(output);
+    output.setAttribute("aria-live", "polite");
+    const { benchmark, test, report, apply } = this;
+    benchmark.className = "measure";
+    test.type = apply.type = "button";
+    test.textContent = "Time 48 jumps";
+    test.title =
+      "Temporarily visit random positions and zooms, then restore this view";
+    apply.hidden = true;
+    benchmark.hidden = true;
+    report.setAttribute("role", "status");
+    benchmark.append(test, apply, report);
+    dialog.querySelector(".profile")!.before(benchmark);
+    this.registerEventListener(test, "click", () => {
+      if (this.controller) this.controller.abort();
+      else void this.measure();
+    });
+    this.registerEventListener(apply, "click", () => {
+      const input = this.inputs.get("softwareMs")!;
+      input.value = this.budget.toFixed(1);
+      input.dispatchEvent(new Event("input"));
+    });
+    this.registerEventListener(dialog, "close", () => this.controller?.abort());
+    profile.setAttribute("aria-label", "Drive profile");
+    profile.add(new Option("15,000 RPM SAS", "fast"));
+    profile.add(new Option("7,200 RPM HDD", "capacity"));
+    profile.add(new Option("Custom", "custom"));
+    dialog.querySelector(".profile")!.append(profile);
+    for (const [key, label] of controls) {
+      const l = document.createElement("label");
+      l.textContent = label;
+      const input = document.createElement("input");
+      input.type = "number";
+      input.step = "any";
+      input.min = "0";
+      input.value = String(fastDrives[key]);
+      l.append(input);
+      this.inputs.set(key, input);
+      dialog.querySelector(".settings")!.append(l);
+      this.registerEventListener(input, "input", () => {
+        this.userProfile = true;
+        profile.value = "custom";
+        this.render();
+      });
+    }
+    this.registerEventListener(profile, "change", () => {
+      this.userProfile = true;
+      if (profile.value === "custom") return;
+      const hw = profile.value === "fast" ? fastDrives : capacityDrives;
+      for (const [k, input] of this.inputs) input.value = String(hw[k]);
+      this.render();
+    });
+    this.registerEventListener(dialog.querySelector("button")!, "click", () =>
+      dialog.close(),
+    );
+    this.registerEventListener(element, "click", () => {
+      document.body.append(dialog);
+      dialog.showModal();
+    });
+    this.registerDisposer(() => {
+      this.controller?.abort();
+      dialog.remove();
+    });
+    this.registerDisposer(
+      viewer.display.updateFinished.add(() => {
+        const data = volumes(viewer);
+        const signature = JSON.stringify(data);
+        if (signature === this.signature) return;
+        this.signature = signature;
+        this.controller?.abort();
+        this.apply.hidden = true;
+        this.report.textContent = "";
+        this.data = data;
+        if (!this.userProfile) {
+          const capacity = data.some((v) =>
+            v.disk?.simulation.startsWith("7200"),
+          );
+          profile.value = capacity ? "capacity" : "fast";
+          const hw = capacity ? capacityDrives : fastDrives;
+          for (const [k, input] of this.inputs) input.value = String(hw[k]);
+        }
+        this.render();
+      }),
+    );
+  }
+
+  private async measure() {
+    const { viewer, data, test, dialog, report } = this;
+    const volume = data[0];
+    if (!volume?.disk) return;
+    const controller = (this.controller = new AbortController());
+    const { signal } = controller;
+    dialog.setAttribute("aria-busy", "true");
+    const progress = (n: number) =>
+      (test.textContent = "Stop · " + n + " / 48");
+    progress(0);
+    this.apply.hidden = true;
+    report.textContent =
+      "Measuring GPU completion. The original view will be restored.";
+    try {
+      const samples = await runJumps(
+        viewer,
+        volume.disk.statsUrl,
+        volume.size,
+        this.levels,
+        48,
+        signal,
+        progress,
+      );
+      this.reportSamples(samples);
+    } catch (e) {
+      report.textContent = signal.aborted
+        ? "Test stopped."
+        : (e as Error).message;
+    } finally {
+      test.textContent = "Time 48 jumps";
+      dialog.removeAttribute("aria-busy");
+      this.controller = undefined;
+    }
+  }
+
+  private reportSamples(samples: Sample[]) {
+    const { report, apply } = this;
+    const cold = samples.filter((s) => s.reads > 0);
+    if (!cold.length) {
+      report.textContent =
+        "All jumps were cached. Reload the viewer to clear its tile cache.";
+      return;
+    }
+    const latency = cold.map((s) => s.elapsed);
+    const target = this.inputs.get("targetMs")!.valueAsNumber;
+    const partial = samples.filter((s) => s.partial).length;
+    const peak = Math.max(...cold.map((s) => s.serial));
+    const misses = cold.filter((s) => s.elapsed >= target).length;
+    const summary =
+      cold.length +
+      " jumps with reads, " +
+      (samples.length - cold.length) +
+      " cached. " +
+      "GPU completion for jumps with reads had a median of " +
+      percentile(latency, 0.5).toFixed(1) +
+      " ms, p95 of " +
+      percentile(latency, 0.95).toFixed(1) +
+      " ms and max of " +
+      Math.max(...latency).toFixed(1) +
+      " ms. " +
+      misses +
+      " missed " +
+      target +
+      " ms. Peak " +
+      peak +
+      " read" +
+      (peak === 1 ? "" : "s") +
+      " per stripe. " +
+      partial +
+      " partial first frames. Excludes display refresh and scanout.";
+    report.textContent = summary;
+    const overhead = cold.map((s) => s.elapsed - s.service);
+    if (cold.length >= 10 && overhead.every((x) => x >= 0)) {
+      this.budget = Math.ceil(percentile(overhead, 0.95) * 10) / 10;
+      apply.hidden = false;
+      apply.textContent = "Use " + this.budget.toFixed(1) + " ms viewer budget";
+      apply.title =
+        "Use the measured 95th percentile of GPU completion time minus the busiest drive's service time";
+    }
+  }
+
+  private render() {
+    const { element, data, output } = this;
+    this.benchmark.hidden = true;
+    element.hidden = !data.length;
+    if (!data.length) {
+      if (this.dialog.open) this.dialog.close();
+      return;
+    }
+    const hw = { ...fastDrives };
+    for (const [key, input] of this.inputs) hw[key] = input.valueAsNumber;
+    output.replaceChildren();
+    let count = 0;
+    let warning = false;
+    let advisory = false;
+    for (const volume of data) {
+      const { size, name, disk, tile, panels } = volume;
+      const article = document.createElement("article");
+      output.append(article);
+      const line = (tag: string, value: string) => {
+        const item = document.createElement(tag);
+        item.textContent = value;
+        article.append(item);
+        return item;
+      };
+      line("strong", name + "  ·  " + size.join(" × ") + " voxels");
+      if (volume.anisotropic) {
+        line("p", "The spindle model requires equal spacing along X, Y and Z.");
+        warning = true;
+        continue;
+      }
+      if (volume.unsupported || !panels.length) {
+        line(
+          "p",
+          "Select orthogonal sections for a drive count. Oblique cuts can require many more seeks.",
+        );
+        warning = true;
+        continue;
+      }
+      const side = disk?.blockSize ?? 1024;
+      let plan: ReturnType<typeof spindlePlan>;
+      try {
+        plan = spindlePlan(size, panels, side, tile, hw, disk?.grid);
+      } catch (e) {
+        line("p", (e as Error).message);
+        warning = true;
+        continue;
+      }
+      const { recommended: rec, bestTime } = plan;
+      if (
+        disk &&
+        data.length === 1 &&
+        panels.every((p) => disk.views.includes(p.plane))
+      ) {
+        this.benchmark.hidden = false;
+        this.levels = plan.levels;
+      }
+      if (!rec) {
+        line(
+          "p",
+          "No supported grid fits this volume and viewport. Increase the usable drive capacity or reduce the panel size.",
+        );
+        warning = true;
+        continue;
+      }
+      const drives = rec.spindles;
+      const driveLabel = drives + (drives === 1 ? " spindle" : " spindles");
+      const result = rec.onTime ? driveLabel : "Target out of reach";
+      const summary = line(
+        "h3",
+        result + "  ·  " + rec.latencyMs.toFixed(1) + " ms modeled",
+      );
+      if (!rec.onTime) {
+        summary.className = "warning";
+        line(
+          "p",
+          driveLabel +
+            " for parallel reads. Even one round takes " +
+            bestTime.latencyMs.toFixed(1) +
+            " ms with these assumptions. Extra drives cannot shorten a single seek.",
+        );
+        for (const smaller of [1024, 768, 512, 256]) {
+          if (smaller >= side || smaller % tile !== 0) continue;
+          const alt = spindlePlan(size, panels, smaller, tile, hw).recommended;
+          if (!alt?.onTime) continue;
+          line(
+            "p",
+            "Repacking with " +
+              smaller +
+              "² blocks and " +
+              alt.spindles +
+              " spindles (" +
+              alt.grid.join(" × ") +
+              " per view) models " +
+              alt.latencyMs.toFixed(1) +
+              " ms.",
+          );
+          break;
+        }
+        warning = true;
+      }
+      count += drives;
+      line(
+        "p",
+        panels
+          .map((p) => p.plane.toUpperCase() + " " + p.width + "×" + p.height)
+          .join("  ·  "),
+      );
+      line(
+        "p",
+        rec.grid.join(" × ") +
+          " drives per view, up to " +
+          rec.rounds +
+          " read" +
+          (rec.rounds === 1 ? "" : "s") +
+          " per drive. " +
+          bytes(plan.packedBytes + 4096 * drives) +
+          " packed, " +
+          bytes(rec.maxBytes) +
+          " on the fullest drive.",
+      );
+      const costs = [
+        ["Seek + rotation", plan.positioningMs * rec.rounds],
+        ["Transfer", rec.transferMs],
+        ["Viewer + refresh", plan.fixedMs],
+      ] as const;
+      const bar = line("div", "");
+      bar.className = "cost";
+      for (const [label, duration] of costs) {
+        const part = document.createElement("span");
+        part.style.flexGrow = String(duration);
+        part.title = label;
+        bar.append(part);
+      }
+      line(
+        "small",
+        costs.map(([l, t]) => l + " " + t.toFixed(1) + " ms").join("   ·   "),
+      );
+      line(
+        "code",
+        "--grid " +
+          rec.grid.join("x") +
+          " --block " +
+          side +
+          " --tile " +
+          tile +
+          " --views " +
+          plan.views.join(","),
+      );
+      if (disk) {
+        const missing = panels.some((p) => !disk.views.includes(p.plane));
+        const shared = disk.devices < disk.diskBytes.length;
+        const installed = plan.installed!;
+        const tooLarge = Math.max(...disk.diskBytes) > hw.driveTB * 1e12;
+        const details =
+          "Open pack uses " +
+          disk.grid.join(" × ") +
+          " per view, " +
+          disk.diskBytes.length +
+          " stripes on " +
+          disk.devices +
+          " filesystem device" +
+          (disk.devices === 1 ? "" : "s") +
+          " with " +
+          disk.io +
+          " I/O." +
+          (disk.simulation !== "none"
+            ? " Simulating " + disk.simulation + " drives."
+            : "") +
+          (shared ? " Shared devices can serialize reads." : "") +
+          (missing ? " Repack to include the missing views." : "") +
+          (tooLarge
+            ? " At least one stripe exceeds the chosen drive capacity."
+            : "") +
+          (!missing && installed.rounds > 1
+            ? " Up to " +
+              installed.rounds +
+              " reads per stripe (" +
+              installed.latencyMs.toFixed(1) +
+              " ms modeled on independent drives)."
+            : "");
+        const problem = shared || missing || tooLarge || !installed.onTime;
+        line("p", details).className = problem ? "warning" : "";
+        advisory ||= problem;
+      } else {
+        line(
+          "p",
+          "This estimate assumes repacking the source with the local HDD tools.",
+        );
+      }
+    }
+    element.textContent = warning
+      ? "HDD · Check plan"
+      : "HDD · " + count + (count === 1 ? " spindle" : " spindles");
+    element.classList.toggle("warning", warning || advisory);
+  }
+}

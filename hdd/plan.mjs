@@ -1,0 +1,178 @@
+// SPDX-License-Identifier: Apache-2.0
+// This CLI runs exactly the same planner as the toolbar. It needs only Node.
+import { parseArgs } from "node:util";
+import {
+  fastDrives,
+  capacityDrives,
+  spindlePlan,
+} from "../src/sliceview/spindle_plan.ts";
+
+const help = `Estimate independent spindles for an 8-bit isotropic volume.
+  node hdd/plan.mjs --size 10000x10000x10000 --panel 960x540 --views xy,xz,yz
+
+  --size XxYxZ             volume in voxels (required)
+  --panel WxH              pixels in each panel (default 1920x1080)
+  --views xy,xz,yz         simultaneous orthogonal panels (default xy)
+  --block 1024 --tile 256  physical block and browser tile sides
+  --grid 4x3               also evaluate this grid per view
+  --profile 15k|7200       select a starting profile (default 15k)
+  --target-ms 30           strict latency target
+  --refresh-hz 240         display refresh
+  --software-ms 7          time outside drive service and refresh
+  --drive-tb 0.9           usable space on each drive
+  --rpm 15000              drive speed
+  --seek-ms 7              full-stroke seek assumption
+  --rate-mb 210            sustained MB/s per drive at the slowest track
+  --controller-gb 8        shared sustained GB/s
+  --json                   emit all model inputs and outputs as JSON
+All capacities and transfer rates are decimal. Estimates assume one idle
+independent drive per stripe. Benchmark on the target machine before sizing.`;
+
+const overrides = {
+  "target-ms": "targetMs",
+  "refresh-hz": "refreshHz",
+  "software-ms": "softwareMs",
+  "drive-tb": "driveTB",
+  rpm: "rpm",
+  "seek-ms": "seekMs",
+  "rate-mb": "rateMB",
+  "controller-gb": "controllerGB",
+};
+
+function dimensions(value, count) {
+  const dims = value?.toLowerCase().split("x").map(Number);
+  if (
+    dims?.length !== count ||
+    dims.some((n) => !Number.isSafeInteger(n) || n <= 0)
+  ) {
+    throw new Error("Expected " + count + " positive integers separated by x");
+  }
+  return dims;
+}
+
+function main() {
+  const { values: a } = parseArgs({
+    options: {
+      size: { type: "string" },
+      panel: { type: "string", default: "1920x1080" },
+      views: { type: "string", default: "xy" },
+      grid: { type: "string" },
+      block: { type: "string", default: "1024" },
+      tile: { type: "string", default: "256" },
+      profile: { type: "string", default: "15k" },
+      help: { type: "boolean", short: "h" },
+      json: { type: "boolean" },
+      ...Object.fromEntries(
+        Object.keys(overrides).map((k) => [k, { type: "string" }]),
+      ),
+    },
+  });
+  if (a.help) return console.log(help);
+  if (!a.size) throw new Error("Pass --size XxYxZ in voxels or see --help");
+  const size = dimensions(a.size, 3);
+  const [width, height] = dimensions(a.panel, 2);
+  const panels = a.views
+    .split(",")
+    .map((plane) => ({ plane, width, height, renderScaleTarget: 1 }));
+  if (!["15k", "7200"].includes(a.profile))
+    throw new Error("Use --profile 15k or 7200");
+  const hardware = { ...(a.profile === "15k" ? fastDrives : capacityDrives) };
+  for (const [arg, key] of Object.entries(overrides))
+    if (a[arg] !== undefined) hardware[key] = Number(a[arg]);
+  const block = Number(a.block),
+    tile = Number(a.tile);
+  const plan = spindlePlan(
+    size,
+    panels,
+    block,
+    tile,
+    hardware,
+    a.grid === undefined ? undefined : dimensions(a.grid, 2),
+  );
+  const { recommended: rec, installed } = plan;
+  const parameters = rec && [
+    "--views",
+    a.views,
+    "--grid",
+    rec.grid.join("x"),
+    "--block",
+    block,
+    "--tile",
+    tile,
+  ];
+  if (a.json)
+    return console.log(
+      JSON.stringify(
+        { size, panels, block, tile, hardware, ...plan, parameters },
+        null,
+        2,
+      ),
+    );
+  console.log(
+    size.join(" × ") +
+      " voxels, " +
+      a.views +
+      " at " +
+      a.panel +
+      " per view, " +
+      plan.levels +
+      " levels",
+  );
+  if (rec) {
+    console.log(
+      rec.spindles +
+        " spindles (" +
+        rec.grid.join(" × ") +
+        " per view), " +
+        rec.rounds +
+        " read(s) per drive at peak",
+    );
+    console.log(
+      rec.latencyMs.toFixed(2) +
+        " ms modeled for a " +
+        hardware.targetMs +
+        " ms target",
+    );
+    if (!rec.onTime)
+      console.log(
+        "Target out of reach. This grid fits the data and allows all seeks in parallel.",
+      );
+    console.log(
+      ((plan.packedBytes + 4096 * rec.spindles) / 1e12).toPrecision(5) +
+        " TB packed, " +
+        (rec.maxBytes / 1e12).toPrecision(5) +
+        " TB on the fullest drive",
+    );
+    console.log("Packer options  " + parameters.join(" "));
+  } else {
+    console.log(
+      "No supported grid meets the capacity and parallelism constraints.",
+    );
+  }
+  if (installed)
+    console.log(
+      "Specified grid " +
+        a.grid +
+        " uses " +
+        installed.spindles +
+        " drives, " +
+        installed.rounds +
+        " read(s) per drive, " +
+        installed.latencyMs.toFixed(2) +
+        " ms modeled, " +
+        (installed.fits ? "fits" : "over capacity"),
+    );
+  console.log(
+    "Includes " +
+      hardware.softwareMs +
+      " ms for software and one refresh at " +
+      hardware.refreshHz +
+      " Hz. Test on the actual hardware.",
+  );
+}
+try {
+  main();
+} catch (e) {
+  console.error(e.message);
+  process.exitCode = 1;
+}

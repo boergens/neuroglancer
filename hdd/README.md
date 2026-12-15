@@ -1,0 +1,129 @@
+# Fast local sections in Neuroglancer
+
+This fork is for jumping to unrelated places and magnifications in a single-channel, isotropic 8-bit volume. The default voxel size is 20 nm. It keeps a small address table and the ordinary Neuroglancer tile cache in memory. A jump to uncached data can start with all the required disks seeking in parallel.
+
+**30 ms is a design target.** The toolbar predicts the drive count from the dataset, visible panels and editable hardware assumptions. The timing test measures the running viewer separately. Neither includes a measurement of photons reaching a physical screen. See [measurements](#measurements) before buying disks.
+
+![The HDD dialog on an image of the fly medulla, showing a three-spindle estimate and warning about shared storage](spindle-estimate.png)
+
+Image from [Janelia FlyEM FIB-25](https://www.janelia.org/project-team/flyem/data-and-software-release), [Takemura et al.](https://doi.org/10.1073/pnas.1509820112), [ODC-By 1.0](https://opendatacommons.org/licenses/by/1-0/). The [example script](../tests/hdd/flyem.py) crops the 16 nm scale and averages it onto a 20 nm grid. The screenshot shows three orthogonal sections from this small crop.
+
+## Try it
+
+Run from the repository root. Use Node 24 to build, Python 3.10+ for packing and serving, and a current WebGL 2 browser. Use a hardware-accelerated GPU. The examples use a POSIX shell.
+
+```sh
+git clone --branch instant-access https://github.com/boergens/neuroglancer.git
+cd neuroglancer
+npm ci
+npm run build
+python3 -m venv build/hdd-env
+. build/hdd-env/bin/activate
+python -m pip install -r hdd/requirements.txt
+python -m hdd demo build/demo --grid 1x1
+python -m hdd serve build/demo
+```
+
+Open the printed `http://127.0.0.1:…/` URL on the same computer. The generated volume takes about 1 GB. The viewer opens at its center. Change position using the X, Y and Z fields, zoom with the wheel, or switch panels. Click **HDD** to see the current estimate. A single-drive demo tests the format and viewer. Parallel seeks need physically independent disks.
+
+For the microscopy example, install `tensorstore` in the same environment, run `python tests/hdd/flyem.py build/flyem.npy` with internet access, then `python -m hdd pack build/flyem.npy build/flyem --grid 1x1` and `python -m hdd serve build/flyem`. Serving and navigating a pack work offline.
+
+## Size the array
+
+Click **HDD** on a visible 3D uint8 image, including an ordinary Precomputed source. For unpacked images the result assumes conversion to this format. The count changes with panel dimensions, resolution target, view axes and volume size. Plan for the largest layout you will use. Three sections in the four-panel layout use roughly half the window width and height each.
+
+The command line and toolbar share the [same planner](../src/sliceview/spindle_plan.ts). No volume or installed packages are needed for these commands.
+
+```sh
+node hdd/plan.mjs --size 10000x10000x10000 --views xy --panel 1920x1080
+node hdd/plan.mjs --size 10000x10000x10000 --views xy,xz,yz --panel 960x540
+node hdd/plan.mjs --size 10000x10000x10000 --views xy --profile 7200 --json
+node hdd/plan.mjs --help
+```
+
+Example counts use 1024 × 1024 × 1 physical blocks, 256 × 256 × 1 browser tiles, a 30 ms target and the illustrative 15,000 RPM profile below. The numbers include the multiscale pyramid and use decimal TB.
+
+| Cube at 20 nm             |    Raw | XY at 1920 × 1080 | XY, XZ, YZ each at 960 × 540 | Packed for three planes |
+| ------------------------- | -----: | ----------------: | ---------------------------: | ----------------------: |
+| 10,000³ (200 µm per side) |   1 TB |                12 |                           18 |                 3.43 TB |
+| 20,000³ (400 µm per side) |   8 TB |                12 |                           36 |                27.43 TB |
+| 50,000³ (1 mm per side)   | 125 TB |               175 |                          525 |               428.57 TB |
+
+For three 1920 × 1080 panels the 10,000³ example needs 36 drives. As the volume grows, capacity and the space used on the fullest drive dominate. The planner searches common rectangular grids up to 64 × 64 per plane. Each orientation has its own drives. It includes edge clipping, 4 KiB alignment and file headers. A valid grid must fit every stripe. Dividing total bytes by drive size gives only a lower bound.
+
+### What the estimate means
+
+- For an isotropic dyadic pyramid, the finest level chosen by Neuroglancer can cover up to `1.5 / (1.1 × renderScaleTarget)` voxels per screen pixel near a scale change. The last scale fits in one block. For an arbitrary origin, bound each axis by `1 + ceil(panelPixels × ratio / blockSide)`, clipped to the available blocks.
+- Neighboring blocks cycle through a grid. For a footprint of `X × Y` blocks on `A × B` drives, a drive handles up to `ceil(X/A) × ceil(Y/B)` reads. The planner minimizes count subject to space and timing. If the target is unreachable, it shows the grid for one read per drive and the reason for the shortfall.
+- Budget `rounds × (seekMs + 60000 / rpm)` for positioning and a full revolution. Add the greater of the per-drive transfer time and the shared controller transfer time, the viewer budget and one refresh interval. The model uses the entire largest block per read. The implementation reads only the aligned span covering requested tiles.
+- The fast profile assumes 0.9 TB usable, 7 ms full seek and 210 MB/s per drive. The [Seagate Exos 15E900 manual](https://www.seagate.com/www-content/product-content/enterprise-performance-savvio-fam/enterprise-performance-15k-hdd/ent-perf-15k-6/en-us/docs/100827313c.pdf#page=14) lists a 15,000 RPM spindle and 210–315 MB/s sustained rates. The capacity profile assumes 18 TB usable, 18 ms full seek and 108 MB/s per drive. The [Exos X18 SAS manual](https://www.seagate.com/files/www-content/product-content/enterprise-hdd-fam/exos-x18-channel/_shared/en-us/docs/100865853a.pdf#page=13) lists 7,200 RPM and 103–258 MiB/s. Both seek values are **assumptions**. Enter actual usable space, seek and transfer figures for your drives.
+- With an 8 GB/s controller, 7 ms viewer budget and 240 Hz refresh, a single 1 MiB read on the fast profile models **27.16 ms**. The capacity profile gives **47.21 ms**. More drives cannot remove the seek and rotation of the slowest participating drive. At 60 Hz a single refresh already consumes 16.67 ms.
+- These calculations assume idle drives at the start of the jump, contiguous extents, concurrent dispatch, no retries, an adequate controller and no other load. Firmware corrections, queued work, OS scheduling, compositing and screen scanout can all add latency. Smaller blocks can trade more drives for lower transfer time. The model does not give a hard real-time guarantee.
+
+## Pack your own data
+
+Use a new output directory. Keep the input immutable. Use the packer options printed by the planner. For the 18-spindle example, mount one independent filesystem per HDD and supply existing directories in order. This Bash example assumes `/mnt/disk01` through `/mnt/disk18`.
+
+```bash
+python -m hdd pack /data/volume.npy /data/volume-hdd \
+  --voxel-nm 20 --views xy,xz,yz --block 1024 --tile 256 --grid 3x2 \
+  --drives /mnt/disk{01..18}
+python -m hdd serve /data/volume-hdd --direct
+```
+
+The default layout is `--views xy,xz,yz --grid 4x3`. Omitting `--drives` puts all files in the output folder. `python -m hdd plan --size 10000x10000x10000 --grid 3x2 --panel 960x540` prints exact file space and read bounds for a specified layout without writing data. Include `--views xy` for an XY-only pack. Switching to a plane missing from the pack can cause hundreds of serial reads.
+
+| Input             | How to open it                                                                                                                |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| NumPy             | `.npy` uint8 array in Z, Y, X order                                                                                           |
+| Headerless raw    | Add `--size XxYxZ`. X varies fastest, one byte per voxel.                                                                     |
+| TIFF              | Install `tifffile`. Use a memory-mappable ZYX stack.                                                                          |
+| HDF5              | Install `h5py`. Pass `--array /path/to/dataset`.                                                                              |
+| Zarr              | Install `zarr`. Pass the directory and optionally `--array path/in/group`.                                                    |
+| Local Precomputed | Install `tensorstore`. Pass the directory containing `info`. Uses scale zero and one channel. The packed origin becomes zero. |
+
+All inputs must have one uint8 channel. Specify the isotropic spacing with `--voxel-nm`. The packer does not infer physical spacing or resample anisotropic inputs. The format supports up to 2²⁴ voxels per dimension. File descriptors, memory and per-drive space impose additional practical limits.
+
+Use independent drives behind an HBA in JBOD mode. Grid columns vary fastest, then rows, then planes in `--views` order. Fine-grained RAID striping can make multiple logical stripes compete for every physical head. Different mount names alone do not imply different physical disks. This layout provides **no redundancy**. Keep a separate source or backup. A filesystem device count in the viewer can flag sharing but cannot discover hidden RAID or physical topology.
+
+Each drive has one preallocated pack file. A small manifest maps stripes to paths. Address calculation uses volume geometry and scales, with no per-tile index read. Working memory during conversion scales with block volume, typically a few GiB at a side of 1024. Coarser levels average each 2 × 2 × 2 group, replicate odd edges and round to nearest. Interruptions can be resumed by repeating the pack command with `--resume`. Checkpoints flush all drives before recording progress. Paths and file stamps catch some changes to the source. They cannot detect every modification inside a directory tree.
+
+## Measurements
+
+Use `--direct` on Linux where the filesystem supports aligned direct I/O. This bypasses the operating system file cache. Browser and disk firmware caches still exist. The server binds only to IPv4 loopback. Keep other tabs off the same pack during measurements because the counters are shared.
+
+1. Load the pack, choose the intended layout and click **HDD → Time 48 jumps**. The viewer visits random positions at full and fractional zooms and restores the starting camera. The test reports read-backed and cached counts separately, median, p95, maximum, target misses, peak reads per stripe and partial first frames.
+2. The timer starts with the camera change. It ends after the viewer is ready and a synchronous one-pixel WebGL readback completes. This includes GPU work and synchronization overhead. It excludes later monitor refresh and scanout. The **Use … ms viewer budget** button takes p95 of elapsed time minus the busiest stripe's service duration. Check that the test represents the intended load.
+3. For a physical input-to-display test, use a high-speed camera or a photodiode synchronized with the input event. Include cold distant jumps, scale boundaries, edges and repeated rapid changes. Re-test at the display's actual refresh rate.
+
+### Reproducible browser benchmark
+
+```sh
+npx playwright install chromium
+python -m hdd demo build/bench --size 6144x4096x384 --views xy --grid 4x3
+python -m hdd serve build/bench --direct --port 8080 --simulate 15k
+```
+
+Run in a second terminal. Substitute `--hardware` for the Linux Vulkan option on a different GPU platform and check the reported renderer. For real drives omit `--simulate`. The benchmark uses the installed Playwright browser. `--minimal` avoids collecting a second copy of WebSocket traffic via DevTools.
+
+```sh
+node tests/hdd/benchmark.mjs --url http://127.0.0.1:8080/ --minimal --vulkan \
+  --layout xy --zoom 1 --count 40 --seed 42 --warm --verify --strict --output build/jumps.json
+node tests/hdd/benchmark.mjs --url http://127.0.0.1:8080/ --minimal --vulkan \
+  --layout xy --mixed-edges --count 100 --warm --verify --strict
+```
+
+An initial comparison used the first 40 identical random jumps in a 1920 × 1080 headless Chromium window on a shared Linux machine with an NVIDIA L4. Both paths read the same files on **one local NVMe device** with a simulated 15,000 RPM service floor per logical drive. The upstream run used [google/neuroglancer at c46344a](https://github.com/google/neuroglancer/commit/c46344ad1bc117be9607398bdb1727a5a3f98df7) served with `--viewer` pointing to its production build and `--stock --no-prefetch` in place of `--strict`. The standard path makes a separate HTTP read per tile.
+
+| Full-resolution XY, jumps requiring reads | Median GPU completion |      p95 |  Maximum | Median reads | Partial first frames |
+| ----------------------------------------- | --------------------: | -------: | -------: | -----------: | -------------------: |
+| Upstream on the same layout               |              159.1 ms | 206.6 ms | 257.2 ms |           54 |                40/40 |
+| This fork                                 |               30.0 ms |  39.7 ms |  42.6 ms |            4 |                 0/40 |
+
+The full 100-jump fork run had a 42.6 ms p95 and 57.4 ms maximum. The corresponding 100 cached revisits had a 3.5 ms median and 7.6 ms p95. **These measurements miss the 30 ms goal for some jumps.** They measure a software path with modeled drive delays. Physical HDD and screen timings remain unverified.
+
+Simulation uses a seeded head position, square-root seek curve, rotational phase, track-dependent speed and one serial executor per stripe. Actual backing reads overlap the simulated service interval. Slow reads can overrun it. `15k-worst` and `7200-worst` force full seeks, a full revolution and inner-track speed. The server never supplies simulated image bytes.
+
+The fast path loads the selected resolution directly, cancels unneeded requests and coalesces adjacent tiles. It holds the previous frame until the replacement is ready, with a 250 ms fallback to ordinary rendering if loading stalls. The planner applies to orthogonal sections of a single image. Rotations, multiple layers, other overlays and concurrent viewers can cost more. An oblique plane crossing many one-voxel slabs is particularly expensive.
+
+Run `python -m unittest discover -s tests/hdd` for packer and server tests. Run `npm run test -- --project node src/sliceview src/datasource/precomputed src/ui/spindle_timing.spec.ts` for viewer unit tests and `node tests/hdd/viewer.mjs http://127.0.0.1:8080/` to exercise the dialog on a live server.

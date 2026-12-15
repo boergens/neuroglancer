@@ -36,6 +36,7 @@ import type {
   SliceViewPanelRenderContext,
 } from "#src/sliceview/renderlayer.js";
 import { SliceViewPanelRenderLayer } from "#src/sliceview/renderlayer.js";
+import { ImageRenderLayer } from "#src/sliceview/volume/image_renderlayer.js";
 import type { TrackableBoolean } from "#src/trackable_boolean.js";
 import type { TrackableRGB } from "#src/util/color.js";
 import type { Borrowed, Owned } from "#src/util/disposable.js";
@@ -303,6 +304,10 @@ export class SliceViewPanel extends RenderedDataPanel {
     return out;
   }
 
+  waitingForImage() {
+    return this.sliceView.waitingForSingleScale;
+  }
+
   isReady() {
     if (!this.visible) {
       return false;
@@ -330,6 +335,8 @@ export class SliceViewPanel extends RenderedDataPanel {
     return true;
   }
 
+  private blitted = false;
+
   drawWithPicking(pickingData: FramePickingData): boolean {
     const { sliceView } = this;
     if (!sliceView.valid) {
@@ -340,6 +347,49 @@ export class SliceViewPanel extends RenderedDataPanel {
     const { width, height, invViewProjectionMat } = projectionParameters;
     mat4.copy(pickingData.invTransform, invViewProjectionMat);
     const { gl } = this;
+    const { visibleLayers } = this.visibleLayerTracker;
+    const { pickIDs } = this;
+    pickIDs.clear();
+    const firstLayer = sliceView.visibleLayerList[0];
+    const crossSectionBackgroundColor =
+      this.viewer.crossSectionBackgroundColor.value;
+    // The slice texture already has the final RGB values. With a black
+    // background and no pickable overlays we can skip the panel framebuffer
+    // and both full-screen composition passes. The display makes alpha opaque.
+    this.blitted =
+      visibleLayers.size === 0 &&
+      sliceView.visibleLayerList.length === 1 &&
+      firstLayer instanceof ImageRenderLayer &&
+      firstLayer.opaqueGrayscale &&
+      !this.viewer.wireFrame.value &&
+      !!sliceView.visibleLayers.get(firstLayer)?.visibleSources[0]?.source.spec
+        .singleScale &&
+      crossSectionBackgroundColor.every((x) => x === 0);
+    if (this.blitted) {
+      const left = this.canvasRelativeClippedLeft;
+      const bottom =
+        this.context.canvas.height - this.canvasRelativeClippedTop - height;
+      this.setGLClippedViewport();
+      gl.bindFramebuffer(
+        gl.READ_FRAMEBUFFER,
+        sliceView.offscreenFramebuffer.framebuffer.framebuffer,
+      );
+      gl.blitFramebuffer(
+        0,
+        0,
+        width,
+        height,
+        left,
+        bottom,
+        left + width,
+        bottom + height,
+        gl.COLOR_BUFFER_BIT,
+        gl.NEAREST,
+      );
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+      this.drawAxisLinesAndScaleBars(left, bottom);
+      return true;
+    }
 
     this.offscreenFramebuffer.bind(width, height);
     gl.disable(WebGL2RenderingContext.SCISSOR_TEST);
@@ -347,8 +397,6 @@ export class SliceViewPanel extends RenderedDataPanel {
     gl.clear(WebGL2RenderingContext.COLOR_BUFFER_BIT);
 
     const backgroundColor = tempVec4;
-    const crossSectionBackgroundColor =
-      this.viewer.crossSectionBackgroundColor.value;
     backgroundColor[0] = crossSectionBackgroundColor[0];
     backgroundColor[1] = crossSectionBackgroundColor[1];
     backgroundColor[2] = crossSectionBackgroundColor[2];
@@ -365,10 +413,6 @@ export class SliceViewPanel extends RenderedDataPanel {
       1,
       1,
     );
-
-    const { visibleLayers } = this.visibleLayerTracker;
-    const { pickIDs } = this;
-    pickIDs.clear();
 
     const bindFramebuffer = () => {
       gl.disable(WebGL2RenderingContext.SCISSOR_TEST);
@@ -399,38 +443,7 @@ export class SliceViewPanel extends RenderedDataPanel {
     gl.disable(WebGL2RenderingContext.BLEND);
     if (this.viewer.showAxisLines.value || this.viewer.showScaleBar.value) {
       this.offscreenFramebuffer.bindSingle(OffscreenTextures.COLOR);
-      if (this.viewer.showAxisLines.value) {
-        const axisLength =
-          (Math.min(
-            projectionParameters.logicalWidth,
-            projectionParameters.logicalHeight,
-          ) /
-            4) *
-          1.5;
-        const {
-          zoomFactor: { value: zoom },
-        } = this.viewer.navigationState;
-        this.axesLineHelper.draw(
-          disableZProjection(
-            computeAxisLineMatrix(projectionParameters, axisLength * zoom),
-          ),
-        );
-      }
-      if (this.viewer.showScaleBar.value) {
-        gl.enable(WebGL2RenderingContext.BLEND);
-        gl.blendFunc(
-          WebGL2RenderingContext.SRC_ALPHA,
-          WebGL2RenderingContext.ONE_MINUS_SRC_ALPHA,
-        );
-        this.scaleBars.draw(
-          projectionParameters,
-          this.navigationState.displayDimensionRenderInfo.value,
-          this.navigationState.relativeDisplayScales.value,
-          this.navigationState.zoomFactor.value,
-          this.viewer.scaleBarOptions.value,
-        );
-        gl.disable(WebGL2RenderingContext.BLEND);
-      }
+      this.drawAxisLinesAndScaleBars(0, 0);
     }
 
     this.offscreenFramebuffer.unbind();
@@ -443,6 +456,45 @@ export class SliceViewPanel extends RenderedDataPanel {
     return true;
   }
 
+  private drawAxisLinesAndScaleBars(left: number, bottom: number) {
+    const { gl } = this;
+    const projectionParameters = this.sliceView.projectionParameters.value;
+    if (this.viewer.showAxisLines.value) {
+      const axisLength =
+        (Math.min(
+          projectionParameters.logicalWidth,
+          projectionParameters.logicalHeight,
+        ) /
+          4) *
+        1.5;
+      const {
+        zoomFactor: { value: zoom },
+      } = this.viewer.navigationState;
+      this.axesLineHelper.draw(
+        disableZProjection(
+          computeAxisLineMatrix(projectionParameters, axisLength * zoom),
+        ),
+      );
+    }
+    if (this.viewer.showScaleBar.value) {
+      gl.enable(WebGL2RenderingContext.BLEND);
+      gl.blendFunc(
+        WebGL2RenderingContext.SRC_ALPHA,
+        WebGL2RenderingContext.ONE_MINUS_SRC_ALPHA,
+      );
+      this.scaleBars.draw(
+        projectionParameters,
+        this.navigationState.displayDimensionRenderInfo.value,
+        this.navigationState.relativeDisplayScales.value,
+        this.navigationState.zoomFactor.value,
+        this.viewer.scaleBarOptions.value,
+        left,
+        bottom,
+      );
+      gl.disable(WebGL2RenderingContext.BLEND);
+    }
+  }
+
   ensureBoundsUpdated() {
     super.ensureBoundsUpdated(true /* canScaleForScreenshot */);
     this.sliceView.projectionParameters.setViewport(this.renderViewport);
@@ -451,6 +503,16 @@ export class SliceViewPanel extends RenderedDataPanel {
   issuePickRequest(glWindowX: number, glWindowY: number, pickRadius: number) {
     const { offscreenFramebuffer } = this;
     const pickDiameter = getPickDiameter(pickRadius);
+    if (this.blitted) {
+      // No overlay supplied pick IDs for this frame. The ordinary position
+      // calculation in completePickRequest still uses the frame transform.
+      this.gl.bufferSubData(
+        this.gl.PIXEL_PACK_BUFFER,
+        0,
+        new Float32Array(pickDiameter ** 2),
+      );
+      return;
+    }
     offscreenFramebuffer.readPixelFloat32IntoBuffer(
       OffscreenTextures.PICK,
       glWindowX - pickRadius,

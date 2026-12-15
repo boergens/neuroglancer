@@ -1,0 +1,118 @@
+# SPDX-License-Identifier: Apache-2.0
+
+import tempfile
+import unittest
+from itertools import product
+from pathlib import Path
+
+import numpy as np
+
+from hdd.layout import ALIGNMENT, Index, Layout
+from hdd.pack import check_file, load_manifest, pack
+
+
+def reference_half(a):
+    padded = np.pad(a, [(0, n % 2) for n in a.shape], mode="edge")
+    z, y, x = padded.shape
+    average = padded.reshape(z // 2, 2, y // 2, 2, x // 2, 2).mean(axis=(1, 3, 5))
+    return (average + 0.5).astype(np.uint8)
+
+
+class PackTests(unittest.TestCase):
+    def test_edges_and_levels(self):
+        # Include complete and partial blocks, odd sizes, three normal axes,
+        # several blocks on the same spindle, and 4 KiB padding.
+        for size in ((39, 19, 21), (128, 129, 3), (1, 1, 1), (3, 1, 47)):
+            with self.subTest(size=size), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                data = np.random.default_rng(42).integers(
+                    256, size=size[::-1], dtype=np.uint8
+                )
+                side = 96 if size[0] > 64 else 8
+                layout = Layout(size, grid=(2, 1), block_size=side, tile_size=side // 2)
+                pack(data, root, layout)
+                self.verify(root, data)
+
+    def verify(self, root, data):
+        manifest, index = load_manifest(root)
+        files = []
+        for disk, name in enumerate(manifest["files"]):
+            path = root / name
+            with path.open("rb") as f:
+                check_file(f, manifest, index, disk)
+            files.append(path.read_bytes())
+        layout = index.layout
+        for level, size in enumerate(index.sizes):
+            for view, name in enumerate(layout.views):
+                chunk = layout.chunk_shape(name)
+                starts = (range(0, n, t) for n, t in zip(size, chunk))
+                for xyz in product(*starts):
+                    grid = tuple(i // t for i, t in zip(xyz, chunk))
+                    b, start, length = index.tile(level, view, grid)
+                    self.assertEqual(b.offset % ALIGNMENT, 0)
+                    self.assertLessEqual(start + length, b.stride)
+                    disk = files[b.disk]
+                    actual = disk[b.offset + start : b.offset + start + length]
+                    region = tuple(slice(i, i + t) for i, t in zip(xyz, chunk))
+                    expected = data[region[::-1]].tobytes()
+                    self.assertEqual(expected, actual, (name, level, xyz))
+            data = reference_half(data)
+
+    def test_resume(self):
+        data = np.random.default_rng(43).integers(
+            256, size=(19, 27, 22), dtype=np.uint8
+        )
+        layout = Layout(data.shape[::-1], grid=(1, 1), block_size=8, tile_size=4)
+
+        class Interrupted:
+            shape = data.shape
+            dtype = data.dtype
+            calls = 0
+
+            def __getitem__(self, slices):
+                self.calls += 1
+                if self.calls == 5:
+                    raise OSError("Disconnected")
+                return data[slices]
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with self.assertRaisesRegex(OSError, "Disconnected"):
+                pack(Interrupted(), root, layout, checkpoint_bytes=1)
+            self.assertFalse((root / "manifest.json").exists())
+            self.assertEqual(
+                load_manifest(root, "partial.json")[0]["completed_cubes"], 4
+            )
+            with self.assertRaises(FileExistsError):
+                pack(data, root, layout)
+            pack(data, root, layout, resume=True)
+            self.verify(root, data)
+            with self.assertRaises(FileExistsError):
+                pack(data, root, layout)
+
+    def test_single_seek_per_disk_at_all_zoom_levels(self):
+        layout = Layout((200_003, 180_001, 187_003))
+        index = Index(layout)
+        self.assertEqual(index.bounds(1920, 1080)["max_reads_per_disk"], 1)
+        for level, size in enumerate(index.sizes):
+            for x0, y0 in product(range(4), range(3)):
+                disks = set()
+                for view in range(3):
+                    for x, y in product(range(x0, x0 + 4), range(y0, y0 + 3)):
+                        if max(x, y) * layout.block_size >= min(size):
+                            continue
+                        block = index.block(level, view, x, y, 0)
+                        self.assertNotIn(block.disk, disks)
+                        disks.add(block.disk)
+
+    def test_bounds(self):
+        index = Index(Layout((1234, 33, 77)))
+        for params in (
+            (0, 0, (-1, 0, 0)),
+            (0, 0, (0, 0, 77)),
+            (0, 0, (5, 0, 0)),
+            (-1, 0, (0, 0, 0)),
+            (0, 3, (0, 0, 0)),
+        ):
+            with self.assertRaises(ValueError):
+                index.tile(*params)

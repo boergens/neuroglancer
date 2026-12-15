@@ -158,9 +158,11 @@ export class SliceViewBackend extends SliceViewIntermediateBase {
         ++i
       ) {
         const tsource = visibleSources[i];
-        const prefetchOffsets = chunkManager.queueManager.enablePrefetch.value
-          ? getPrefetchChunkOffsets(this.velocityEstimator, tsource)
-          : [];
+        const prefetchOffsets =
+          !tsource.source.spec.singleScale &&
+          chunkManager.queueManager.enablePrefetch.value
+            ? getPrefetchChunkOffsets(this.velocityEstimator, tsource)
+            : [];
         const { chunkLayout } = tsource;
         chunkLayout.globalToLocalSpatial(localCenter, centerDataPosition);
         const { size, finiteRank } = chunkLayout;
