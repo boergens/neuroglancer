@@ -106,6 +106,7 @@ import {
   parseFixedLengthArray,
   parseQueryStringParameters,
   unparseQueryStringParameters,
+  verifyBoolean,
   verifyEnumString,
   verifyFiniteFloat,
   verifyFinitePositiveFloat,
@@ -798,9 +799,20 @@ async function getVolumeDataSource(
       views: verifyStringArray(disk.views),
       diskBytes: parseArray(disk.diskBytes, verifyPositiveInt),
       statsUrl: url + "stats",
+      native: disk.native == null ? undefined : verifyString(disk.native),
       simulation: verifyString(disk.simulation),
       io: verifyString(disk.io),
       devices: verifyPositiveInt(disk.devices),
+      topology: verifyOptionalObjectProperty(disk, "topology", (raw) => {
+        const t = verifyObject(raw);
+        return {
+          rotating: verifyInt(t.rotating),
+          nonRotating: verifyInt(t.nonRotating),
+          unknownStripes: verifyInt(t.unknownStripes),
+          shared: verifyBoolean(t.shared),
+          multiDevice: verifyBoolean(t.multiDevice),
+        };
+      }),
     };
   }
   const volume = new PrecomputedMultiscaleVolumeChunkSource(

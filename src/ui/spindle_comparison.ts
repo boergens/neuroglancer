@@ -1,0 +1,140 @@
+// SPDX-License-Identifier: Apache-2.0
+
+import type { Hardware, PanelSize, Size } from "#src/sliceview/spindle_plan.js";
+import { spindlePlan } from "#src/sliceview/spindle_plan.js";
+
+interface Scenario {
+  size: Size;
+  panels: PanelSize[];
+  tile: number;
+  side: number;
+  hardware: Hardware;
+}
+
+/** Compare repacking choices without changing the open volume or the main estimate. */
+export class SpindleComparison {
+  element = document.createElement("details");
+  private width: HTMLInputElement;
+  private height: HTMLInputElement;
+  private scenario?: Scenario;
+
+  constructor() {
+    const el = this.element;
+    el.className = "comparison";
+    el.innerHTML = `
+      <summary>Compare block sizes for a display</summary>
+      <div class="dimensions">
+        <label>Width (px)<input type="number" min="1" step="1"></label>
+        <label>Height (px)<input type="number" min="1" step="1"></label>
+        <button type="button">Use this screen</button>
+      </div>
+      <small></small>
+      <table>
+        <thead><tr><th>Block</th><th>Grid per view</th><th>Spindles</th><th>Modeled time</th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <code></code>`;
+    [this.width, this.height] = Array.from(el.querySelectorAll("input"));
+    const useScreen = () => {
+      this.width.value = String(Math.round(screen.width * devicePixelRatio));
+      this.height.value = String(Math.round(screen.height * devicePixelRatio));
+      this.draw();
+    };
+    el.querySelector("button")!.onclick = useScreen;
+    el.ontoggle = el.oninput = () => this.draw();
+    useScreen();
+  }
+
+  update(scenario?: Scenario) {
+    this.scenario = scenario;
+    this.element.hidden = !scenario;
+    this.draw();
+  }
+
+  private draw() {
+    const { scenario, element } = this;
+    if (!element.open || !scenario) return;
+    const { size, panels, tile, side, hardware } = scenario;
+    const message = element.querySelector("small")!;
+    const table = element.querySelector("table")!;
+    const body = element.querySelector("tbody")!;
+    const code = element.querySelector("code")!;
+    const width = this.width.valueAsNumber;
+    const height = this.height.valueAsNumber;
+    body.replaceChildren();
+    code.textContent = "";
+    table.hidden = true;
+    if (![width, height].every((v) => Number.isSafeInteger(v) && v >= 2)) {
+      message.textContent = "Enter the display dimensions in pixels.";
+      return;
+    }
+    const w = panels.length > 1 ? Math.ceil(width / 2) : width;
+    const h = panels.length > 2 ? Math.ceil(height / 2) : height;
+    const targets = panels.map((p) => ({
+      ...p,
+      width: w,
+      height: h,
+      renderScaleTarget: 1,
+    }));
+    const planes = panels.map((p) => p.plane).join(",");
+    message.textContent =
+      planes.toUpperCase() +
+      " at " +
+      w +
+      " × " +
+      h +
+      " px per panel, default resolution. Select a block for its packer options.";
+    try {
+      for (const block of [...new Set([side, 1024, 768, 512, 256])].sort(
+        (a, b) => b - a,
+      )) {
+        if (block % tile !== 0) continue;
+        const grid = spindlePlan(
+          size,
+          targets,
+          block,
+          tile,
+          hardware,
+        ).recommended;
+        const tr = body.insertRow();
+        if (!grid) {
+          tr.insertCell().textContent = block + "²";
+          const msg = tr.insertCell();
+          msg.colSpan = 3;
+          msg.textContent = "No supported grid fits";
+          continue;
+        }
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = block + "²";
+        const choose = () => {
+          for (const row of body.rows)
+            row.classList.toggle("chosen", row === tr);
+          code.textContent =
+            "--views " +
+            planes +
+            " --grid " +
+            grid.grid.join("x") +
+            " --block " +
+            block +
+            " --tile " +
+            tile;
+        };
+        button.onclick = choose;
+        tr.insertCell().append(button);
+        tr.insertCell().textContent = grid.grid.join(" × ");
+        tr.insertCell().textContent = String(grid.spindles);
+        const latency = tr.insertCell();
+        latency.textContent = grid.latencyMs.toFixed(1) + " ms";
+        if (!grid.onTime) {
+          latency.className = "warning";
+          latency.textContent += " · over";
+        }
+        if (block === side || !code.textContent) choose();
+      }
+      table.hidden = false;
+    } catch (error) {
+      message.textContent = (error as Error).message;
+    }
+  }
+}

@@ -27,6 +27,10 @@ const { values: args } = parseArgs({
     trace: { type: "boolean" },
     strict: { type: "boolean" },
     "mixed-edges": { type: "boolean" },
+    "target-ms": { type: "string", default: "30" },
+    "require-target": { type: "boolean" },
+    "require-hdd": { type: "boolean" },
+    burst: { type: "string", default: "0" },
     "no-overlays": { type: "boolean" },
     "legacy-composite": { type: "boolean" },
     "no-prefetch": { type: "boolean" },
@@ -36,6 +40,22 @@ if (!args.url || new URL(args.url).hostname !== "127.0.0.1") {
   throw new Error("Pass --url http://127.0.0.1:PORT/ from python -m hdd serve");
 }
 const viewport = { width: +args.width, height: +args.height };
+const targetMs = Number(args["target-ms"]);
+const burst = Number(args.burst);
+if (
+  !Number.isFinite(targetMs) ||
+  targetMs <= 0 ||
+  !Number.isSafeInteger(burst) ||
+  burst < 0 ||
+  burst > 1000 ||
+  !Number.isSafeInteger(+args.count) ||
+  +args.count < 1 ||
+  (args.zoom !== "mixed" && (!Number.isFinite(+args.zoom) || +args.zoom <= 0))
+) {
+  throw new Error(
+    "Enter positive count, zoom and target values and a burst length from 0 to 1000.",
+  );
+}
 const launchArgs = args.vulkan
   ? [
       "--enable-gpu",
@@ -273,6 +293,7 @@ function summarize(rows) {
   if (!rows.length) return;
   return {
     count: rows.length,
+    misses: rows.filter((r) => r.fence >= targetMs).length,
     blitted: rows.filter((r) => r.blitted).length,
     partialFirstFrames: rows.filter((r) => r.first.available !== r.first.needed)
       .length,
@@ -280,6 +301,8 @@ function summarize(rows) {
     levels: [...new Set(rows.map((r) => r.level))],
     lastUploadMs: percentiles(rows.map((r) => r.lastUpload)),
     longestDriveMs: percentiles(rows.map((r) => r.service)),
+    backingMs: percentiles(rows.map((r) => r.backing)),
+    modeledMs: percentiles(rows.map((r) => r.modeled)),
     submitAfterUploadMs: percentiles(rows.map((r) => r.draw - r.lastUpload)),
     drawMs: percentiles(rows.map((r) => r.draw)),
     fenceMs: percentiles(rows.map((r) => r.fence)),
@@ -423,6 +446,19 @@ try {
   const anchor = { position: state.position, zoom: 1 };
   const results = [];
   const run = async (target, repeat) => {
+    if (burst && !repeat) {
+      // Let some old seeks actually start before the user changes direction.
+      // The timing starts at the final jump and includes residual queueing.
+      const sequence = Array.from({ length: burst }, () =>
+        size.map((s) => Math.floor(random() * s) + 0.25),
+      );
+      await page.evaluate(async (positions) => {
+        for (const position of positions) {
+          window.viewer.position.value = Float32Array.from(position);
+          await new Promise((resolve) => setTimeout(resolve, 2));
+        }
+      }, sequence);
+    }
     const before = await stats();
     const row = await page.evaluate(navigate, {
       ...target,
@@ -489,12 +525,32 @@ try {
     }
   }
   const io = await stats();
+  const physical = !!(
+    io.direct &&
+    io.simulation === "none" &&
+    io.topology &&
+    !io.topology.unknownStripes &&
+    !io.topology.multiDevice &&
+    !io.topology.shared &&
+    !io.topology.nonRotating &&
+    io.topology.rotating === io.reads.length
+  );
   const summary = {
     viewport,
+    targetMs,
+    burst,
+    seed: +args.seed,
+    zoom: args.zoom,
     ...environment,
     size,
     stock: !!args.stock,
-    io: { simulation: io.simulation, direct: io.direct, devices: io.devices },
+    io: {
+      simulation: io.simulation,
+      direct: io.direct,
+      devices: io.devices,
+      topology: io.topology,
+      independentHddsReported: physical,
+    },
     disk: summarize(results.filter((r) => r.reads)),
     cached: summarize(results.filter((r) => !r.reads)),
     errors,
@@ -504,6 +560,9 @@ try {
     await writeFile(args.output, JSON.stringify({ summary, results }, null, 2));
   if (
     errors.length ||
+    (args["require-target"] &&
+      (!summary.disk || summary.disk.misses || summary.cached?.misses)) ||
+    (args["require-hdd"] && !physical) ||
     (args.strict &&
       (!summary.disk ||
         summary.disk.partialFirstFrames ||

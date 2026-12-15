@@ -138,8 +138,63 @@ def main():
             "--views", type=lambda v: tuple(v.split(",")), default=tuple(AXES)
         )
         p.add_argument("--voxel-nm", type=float, default=20)
-    server = sub.add_parser("serve")
-    server.add_argument("folder", type=Path)
+    server = sub.add_parser(
+        "serve", help="Open a pack in the local Neuroglancer viewer"
+    )
+    bench = sub.add_parser(
+        "benchmark", help="Time random jumps on the disks and native GPU renderer"
+    )
+    for p in (server, bench):
+        p.add_argument("folder", type=Path)
+        p.add_argument(
+            "--direct",
+            action="store_true",
+            help="Bypass the OS file cache with Linux O_DIRECT",
+        )
+        p.add_argument(
+            "--simulate",
+            choices=["none", *PROFILES, *(v + "-worst" for v in PROFILES)],
+            default="none",
+        )
+    bench.add_argument(
+        "--views",
+        type=lambda v: tuple(v.split(",")),
+        help="Defaults to all packed views",
+    )
+    bench.add_argument(
+        "--screen", type=dimensions, default=(1920, 1080), help="Total display size WxH"
+    )
+    bench.add_argument("--engine", choices=("auto", "aio", "threads"), default="auto")
+    bench.add_argument("--count", type=int, default=100)
+    bench.add_argument("--seed", type=int, default=42)
+    bench.add_argument(
+        "--zoom", default="mixed", help="Mixed scales or voxels per screen pixel"
+    )
+    bench.add_argument("--target-ms", type=float, default=30)
+    bench.add_argument(
+        "--require-hdd",
+        action="store_true",
+        help="Require unsimulated direct reads and one reported rotating device per stripe",
+    )
+    bench.add_argument(
+        "--output", type=Path, help="Write raw per-jump JSON to a new file"
+    )
+    bench.add_argument("--device", type=int, default=0, help="EGL device index")
+    bench.add_argument(
+        "--reads-only",
+        action="store_true",
+        help="Measure just disk reads without a GPU",
+    )
+    bench.add_argument(
+        "--verify",
+        action="store_true",
+        help="Sample rendered pixels after each timed jump",
+    )
+    bench.add_argument(
+        "--require-target",
+        action="store_true",
+        help="Exit with failure if any jump misses the target",
+    )
     server.add_argument(
         "--viewer",
         type=Path,
@@ -147,21 +202,30 @@ def main():
     )
     server.add_argument("--port", type=int, default=0)
     server.add_argument(
-        "--direct",
-        action="store_true",
-        help="Bypass the OS file cache with Linux O_DIRECT",
-    )
-    server.add_argument(
-        "--simulate",
-        choices=["none", *PROFILES, *(v + "-worst" for v in PROFILES)],
-        default="none",
+        "--native",
+        nargs="?",
+        const="fullscreen",
+        choices=("fullscreen", "window"),
+        help="Enable the local OpenGL section window from the HDD dialog",
     )
     args = parser.parse_args()
 
+    if args.command == "benchmark":
+        from .benchmark import benchmark
+
+        asyncio.run(benchmark(args))
+        return
     if args.command == "serve":
         try:
             asyncio.run(
-                serve(args.folder, args.viewer, args.port, args.direct, args.simulate)
+                serve(
+                    args.folder,
+                    args.viewer,
+                    args.port,
+                    args.direct,
+                    args.simulate,
+                    args.native,
+                )
             )
         except KeyboardInterrupt:
             pass

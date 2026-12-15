@@ -139,3 +139,60 @@
 .neuroglancer-spindle-plan[aria-busy]::backdrop {
   background: #05070aff;
 }
+.neuroglancer-spindle-plan .comparison {
+  margin: 16px 0;
+  padding: 10px 12px;
+  border: 1px solid #40484f;
+  border-radius: 6px;
+}
+.neuroglancer-spindle-plan .comparison summary {
+  cursor: pointer;
+  color: #b6f5eb;
+  font-weight: 600;
+}
+.neuroglancer-spindle-plan .dimensions {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  align-items: end;
+  gap: 12px;
+  margin: 12px 0 8px;
+}
+.neuroglancer-spindle-plan .comparison table {
+  width: 100%;
+  margin-top: 8px;
+  text-align: right;
+  font-size: 12px;
+  border-collapse: collapse;
+}
+.neuroglancer-spindle-plan .comparison th,
+.neuroglancer-spindle-plan .comparison td {
+  padding: 4px 6px;
+}
+.neuroglancer-spindle-plan .comparison th:first-child,
+.neuroglancer-spindle-plan .comparison td:first-child {
+  text-align: left;
+}
+.neuroglancer-spindle-plan .chosen {
+  background: #223a3a;
+}
+.neuroglancer-spindle-plan .comparison button {
+  background: transparent;
+  color: #a3e7e1;
+  border: 1px solid #40736e;
+  border-radius: 4px;
+  padding: 4px 8px;
+  font: inherit;
+  cursor: pointer;
+}
+.neuroglancer-spindle-plan .comparison button:hover {
+  background: #28504e;
+}
+.neuroglancer-spindle-plan .comparison code {
+  margin-bottom: 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.neuroglancer-spindle-plan .measure button:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}

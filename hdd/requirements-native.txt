@@ -1,0 +1,4 @@
+-r requirements.txt
+moderngl>=5.10
+glfw>=2.7
+Pillow>=10.1

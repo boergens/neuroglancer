@@ -10,7 +10,7 @@ Image from [Janelia FlyEM FIB-25](https://www.janelia.org/project-team/flyem/dat
 
 ## Try it
 
-Run from the repository root. Use Node 24 to build, Python 3.10+ for packing and serving, and a current WebGL 2 browser. Use a hardware-accelerated GPU. The examples use a POSIX shell.
+Run from the repository root. Use Node 24 to build, Python 3.11+ for packing and serving, and a current WebGL 2 browser. Use a hardware-accelerated GPU. The examples use a POSIX shell.
 
 ```sh
 git clone --branch instant-access https://github.com/boergens/neuroglancer.git
@@ -19,18 +19,37 @@ npm ci
 npm run build
 python3 -m venv build/hdd-env
 . build/hdd-env/bin/activate
-python -m pip install -r hdd/requirements.txt
+python -m pip install -r hdd/requirements-native.txt
 python -m hdd demo build/demo --grid 1x1
-python -m hdd serve build/demo
+python -m hdd serve build/demo --native
 ```
 
 Open the printed `http://127.0.0.1:…/` URL on the same computer. The generated volume takes about 1 GB. The viewer opens at its center. Change position using the X, Y and Z fields, zoom with the wheel, or switch panels. Click **HDD** to see the current estimate. A single-drive demo tests the format and viewer. Parallel seeks need physically independent disks.
+
+For browser-only use, install `hdd/requirements.txt` and omit `--native`. To enable **Open fullscreen** use `--native`, or `--native window` for a resizable window. This requires a local desktop, GLFW and OpenGL 3.3. The server opens the same pack on the computer running Python. Enter the window once, then jump repeatedly. First launch includes opening files and compiling shaders.
+
+### Fast fullscreen controls
+
+The local OpenGL renderer sends each completed block directly to the GPU, skipping browser message handling. It swaps a completed frame as a unit. Use this mode for grayscale sections in the pack's original coordinate frame. The browser retains annotations, custom shaders, transformations and other layers. **Esc** returns your position and zoom to the browser, preserving its layout.
+
+| Input                                    | Action                                                                                                                      |
+| ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| **J**, type `120 200 55 1.25`, **Enter** | Jump to X, Y, Z with optional zoom in voxels per screen pixel. Integers select voxel centers. Decimals are exact positions. |
+| **R** or **Shift+R**                     | Random position at the current zoom or with a random zoom                                                                   |
+| Drag, arrows                             | Pan the section                                                                                                             |
+| Wheel, **+** or **−**                    | Zoom around the pointer or the view center                                                                                  |
+| **Shift+wheel**, **[** or **]**          | Step along the normal to the section under the pointer                                                                      |
+| **1**, **2**, **3**, **4**               | XY, XZ, YZ or all packed views                                                                                              |
+| **0** or **Home**                        | One voxel per pixel or center the volume                                                                                    |
+| **Tab**, **H**, **Esc**                  | Toggle readout, toggle help, close the current prompt or return to the browser                                              |
 
 For the microscopy example, install `tensorstore` in the same environment, run `python tests/hdd/flyem.py build/flyem.npy` with internet access, then `python -m hdd pack build/flyem.npy build/flyem --grid 1x1` and `python -m hdd serve build/flyem`. Serving and navigating a pack work offline.
 
 ## Size the array
 
 Click **HDD** on a visible 3D uint8 image, including an ordinary Precomputed source. For unpacked images the result assumes conversion to this format. The count changes with panel dimensions, resolution target, view axes and volume size. Plan for the largest layout you will use. Three sections in the four-panel layout use roughly half the window width and height each.
+
+Expand **Compare block sizes for a display** to size a fullscreen layout. Choose **Use this screen** or type the display dimensions in physical pixels. Select a row for the exact packer options. A row labeled **over** misses the time budget even after parallelizing the reads. Change the viewer budget or drive assumptions to match your equipment.
 
 The command line and toolbar share the [same planner](../src/sliceview/spindle_plan.ts). No volume or installed packages are needed for these commands.
 
@@ -51,6 +70,8 @@ Example counts use 1024 × 1024 × 1 physical blocks, 256 × 256 × 1 browser ti
 
 For three 1920 × 1080 panels the 10,000³ example needs 36 drives. As the volume grows, capacity and the space used on the fullest drive dominate. The planner searches common rectangular grids up to 64 × 64 per plane. Each orientation has its own drives. It includes edge clipping, 4 KiB alignment and file headers. A valid grid must fit every stripe. Dividing total bytes by drive size gives only a lower bound.
 
+For the 1 TB example I would start testing **768 × 768 × 1** blocks. At 1920 × 1080, a single XY view needs 15 drives (5 × 3), while three half-size sections use 18 (3 × 2 per view). Both model at **24.98 ms**, leaving about 5 ms for variation. At this size, going to 512 × 512 brings the model down to 23.41 ms but requires 28 or 36 drives respectively. These estimates cover all positions and zooms under the assumptions below.
+
 ### What the estimate means
 
 - For an isotropic dyadic pyramid, the finest level chosen by Neuroglancer can cover up to `1.5 / (1.1 × renderScaleTarget)` voxels per screen pixel near a scale change. The last scale fits in one block. For an arbitrary origin, bound each axis by `1 + ceil(panelPixels × ratio / blockSide)`, clipped to the available blocks.
@@ -66,12 +87,12 @@ Use a new output directory. Keep the input immutable. Use the packer options pri
 
 ```bash
 python -m hdd pack /data/volume.npy /data/volume-hdd \
-  --voxel-nm 20 --views xy,xz,yz --block 1024 --tile 256 --grid 3x2 \
+  --voxel-nm 20 --views xy,xz,yz --block 768 --tile 256 --grid 3x2 \
   --drives /mnt/disk{01..18}
-python -m hdd serve /data/volume-hdd --direct
+python -m hdd serve /data/volume-hdd --direct --native
 ```
 
-The default layout is `--views xy,xz,yz --grid 4x3`. Omitting `--drives` puts all files in the output folder. `python -m hdd plan --size 10000x10000x10000 --grid 3x2 --panel 960x540` prints exact file space and read bounds for a specified layout without writing data. Include `--views xy` for an XY-only pack. Switching to a plane missing from the pack can cause hundreds of serial reads.
+The default layout is `--views xy,xz,yz --grid 4x3`. Omitting `--drives` puts all files in the output folder. `python -m hdd plan --size 10000x10000x10000 --grid 3x2 --block 768 --panel 960x540` prints exact file space and read bounds for a specified layout without writing data. Include `--views xy` for an XY-only pack. Switching to a plane missing from the pack can cause hundreds of serial reads.
 
 | Input             | How to open it                                                                                                                |
 | ----------------- | ----------------------------------------------------------------------------------------------------------------------------- |
@@ -84,7 +105,7 @@ The default layout is `--views xy,xz,yz --grid 4x3`. Omitting `--drives` puts al
 
 All inputs must have one uint8 channel. Specify the isotropic spacing with `--voxel-nm`. The packer does not infer physical spacing or resample anisotropic inputs. The format supports up to 2²⁴ voxels per dimension. File descriptors, memory and per-drive space impose additional practical limits.
 
-Use independent drives behind an HBA in JBOD mode. Grid columns vary fastest, then rows, then planes in `--views` order. Fine-grained RAID striping can make multiple logical stripes compete for every physical head. Different mount names alone do not imply different physical disks. This layout provides **no redundancy**. Keep a separate source or backup. A filesystem device count in the viewer can flag sharing but cannot discover hidden RAID or physical topology.
+Use independent drives behind an HBA in JBOD mode. Grid columns vary fastest, then rows, then planes in `--views` order. Fine-grained RAID striping can make multiple logical stripes compete for every physical head. This layout provides **no redundancy**. Keep a separate source or backup. On Linux, the viewer checks the filesystem devices and follows partitions and software RAID or device-mapper dependencies in sysfs. Shared drives and SSDs trigger warnings. A controller, virtual machine or remote filesystem can hide the real topology. Check the drive mapping physically.
 
 Each drive has one preallocated pack file. A small manifest maps stripes to paths. Address calculation uses volume geometry and scales, with no per-tile index read. Working memory during conversion scales with block volume, typically a few GiB at a side of 1024. Coarser levels average each 2 × 2 × 2 group, replicate odd edges and round to nearest. Interruptions can be resumed by repeating the pack command with `--resume`. Checkpoints flush all drives before recording progress. Paths and file stamps catch some changes to the source. They cannot detect every modification inside a directory tree.
 
@@ -92,9 +113,41 @@ Each drive has one preallocated pack file. A small manifest maps stripes to path
 
 Use `--direct` on Linux where the filesystem supports aligned direct I/O. This bypasses the operating system file cache. Browser and disk firmware caches still exist. The server binds only to IPv4 loopback. Keep other tabs off the same pack during measurements because the counters are shared.
 
-1. Load the pack, choose the intended layout and click **HDD → Time 48 jumps**. The viewer visits random positions at full and fractional zooms and restores the starting camera. The test reports read-backed and cached counts separately, median, p95, maximum, target misses, peak reads per stripe and partial first frames.
+1. Load the pack, choose the intended layout and click **HDD → Time 48 jumps**. This measures the browser path. The viewer visits random positions at full and fractional zooms and restores the starting camera. The test reports read-backed and cached counts separately, median, p95, maximum, target misses, peak reads per stripe and partial first frames.
 2. The timer starts with the camera change. It ends after the viewer is ready and a synchronous one-pixel WebGL readback completes. This includes GPU work and synchronization overhead. It excludes later monitor refresh and scanout. The **Use … ms viewer budget** button takes p95 of elapsed time minus the busiest stripe's service duration. Check that the test represents the intended load.
 3. For a physical input-to-display test, use a high-speed camera or a photodiode synchronized with the input event. Include cold distant jumps, scale boundaries, edges and repeated rapid changes. Re-test at the display's actual refresh rate.
+
+### Fullscreen renderer benchmark
+
+Use the native dependencies and a Linux GPU with EGL. The test exercises the same section renderer offscreen, including final image copy, readout and GPU completion. Each jump reads the pack afresh. It reports initialization and first image times separately. Add `--reads-only` and remove `--verify` to measure disk service without a GPU. Output files must be new.
+
+```sh
+python -m hdd demo build/bench768 --size 6144x4096x384 --views xy --grid 5x3 --block 768
+python -m hdd benchmark build/bench768 --direct --simulate 15k --count 1000 \
+  --seed 518 --screen 1920x1080 --verify --output build/mixed.json
+python -m hdd benchmark build/bench768 --direct --simulate 15k-worst --count 1000 \
+  --seed 518 --zoom 1.3635 --verify --output build/near-scale-change.json
+```
+
+On 64-bit Linux with `libaio` installed and `--direct`, the renderer can submit all independent reads together. It falls back to per-drive threads if the library is unavailable or one drive needs multiple reads. Choose `--engine aio` to require the library or `--engine threads` to test the portable path. `--verify` samples the rendered image against the bytes read after each timed frame.
+
+On an actual array, omit `--simulate`. Both the native and browser benchmarks accept `--require-hdd` to fail unless the OS reports one independent rotating device per stripe with direct reads and no simulation. Add `--require-target --target-ms 30` to fail on any measured miss. For example, on a three-plane pack use
+
+```sh
+python -m hdd benchmark /data/volume-hdd --direct --require-hdd --require-target \
+  --views xy,xz,yz --screen 1920x1080 --count 1000 --verify --output build/hardware.json
+```
+
+These runs used one **NVMe** device with Linux direct I/O, a simulated delay per logical drive, an NVIDIA L4 and a 1920 × 1080 offscreen target. All used seed 518. Mixed zoom includes high magnification, full resolution, just below the first scale switch, coarser levels and edges. The XY runs used the pack above. Three views used a 3072 × 2048 × 1536 pack with 1024-side blocks and a 4 × 3 grid per view.
+
+| Simulated service                     | Views and zoom |   Median |      p95 |  Maximum |  ≥30 ms |
+| ------------------------------------- | -------------- | -------: | -------: | -------: | ------: |
+| 15,000 RPM                            | XY mixed       | 13.88 ms | 18.45 ms | 43.94 ms |  6/1000 |
+| 15,000 RPM                            | Three mixed    | 13.78 ms | 18.89 ms | 53.14 ms |  5/1000 |
+| 15,000 RPM full seeks and revolutions | XY at 1.3635   | 18.71 ms | 24.05 ms | 46.46 ms | 11/1000 |
+| 7,200 RPM                             | XY mixed       | 24.94 ms | 32.31 ms | 67.79 ms |  57/500 |
+
+These figures stop **before** window presentation, compositor, refresh and scanout. The model above includes one refresh interval. At 240 Hz that consumes another 4.17 ms. A low p95 can coexist with perceptible outliers.
 
 ### Reproducible browser benchmark
 
@@ -122,7 +175,7 @@ An initial comparison used the first 40 identical random jumps in a 1920 × 1080
 
 The full 100-jump fork run had a 42.6 ms p95 and 57.4 ms maximum. The corresponding 100 cached revisits had a 3.5 ms median and 7.6 ms p95. **These measurements miss the 30 ms goal for some jumps.** They measure a software path with modeled drive delays. Physical HDD and screen timings remain unverified.
 
-Simulation uses a seeded head position, square-root seek curve, rotational phase, track-dependent speed and one serial executor per stripe. Actual backing reads overlap the simulated service interval. Slow reads can overrun it. `15k-worst` and `7200-worst` force full seeks, a full revolution and inner-track speed. The server never supplies simulated image bytes.
+Simulation uses a seeded head position, square-root seek curve, rotational phase, track-dependent speed and serialized reads per stripe. Actual backing reads overlap the simulated service interval. Slow reads can overrun it. `15k-worst` and `7200-worst` force full seeks, a full revolution and inner-track speed. The server never supplies simulated image bytes.
 
 The fast path loads the selected resolution directly, cancels unneeded requests and coalesces adjacent tiles. It holds the previous frame until the replacement is ready, with a 250 ms fallback to ordinary rendering if loading stalls. The planner applies to orthogonal sections of a single image. Rotations, multiple layers, other overlays and concurrent viewers can cost more. An oblique plane crossing many one-voxel slabs is particularly expensive.
 

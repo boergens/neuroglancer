@@ -47,6 +47,18 @@ try {
   await inputs.nth(0).fill("0");
   assert.match(await plan.locator("article").textContent(), /positive/i);
   await inputs.nth(0).fill("30");
+  const comparison = plan.locator(".comparison");
+  const summary = comparison.locator("summary");
+  await summary.click();
+  await comparison.locator("input").nth(0).fill("1920");
+  await comparison.locator("input").nth(1).fill("1080");
+  await comparison.getByRole("button", { name: "768²" }).click();
+  assert.match(await comparison.locator("code").textContent(), /--block 768 /);
+  await comparison.locator("input").nth(1).fill("-1");
+  assert.match(await comparison.locator("small").textContent(), /dimensions/);
+  await comparison.getByRole("button", { name: "Use this screen" }).click();
+  assert(await comparison.locator("table").isVisible());
+  await summary.click();
   const camera = () =>
     page.evaluate(() => [
       ...viewer.position.value,

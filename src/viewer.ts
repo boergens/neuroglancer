@@ -736,9 +736,11 @@ export class Viewer extends RefCounted implements ViewerState {
     );
 
     this.registerDisposer(
-      this.dataContext.chunkQueueManager.immediateRedrawRequested.add(() => {
-        if (this.visible) display.requestImmediateRedraw();
-      }),
+      this.dataContext.chunkQueueManager.immediateRedrawRequested.add(
+        (newView) => {
+          if (this.visible) display.requestImmediateRedraw(newView);
+        },
+      ),
     );
 
     this.makeUI();

@@ -9,6 +9,7 @@ import struct
 import sys
 import urllib.parse
 from collections import defaultdict
+from dataclasses import asdict
 from pathlib import Path
 
 import tornado.httpserver
@@ -18,6 +19,7 @@ import tornado.websocket
 
 from .layout import FORMAT, MAX_PENDING
 from .reader import Reader
+from .sections import Camera
 
 LOG = logging.getLogger(__name__)
 
@@ -39,6 +41,11 @@ class LocalOnly:
 
 class Viewer(LocalOnly, tornado.web.StaticFileHandler):
     pass
+
+
+class Favicon(LocalOnly, tornado.web.RequestHandler):
+    def get(self):
+        self.set_status(204)
 
 
 class Start(LocalOnly, tornado.web.RequestHandler):
@@ -76,6 +83,8 @@ class Info(LocalOnly, tornado.web.RequestHandler):
                 "io": "direct" if self.reader.direct else "buffered",
                 "simulation": self.reader.simulation,
                 "devices": self.reader.devices,
+                "topology": self.reader.topology,
+                "native": self.settings["native"],
                 "diskBytes": self.reader.index.lengths,
             }
         self.set_header("Cache-Control", "no-store")
@@ -86,6 +95,83 @@ class Stats(LocalOnly, tornado.web.RequestHandler):
     def get(self):
         self.set_header("Cache-Control", "no-store")
         self.write(self.reader.stats())
+
+
+class NativeWindow(LocalOnly, tornado.web.RequestHandler):
+    """One user-initiated local viewer at a time. Only camera state crosses HTTP."""
+
+    child = None
+    disconnected = False
+
+    def on_connection_close(self):
+        self.disconnected = True
+        if self.child and self.child.returncode is None:
+            self.child.terminate()
+
+    async def post(self):
+        if not self.settings["native"]:
+            raise tornado.web.HTTPError(404)
+        if (
+            self.request.headers.get("Origin") != "http://" + self.request.host
+            or self.request.headers.get("Content-Type", "").split(";")[0]
+            != "application/json"
+        ):
+            raise tornado.web.HTTPError(403)
+        if self.settings.get("presenting"):
+            raise tornado.web.HTTPError(409, reason="The local viewer is already open")
+        layout = self.reader.index.layout
+        try:
+            camera = Camera.parse(json.loads(self.request.body), layout)
+        except (TypeError, ValueError, RecursionError) as error:
+            raise tornado.web.HTTPError(400, reason="Invalid camera") from error
+        options = dict(
+            camera=asdict(camera),
+            folder=self.settings["pack_folder"],
+            direct=self.reader.direct,
+            simulation=self.reader.simulation,
+            fullscreen=self.settings["native"] == "fullscreen",
+        )
+        self.settings["presenting"] = self
+        self.set_header("Content-Type", "application/json")
+        sent = False
+        try:
+            self.child = await asyncio.create_subprocess_exec(
+                sys.executable,
+                "-m",
+                "hdd.native",
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+            )
+            if self.disconnected:
+                self.child.terminate()
+            transfer = asyncio.create_task(
+                self.child.communicate(json.dumps(options).encode())
+            )
+            while not transfer.done():
+                await asyncio.wait([transfer], timeout=20)
+                if not transfer.done() and not self.disconnected:
+                    # A long viewing session can exceed an HTTP header
+                    # timeout. JSON permits leading whitespace.
+                    sent = True
+                    self.write(" ")
+                    await self.flush()
+            output, _ = transfer.result()
+            if self.disconnected:
+                return
+            if self.child.returncode != 0:
+                if sent:
+                    self.write({"error": "The local section window terminated."})
+                    return
+                raise tornado.web.HTTPError(
+                    503, reason="Could not run the local section window"
+                )
+            final = Camera.parse(json.loads(output), layout)
+            self.write(asdict(final))
+        finally:
+            if self.child and self.child.returncode is None:
+                self.child.terminate()
+                await self.child.wait()
+            self.settings["presenting"] = None
 
 
 class PrecomputedTile(LocalOnly, tornado.web.RequestHandler):
@@ -199,7 +285,7 @@ class Tiles(LocalOnly, tornado.websocket.WebSocketHandler):
             task.cancel()
 
 
-def listen(reader: Reader, viewer_dir: Path, port=0):
+def listen(reader: Reader, viewer_dir: Path, port=0, *, native=None):
     if not (viewer_dir / "index.html").is_file():
         raise FileNotFoundError("Viewer missing. Run npm run build first.")
     sockets = tornado.netutil.bind_sockets(port, address="127.0.0.1")
@@ -208,10 +294,12 @@ def listen(reader: Reader, viewer_dir: Path, port=0):
     app = tornado.web.Application(
         [
             (r"/", Start),
+            (r"/favicon\.ico", Favicon),
             (r"/viewer/(.*)", Viewer, {"path": str(viewer_dir.resolve())}),
             (rf"/(volume|stock)/{token}/info", Info),
             (rf"/volume/{token}/tiles", Tiles),
             (rf"/volume/{token}/stats", Stats),
+            (rf"/volume/{token}/present", NativeWindow),
             (
                 rf"/(?:volume|stock)/{token}/([0-9]{{1,3}})/([0-9]{{1,10}}-[0-9]{{1,10}}_[0-9]{{1,10}}-[0-9]{{1,10}}_[0-9]{{1,10}}-[0-9]{{1,10}})",
                 PrecomputedTile,
@@ -219,6 +307,8 @@ def listen(reader: Reader, viewer_dir: Path, port=0):
         ],
         reader=reader,
         local_host=host,
+        native=native,
+        pack_folder=str(reader.folder),
         websocket_max_message_size=256 << 10,
         log_function=lambda handler: None,
     )
@@ -227,9 +317,17 @@ def listen(reader: Reader, viewer_dir: Path, port=0):
     return server, f"http://{host}/"
 
 
-async def serve(folder, viewer_dir, port, direct, simulation):
+async def serve(folder, viewer_dir, port, direct, simulation, native=None):
+    if native:
+        from importlib.util import find_spec
+
+        if not all(find_spec(x) for x in ("moderngl", "glfw", "PIL")):
+            raise RuntimeError(
+                "Install hdd/requirements-native.txt to enable the local section window."
+            )
     reader = Reader(folder, direct=direct, simulation=simulation)
     try:
+        print("Reported storage", json.dumps(reader.topology), file=sys.stderr)
         if reader.devices < len(reader.disks):
             print(
                 f"Only {reader.devices} filesystem device(s) for {len(reader.disks)} stripes. "
@@ -241,7 +339,7 @@ async def serve(folder, viewer_dir, port, direct, simulation):
                 f"Modeling {simulation} HDDs with a minimum service time per real read.",
                 file=sys.stderr,
             )
-        server, url = listen(reader, viewer_dir, port)
+        server, url = listen(reader, viewer_dir, port, native=native)
         print(url, flush=True)
         try:
             await asyncio.Event().wait()

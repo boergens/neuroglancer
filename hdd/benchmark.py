@@ -1,0 +1,235 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Repeatable read-to-GPU benchmark on the same section renderer as fullscreen."""
+
+import json
+import math
+import random
+import time
+from collections import Counter
+from contextlib import ExitStack, aclosing
+
+from .layout import AXES
+from .reader import Reader
+from .render import SectionRenderer
+from .sections import Camera, panels
+
+
+def distribution(values):
+    values = sorted(values)
+    return {
+        key: round(values[math.ceil(frac * len(values)) - 1], 3)
+        for key, frac in (("median", 0.5), ("p95", 0.95), ("p99", 0.99), ("max", 1))
+    }
+
+
+def target_camera(index, views, rng, i, zoom):
+    layout = index.layout
+    if zoom == "mixed":
+        # Mix full-resolution, near-transition, high zoom and coarser levels.
+        resolution = (i // 4) % len(index.sizes)
+        zoom = [1, 1.3635, 0.25, 2**resolution * rng.uniform(0.7, 1.36)][i % 4]
+    else:
+        zoom = float(zoom)
+    pos = [rng.randrange(n) + 0.5 for n in layout.size]
+    if i % 11 == 10:
+        a = (i // 11) % 3
+        pos[a] = layout.size[a] - 0.5 if i % 2 else 0.5
+    return Camera.parse(dict(position=pos, views=views, zoom=zoom), layout)
+
+
+def check_pixels(index, camera, target, capture):
+    """Verify image samples against the actual bytes read, outside timed work."""
+    width, height = target.size
+    screen = target.read(components=4, alignment=1)
+    level = camera.level(index)
+    scale = 1 << level
+    layout = index.layout
+    checked = 0
+    for p in panels(camera.views, width, height):
+        u, v, n = AXES[p.view]
+        view = layout.views.index(p.view)
+        shape = layout.chunk_shape(p.view)
+        for y in range(0, p.height, max(1, p.height // 9)):
+            for x in range(0, p.width, max(1, p.width // 15)):
+                pos = list(camera.position)
+                pos[u] += (x + 0.5 - p.width / 2) * camera.zoom * p.direction
+                pos[v] += (y + 0.5 - p.height / 2) * camera.zoom
+                # The shader works in float32. Allow either texel immediately
+                # adjacent to a fractional scale's rounding boundary.
+                if (
+                    any(
+                        abs(pos[i] / scale - round(pos[i] / scale)) < 0.001
+                        for i in (u, v)
+                    )
+                    and camera.zoom % 0.125
+                ):
+                    continue
+                expected = 0
+                if all(0 <= q < s for q, s in zip(pos, layout.size)):
+                    indices = [math.floor(q / scale) for q in pos]
+                    grid = tuple(q // d for q, d in zip(indices, shape))
+                    tile = index.tile(level, view, grid)
+                    begin, data, count = capture[tile.block]
+                    offset = tile.start - begin
+                    stride = 1
+                    for q, d, s in zip(indices, shape, index.sizes[level]):
+                        offset += q % d * stride
+                        stride *= min(d, s - (q // d) * d)
+                    if not 0 <= offset < count:
+                        raise ValueError("Missing texel in the disk read")
+                    expected = data[offset]
+                where = ((height - 1 - p.top - y) * width + p.left + x) * 4
+                pixel = screen[where : where + 4]
+                if pixel != bytes((expected, expected, expected, 255)):
+                    raise ValueError(
+                        f"Wrong pixel in {p.view} at {x},{y} for {camera}: expected {expected}, got {list(pixel)}"
+                    )
+                checked += 1
+    return checked
+
+
+async def read_frame(reader, camera, target):
+    from .sections import visible_regions
+
+    start = time.perf_counter()
+    regions = list(visible_regions(reader.index, camera, *target))
+    counts = Counter(r.block.disk for r in regions)
+    async with aclosing(reader.read_regions(regions)) as reads:
+        async for _ in reads:
+            pass
+    return dict(
+        ms=(time.perf_counter() - start) * 1000,
+        reads=len(regions),
+        serial=max(counts.values(), default=0),
+        bytes=sum(r.count for r in regions),
+        level=camera.level(reader.index),
+    )
+
+
+async def benchmark(args):
+    if len(args.screen) != 2 or not all(2 <= d <= 16384 for d in args.screen):
+        raise ValueError("Expected a screen size such as 1920x1080")
+    if not 0 < args.count <= 1000000 or not (0 < args.target_ms < math.inf):
+        raise ValueError("Use a positive count and target")
+    if args.reads_only and args.verify:
+        raise ValueError("Pixel verification requires GPU rendering")
+    if args.output and args.output.exists():
+        raise FileExistsError(args.output)
+    started = time.perf_counter()
+    with ExitStack() as stack:
+        reader = Reader(args.folder, direct=args.direct, simulation=args.simulate)
+        stack.callback(reader.close)
+        reader.enable_batches(args.engine)
+        index = reader.index
+        layout = index.layout
+        rng = random.Random(args.seed)
+        views = tuple(args.views or layout.views)
+        camera = Camera.parse(
+            dict(views=views, position=[int(n / 2) + 0.5 for n in layout.size], zoom=1),
+            layout,
+        )
+        gpu = None
+        if not args.reads_only:
+            import moderngl
+
+            from .overlay import Overlay
+
+            ctx = moderngl.create_standalone_context(
+                backend="egl", device_index=args.device
+            )
+            stack.callback(ctx.release)
+            gpu = ctx.info["GL_RENDERER"]
+            target = ctx.simple_framebuffer(args.screen, components=4)
+            stack.callback(target.release)
+            output = ctx.simple_framebuffer(args.screen, components=4)
+            stack.callback(output.release)
+            renderer = SectionRenderer(ctx, reader)
+            stack.callback(renderer.release)
+            overlay = Overlay(ctx, max(1, min(2, args.screen[1] / 1200)))
+            stack.callback(overlay.release)
+        initialized = time.perf_counter()
+        rows = []
+        # Include the first image separately so setup and shader compilation
+        # remain visible without being counted as an in-session random jump.
+        for i in range(-1, args.count):
+            if i >= 0:
+                camera = target_camera(index, views, rng, i, args.zoom)
+            captured = {} if args.verify else None
+            backing = [d.backing_ms for d in reader.disks]
+            modeled = [d.modeled_ms for d in reader.disks]
+            if args.reads_only:
+                row = await read_frame(reader, camera, args.screen)
+            else:
+                start = time.perf_counter()
+                row = await renderer.frame(
+                    camera, target, capture=captured, finish=False
+                )
+                output.use()
+                ctx.copy_framebuffer(output, target)
+                overlay.readout(args.screen, camera, layout.voxel_nm)
+                row["submit_ms"] = (time.perf_counter() - start) * 1000
+                ctx.finish()
+                row["ms"] = (time.perf_counter() - start) * 1000
+                if ctx.error != "GL_NO_ERROR":
+                    raise RuntimeError("OpenGL error")
+                if args.verify:
+                    row["verified_pixels"] = check_pixels(
+                        index, camera, target, captured
+                    )
+            row["max_backing_ms"] = max(
+                d.backing_ms - t for d, t in zip(reader.disks, backing)
+            )
+            row["max_modeled_ms"] = max(
+                d.modeled_ms - t for d, t in zip(reader.disks, modeled)
+            )
+            if i < 0:
+                first = row
+            else:
+                rows.append({**row, "position": camera.position, "zoom": camera.zoom})
+        elapsed = [r["ms"] for r in rows]
+        report = {
+            "measurement": "read completion"
+            if args.reads_only
+            else "offscreen OpenGL completion including readout, before refresh and scanout",
+            "gpu": gpu,
+            "engine": "linux-aio" if reader.batch else "threads",
+            "batched_frames_including_first": reader.batch_count,
+            "size": layout.size,
+            "voxel_nm": layout.voxel_nm,
+            "screen": args.screen,
+            "views": views,
+            "block": layout.block_size,
+            "tile": layout.tile_size,
+            "grid": layout.grid,
+            "stripes": layout.disks,
+            "topology": reader.topology,
+            "independent_hdds_reported": reader.independent_hdds,
+            "simulation": reader.simulation,
+            "direct": reader.direct,
+            "seed": args.seed,
+            "zoom": args.zoom,
+            "count": args.count,
+            "initialization_ms": round((initialized - started) * 1000, 3),
+            "first_frame_ms": round(first["ms"], 3),
+            "elapsed_ms": distribution(elapsed),
+            "target_ms": args.target_ms,
+            "misses": sum(t >= args.target_ms for t in elapsed),
+            "peak_reads_per_stripe": max(row["serial"] for row in rows),
+            "reads": distribution([row["reads"] for row in rows]),
+            "bytes": distribution([row["bytes"] for row in rows]),
+            "levels": sorted(set(row["level"] for row in rows)),
+            "verified_pixels": sum(row.get("verified_pixels", 0) for row in rows),
+        }
+        for key in ("max_backing_ms", "max_modeled_ms", "last_read_ms", "submit_ms"):
+            if key in first:
+                report[key] = distribution(r[key] for r in rows)
+        print(json.dumps(report, indent=2))
+        if args.output:
+            with args.output.open("x") as stream:
+                json.dump(dict(summary=report, results=rows), stream, indent=2)
+        if args.require_hdd and not reader.independent_hdds:
+            raise SystemExit(
+                "The OS did not report an independent rotating device per stripe with direct, unsimulated I/O."
+            )
+        if args.require_target and report["misses"]:
+            raise SystemExit(1)

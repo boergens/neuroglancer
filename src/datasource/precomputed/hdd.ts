@@ -14,9 +14,17 @@ export interface DiskLayout {
   views: string[];
   diskBytes: number[];
   statsUrl: string;
+  native?: string;
   simulation: string;
   io: string;
   devices: number;
+  topology?: {
+    rotating: number;
+    nonRotating: number;
+    unknownStripes: number;
+    shared: boolean;
+    multiDevice: boolean;
+  };
 }
 
 // The transport is opt-in and only for the pack served beside this viewer.

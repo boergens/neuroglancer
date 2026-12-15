@@ -16,6 +16,7 @@ import {
   spindlePlan,
 } from "#src/sliceview/spindle_plan.js";
 import { SliceViewVolumeRenderLayer } from "#src/sliceview/volume/renderlayer.js";
+import { SpindleComparison } from "#src/ui/spindle_comparison.js";
 import type { Sample } from "#src/ui/spindle_timing.js";
 import { percentile, runJumps } from "#src/ui/spindle_timing.js";
 import { DataType } from "#src/util/data_type.js";
@@ -144,10 +145,12 @@ export class SpindleWidget extends RefCounted {
   private controller?: AbortController;
   private benchmark = document.createElement("section");
   private test = document.createElement("button");
+  private present = document.createElement("button");
   private report = document.createElement("div");
   private apply = document.createElement("button");
   private budget = 0;
   private levels = 0;
+  private comparison = new SpindleComparison();
   private userProfile = false;
 
   constructor(private viewer: Viewer) {
@@ -167,17 +170,26 @@ export class SpindleWidget extends RefCounted {
       <div class="settings"></div>
       <footer>Estimates cover random jumps at all zooms for isotropic 8-bit images in the current orthogonal panels. Each spindle serves one independent queue. The budget includes one refresh interval. OS scheduling, retries and display scanout can add delay.</footer>`;
     dialog.querySelector("section")!.append(output);
+    dialog.querySelector("footer")!.before(this.comparison.element);
     output.setAttribute("aria-live", "polite");
-    const { benchmark, test, report, apply } = this;
+    const { benchmark, test, report, apply, present } = this;
     benchmark.className = "measure";
-    test.type = apply.type = "button";
+    test.type = apply.type = present.type = "button";
+    present.hidden = true;
+    present.title =
+      "Open raw grayscale sections with default axes. Press Esc to return the position and zoom to Neuroglancer.";
     test.textContent = "Time 48 jumps";
     test.title =
       "Temporarily visit random positions and zooms, then restore this view";
     apply.hidden = true;
     benchmark.hidden = true;
     report.setAttribute("role", "status");
-    benchmark.append(test, apply, report);
+    benchmark.append(test, apply, present, report);
+    this.registerEventListener(
+      present,
+      "click",
+      () => void this.presentSections(),
+    );
     dialog.querySelector(".profile")!.before(benchmark);
     this.registerEventListener(test, "click", () => {
       if (this.controller) this.controller.abort();
@@ -232,7 +244,13 @@ export class SpindleWidget extends RefCounted {
     this.registerDisposer(
       viewer.display.updateFinished.add(() => {
         const data = volumes(viewer);
-        const signature = JSON.stringify(data);
+        // A pack is immutable. Avoid serializing its per-drive sizes on every frame.
+        const signature = JSON.stringify(
+          data.map(({ disk, ...volume }) => ({
+            ...volume,
+            disk: disk?.statsUrl,
+          })),
+        );
         if (signature === this.signature) return;
         this.signature = signature;
         this.controller?.abort();
@@ -252,6 +270,70 @@ export class SpindleWidget extends RefCounted {
     );
   }
 
+  private async presentSections() {
+    const { viewer, test, present, dialog, report } = this;
+    const volume = this.data[0];
+    if (!volume?.disk?.native || this.controller) return;
+    const { disk } = volume;
+    const position = Array.from(viewer.position.value);
+    if (
+      position.length !== 3 ||
+      position.some((x, i) => !(x >= 0 && x < volume.size[i]))
+    ) {
+      report.textContent = "Choose a position in the packed volume.";
+      return;
+    }
+    const controller = (this.controller = new AbortController());
+    present.disabled = test.disabled = true;
+    this.apply.hidden = true;
+    report.textContent =
+      "Opening raw grayscale sections. Use J to jump, H for help and Esc to return the position and zoom.";
+    try {
+      const response = await fetch(new URL("present", disk.statsUrl), {
+        method: "POST",
+        mode: "same-origin",
+        signal: controller.signal,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          position,
+          zoom: viewer.crossSectionScale.value,
+          views: volume.panels.map((p) => p.plane),
+        }),
+      });
+      if (!response.ok)
+        throw new Error(
+          response.statusText ||
+            "Could not open local sections. Check the server terminal.",
+        );
+      const result = await response.json();
+      if (
+        !Array.isArray(result.position) ||
+        result.position.length !== 3 ||
+        result.position.some(
+          (n: number, i: number) =>
+            !Number.isFinite(n) || n < 0 || n >= volume.size[i],
+        ) ||
+        !Number.isFinite(result.zoom) ||
+        result.zoom <= 0
+      ) {
+        throw new Error("Invalid camera returned by the local viewer.");
+      }
+      controller.signal.throwIfAborted();
+      viewer.position.value = Float32Array.from(result.position);
+      viewer.crossSectionScale.value = result.zoom;
+      viewer.display.scheduleRedraw();
+      report.textContent = "";
+      dialog.close();
+    } catch (e) {
+      report.textContent = controller.signal.aborted
+        ? "Local view closed."
+        : (e as Error).message;
+    } finally {
+      present.disabled = test.disabled = false;
+      this.controller = undefined;
+    }
+  }
+
   private async measure() {
     const { viewer, data, test, dialog, report } = this;
     const volume = data[0];
@@ -259,6 +341,7 @@ export class SpindleWidget extends RefCounted {
     const controller = (this.controller = new AbortController());
     const { signal } = controller;
     dialog.setAttribute("aria-busy", "true");
+    this.present.disabled = true;
     const progress = (n: number) =>
       (test.textContent = "Stop · " + n + " / 48");
     progress(0);
@@ -282,6 +365,7 @@ export class SpindleWidget extends RefCounted {
         : (e as Error).message;
     } finally {
       test.textContent = "Time 48 jumps";
+      this.present.disabled = false;
       dialog.removeAttribute("aria-busy");
       this.controller = undefined;
     }
@@ -336,6 +420,8 @@ export class SpindleWidget extends RefCounted {
   private render() {
     const { element, data, output } = this;
     this.benchmark.hidden = true;
+    this.comparison.update();
+    this.present.hidden = true;
     element.hidden = !data.length;
     if (!data.length) {
       if (this.dialog.open) this.dialog.close();
@@ -381,12 +467,19 @@ export class SpindleWidget extends RefCounted {
         continue;
       }
       const { recommended: rec, bestTime } = plan;
+      if (data.length === 1)
+        this.comparison.update({ size, panels, tile, side, hardware: hw });
       if (
         disk &&
         data.length === 1 &&
         panels.every((p) => disk.views.includes(p.plane))
       ) {
         this.benchmark.hidden = false;
+        this.present.hidden = !disk.native;
+        this.present.textContent =
+          disk.native === "fullscreen"
+            ? "Open fullscreen"
+            : "Open local window";
         this.levels = plan.levels;
       }
       if (!rec) {
@@ -483,7 +576,19 @@ export class SpindleWidget extends RefCounted {
       );
       if (disk) {
         const missing = panels.some((p) => !disk.views.includes(p.plane));
-        const shared = disk.devices < disk.diskBytes.length;
+        const topology = disk.topology;
+        const shared = disk.devices < disk.diskBytes.length || topology?.shared;
+        const backing = topology
+          ? " The OS reports " +
+            topology.rotating +
+            " rotating and " +
+            topology.nonRotating +
+            " non-rotating devices." +
+            (topology.unknownStripes
+              ? " Unknown storage for " + topology.unknownStripes + " stripes."
+              : "") +
+            (topology.multiDevice ? " A stripe spans multiple drives." : "")
+          : "";
         const installed = plan.installed!;
         const tooLarge = Math.max(...disk.diskBytes) > hw.driveTB * 1e12;
         const details =
@@ -498,6 +603,7 @@ export class SpindleWidget extends RefCounted {
           " with " +
           disk.io +
           " I/O." +
+          backing +
           (disk.simulation !== "none"
             ? " Simulating " + disk.simulation + " drives."
             : "") +
@@ -513,7 +619,15 @@ export class SpindleWidget extends RefCounted {
               installed.latencyMs.toFixed(1) +
               " ms modeled on independent drives)."
             : "");
-        const problem = shared || missing || tooLarge || !installed.onTime;
+        const problem = !!(
+          shared ||
+          missing ||
+          tooLarge ||
+          !installed.onTime ||
+          topology?.multiDevice ||
+          topology?.unknownStripes ||
+          topology?.nonRotating
+        );
         line("p", details).className = problem ? "warning" : "";
         advisory ||= problem;
       } else {

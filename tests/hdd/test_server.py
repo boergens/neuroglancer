@@ -7,6 +7,7 @@ import struct
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import AsyncMock, patch
 from urllib.parse import unquote, urlsplit
 
 import numpy as np
@@ -104,6 +105,53 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         for path in ["manifest.json", "viewer/../manifest.json", "volume/unknown/info"]:
             result = await self.http.fetch(self.url + path, raise_error=False)
             self.assertIn(result.code, (403, 404))
+
+    async def test_native_camera_only(self):
+        camera = dict(position=[17.5, 8.5, 3.5], zoom=1.25, views=["xy"])
+
+        async def request(url, body, origin=None):
+            result = await self.http.fetch(
+                url,
+                method="POST",
+                body=json.dumps(body),
+                headers={
+                    "Content-Type": "application/json",
+                    "Origin": origin or self.url[:-1],
+                },
+                raise_error=False,
+            )
+            return result
+
+        self.assertEqual((await request(self.base + "present", camera)).code, 404)
+        server, base = listen(self.reader, self.root / "viewer", native="window")
+        self.addAsyncCleanup(server.close_all_connections)
+        self.addCleanup(server.stop)
+        url = base + "volume/" + self.reader.dataset_id + "/present"
+        with patch("hdd.server.asyncio.create_subprocess_exec") as launch:
+            launch.return_value.returncode = 0
+            launch.return_value.communicate = AsyncMock(
+                return_value=(json.dumps(camera).encode(), None)
+            )
+            self.assertEqual(
+                (await request(url, camera, "http://other.test")).code, 403
+            )
+            self.assertEqual(
+                (
+                    await request(url, {**camera, "position": [-1, 2, 0]}, base[:-1])
+                ).code,
+                400,
+            )
+            launch.assert_not_awaited()
+            response = await request(
+                url, {**camera, "folder": "unexpected", "fullscreen": True}, base[:-1]
+            )
+            self.assertEqual(response.code, 200)
+            self.assertEqual(camera, json.loads(response.body))
+            launch.assert_awaited_once()
+            options = json.loads(launch.return_value.communicate.await_args.args[0])
+            self.assertEqual(options["camera"], camera)
+            self.assertEqual(options["folder"], str(self.root.resolve()))
+            self.assertFalse(options["fullscreen"])
 
     async def test_coalesces_and_measures(self):
         conn = await self.connect()

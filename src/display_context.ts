@@ -646,7 +646,11 @@ export class DisplayContext extends RefCounted implements FrameNumberCounter {
     return this.waitingSince !== undefined;
   }
 
-  requestImmediateRedraw() {
+  requestImmediateRedraw(newView = false) {
+    // The timeout applies to a particular position and scale. A long burst of
+    // jumps must not spend the final view's allowance on superseded requests.
+    if (newView && this.waitingSince !== undefined)
+      this.waitingSince = performance.now();
     if (
       this.immediatePending ||
       this.screenshotMode.value !== ScreenshotMode.OFF

@@ -34,7 +34,7 @@ import type { Borrowed } from "#src/util/disposable.js";
 import { stableStringify } from "#src/util/json.js";
 import { StringMemoize } from "#src/util/memoize.js";
 import { getObjectId } from "#src/util/object_id.js";
-import { NullarySignal } from "#src/util/signal.js";
+import { NullarySignal, Signal } from "#src/util/signal.js";
 import type { GL } from "#src/webgl/context.js";
 import type { RPC, RPCPromise } from "#src/worker_rpc.js";
 import {
@@ -100,7 +100,7 @@ export interface FrameNumberCounter {
 @registerSharedObjectOwner(CHUNK_QUEUE_MANAGER_RPC_ID)
 export class ChunkQueueManager extends SharedObject {
   visibleChunksChanged = new NullarySignal();
-  immediateRedrawRequested = new NullarySignal();
+  immediateRedrawRequested = new Signal<(newView: boolean) => void>();
   pendingChunkUpdates: any = null;
   pendingChunkUpdatesTail: any = null;
 
@@ -366,7 +366,7 @@ registerRPC("Chunk.uploadBatch", function (x) {
   }
   if (changed) {
     queue.visibleChunksChanged.dispatch();
-    queue.immediateRedrawRequested.dispatch();
+    queue.immediateRedrawRequested.dispatch(false);
   }
 });
 
@@ -421,7 +421,7 @@ export class ChunkManager extends SharedObject {
       this.flushPending = false;
       if (this.wasDisposed) return;
       this.rpc!.invoke("ChunkManager.flushPriorities", { id: this.rpcId });
-      this.chunkQueueManager.immediateRedrawRequested.dispatch();
+      this.chunkQueueManager.immediateRedrawRequested.dispatch(true);
     });
   }
 

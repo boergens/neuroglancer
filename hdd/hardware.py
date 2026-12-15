@@ -1,0 +1,56 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Best-effort Linux storage topology. Never expose system paths to the page."""
+
+import os
+from pathlib import Path
+
+
+def _leaves(device, parents):
+    """Return the underlying whole block devices of a partition, md or dm node."""
+    node = device.resolve(strict=True)
+    if (node / "partition").exists():
+        node = node.parent
+    if node in parents or len(parents) >= 32:
+        raise ValueError("Cyclic or too-deep block device hierarchy")
+    members = list((node / "slaves").iterdir())
+    if not members:
+        rotational = int((node / "queue/rotational").read_text().strip())
+        if rotational not in (0, 1):
+            raise ValueError("Unknown rotation flag")
+        return {node: rotational}
+    result = {}
+    for path in members:
+        result.update(_leaves(path, parents | {node}))
+    return result
+
+
+def topology(devices, sysfs=Path("/sys/dev/block")):
+    """One st_dev per stripe. The OS may hide the physical hardware behind RAID."""
+    by_device = {}
+    known = {}
+    shared = False
+    multiple = False
+    unknown = 0
+    for device in devices:
+        if device not in by_device:
+            try:
+                if not hasattr(os, "major"):
+                    raise ValueError("No device number support")
+                path = sysfs / f"{os.major(device)}:{os.minor(device)}"
+                by_device[device] = _leaves(path, set())
+            except (ValueError, OSError, RuntimeError):
+                by_device[device] = {}
+        leaves = by_device[device]
+        if not leaves:
+            unknown += 1
+            continue
+        multiple |= len(leaves) > 1
+        shared |= not known.keys().isdisjoint(leaves)
+        known.update(leaves)
+    return {
+        "rotating": sum(known.values()),
+        "nonRotating": len(known) - sum(known.values()),
+        "unknownStripes": unknown,
+        "shared": shared or len(by_device) < len(devices),
+        "multiDevice": multiple,
+    }
