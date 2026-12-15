@@ -141,6 +141,9 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
                 ).code,
                 400,
             )
+            for bad in (0, True, "28", float("inf")):
+                response = await request(url, {**camera, "targetMs": bad}, base[:-1])
+                self.assertEqual(response.code, 400)
             launch.assert_not_awaited()
             response = await request(
                 url, {**camera, "folder": "unexpected", "fullscreen": True}, base[:-1]
@@ -152,6 +155,16 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(options["camera"], camera)
             self.assertEqual(options["folder"], str(self.root.resolve()))
             self.assertFalse(options["fullscreen"])
+            self.assertEqual(options["target_ms"], 30)
+            timing = dict(screen=[1920, 1080], views=["xy"], samples=[])
+            launch.return_value.communicate.return_value = (
+                json.dumps({**camera, "timing": timing, "folder": "private"}).encode(),
+                None,
+            )
+            response = await request(url, {**camera, "targetMs": 25.5}, base[:-1])
+            self.assertEqual(json.loads(response.body), {**camera, "timing": timing})
+            options = json.loads(launch.return_value.communicate.await_args.args[0])
+            self.assertEqual(options["target_ms"], 25.5)
 
     async def test_coalesces_and_measures(self):
         conn = await self.connect()

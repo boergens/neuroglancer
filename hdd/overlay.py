@@ -62,7 +62,7 @@ class Overlay:
         plane = "  ".join(p.upper() for p in camera.views)
         lines = [
             f"{plane}    X {x}   Y {y}   Z {z}    {spacing:.4g} nm/px",
-            "J  Jump    R  Random    H  Help    Esc  Return",
+            "J  Jump   R  Random   T  Time   H  Help   Esc  Return",
         ]
         top = 14 if len(camera.views) < 3 else screen[1] // 2 + 14
         self.draw(screen, lines, 14, top)

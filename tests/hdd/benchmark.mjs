@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Run against the production viewer served by python -m hdd serve.
+/* global window, self, URL, WebSocket, fetch, performance, setTimeout, clearTimeout, WebGL2RenderingContext */
+import console from "node:console";
 import { writeFile } from "node:fs/promises";
 import process from "node:process";
 import { parseArgs } from "node:util";
@@ -192,8 +194,7 @@ function navigate({ position, zoom, verify }) {
   return new Promise((resolve, reject) => {
     let first,
       lastUpload = 0,
-      frames = 0,
-      start;
+      frames = 0;
     const stopUpload = viewer.chunkQueueManager.visibleChunksChanged.add(() => {
       lastUpload = performance.now() - start;
     });
@@ -274,7 +275,7 @@ function navigate({ position, zoom, verify }) {
         reject(e);
       }
     });
-    start = performance.now();
+    const start = performance.now();
     window.jumpTime = performance.timeOrigin + start;
     window.events = [];
     viewer.crossSectionScale.value = zoom;

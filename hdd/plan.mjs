@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // This CLI runs exactly the same planner as the toolbar. It needs only Node.
+import console from "node:console";
+import process from "node:process";
 import { parseArgs } from "node:util";
 import {
   fastDrives,

@@ -12,12 +12,14 @@ from pathlib import Path
 import glfw
 import moderngl
 
+from .benchmark import distribution, target_camera, timed_frame
 from .layout import AXES
 from .overlay import Overlay
 from .reader import Reader
 from .render import SectionRenderer
 from .sections import Camera, panels
 
+TITLE = "Neuroglancer | Local sections"
 HELP = [
     "Neuroglancer   /   Local sections",
     "J              Jump to X Y Z [voxels per pixel]",
@@ -29,6 +31,7 @@ HELP = [
     "Arrows         Pan the active view",
     "1  2  3  4     XY, XZ, YZ, all packed sections",
     "Home / 0       Center volume / 1 voxel per pixel",
+    "T              Time 48 offscreen jumps and report to browser",
     "Tab / H        Toggle readout / hide help",
     "Esc            Return position and zoom to browser",
 ]
@@ -56,6 +59,9 @@ class Navigation:
         self.help = False
         self.readout = True
         self.dirty = True
+        self.testing = False
+        self.message = None
+        self.timing = None
         glfw.set_key_callback(window, self.key)
         glfw.set_char_callback(window, self.character)
         glfw.set_mouse_button_callback(window, self.button)
@@ -84,6 +90,7 @@ class Navigation:
         self.camera = Camera(
             position, self.camera.zoom if zoom is None else zoom, self.camera.views
         )
+        self.message = None
         self.dirty = True
 
     def pan(self, origin, panel, dx, dy):
@@ -112,7 +119,7 @@ class Navigation:
         self.move(pos, zoom)
 
     def button(self, window, button, action, mods):
-        if button != glfw.MOUSE_BUTTON_LEFT or self.input is not None:
+        if self.testing or button != glfw.MOUSE_BUTTON_LEFT or self.input is not None:
             return
         self.drag = None
         if action == glfw.PRESS:
@@ -127,7 +134,7 @@ class Navigation:
             self.pan(origin, p, ox - x, oy - y)
 
     def scroll(self, window, x, y):
-        if self.input is not None or self.drag:
+        if self.testing or self.input is not None or self.drag:
             return
         if any(
             glfw.get_key(window, key) == glfw.PRESS
@@ -164,16 +171,28 @@ class Navigation:
         if action not in (glfw.PRESS, glfw.REPEAT):
             return
         self.dirty = True
+        if self.testing:
+            if key == glfw.KEY_ESCAPE:
+                self.testing = False
+            return
         if self.input is not None:
             self.edit(key, mods)
             return
         if key == glfw.KEY_ESCAPE:
             if self.help:
                 self.help = False
+            elif self.message:
+                self.message = None
             else:
                 glfw.set_window_should_close(window, True)
             return
-        if key == glfw.KEY_J:
+        self.message = None
+        if key == glfw.KEY_T and action == glfw.PRESS:
+            self.drag = None
+            self.help = False
+            self.testing = True
+            self.timing = None
+        elif key == glfw.KEY_J:
             self.drag = None
             self.input = ""
             self.help = False
@@ -211,7 +230,11 @@ class Navigation:
             self.pan(self.camera, self.cursor()[2], dx * 64, dy * 64)
 
     def caption(self, overlay, screen):
-        if self.help:
+        if self.testing:
+            overlay.draw(screen, ["Timing 48 offscreen jumps", "Esc  Stop"], 14, 14)
+        elif self.message:
+            overlay.draw(screen, self.message, 14, 14)
+        elif self.help:
             overlay.draw(screen, HELP, 14, 14)
         elif self.input is not None:
             lines = ["Jump to X Y Z   /   optional voxels per pixel", self.input + "|"]
@@ -222,7 +245,73 @@ class Navigation:
             overlay.readout(screen, self.camera, self.layout.voxel_nm)
 
 
-async def present(reader, camera, fullscreen):
+async def time_jumps(nav, renderer, overlay, size, target_ms):
+    """Leave the displayed camera intact and measure hidden frames, including the HUD."""
+    reader = renderer.reader
+    ctx = renderer.ctx
+    rng = random.Random(42)
+    views = nav.camera.views
+    samples = []
+    with ExitStack() as stack:
+        target = ctx.simple_framebuffer(size, components=4)
+        stack.callback(target.release)
+        output = ctx.simple_framebuffer(size, components=4)
+        stack.callback(output.release)
+        ctx.finish()
+        for i in range(48):
+            glfw.poll_events()
+            if (
+                not nav.testing
+                or glfw.window_should_close(nav.window)
+                or glfw.get_framebuffer_size(nav.window) != size
+            ):
+                return
+            camera = target_camera(reader.index, views, rng, i, "mixed")
+            before = [d.service_ms for d in reader.disks]
+            task = asyncio.create_task(
+                timed_frame(renderer, camera, target, output, overlay)
+            )
+            while not task.done():
+                await asyncio.wait([task], timeout=0.03)
+                if not task.done():
+                    glfw.poll_events()
+            row = task.result()
+            samples.append(
+                dict(
+                    elapsed=row["ms"],
+                    service=max(d.service_ms - t for d, t in zip(reader.disks, before)),
+                    serial=row["serial"],
+                    reads=row["reads"],
+                    partial=False,
+                )
+            )
+        if not nav.testing:
+            return
+    nav.timing = dict(screen=size, views=views, samples=samples)
+    elapsed = [s["elapsed"] for s in samples]
+    elapsed_stats = distribution(elapsed)
+    misses = sum(t >= target_ms for t in elapsed)
+    peak = max(s["serial"] for s in samples)
+    mode = "direct" if reader.direct else "buffered"
+    delay = (
+        f"simulated {reader.simulation}"
+        if reader.simulation != "none"
+        else "no simulation"
+    )
+    nav.message = [
+        f"48 jumps   /   {size[0]} x {size[1]}   /   {', '.join(views).upper()}",
+        f"Median {elapsed_stats['median']:.1f}   p95 {elapsed_stats['p95']:.1f}   Max {elapsed_stats['max']:.1f} ms",
+        f"{misses} missed {target_ms:g} ms. Peak {peak} read(s) per stripe.",
+        f"{mode} I/O, {delay}",
+        "GPU completion before display refresh and scanout",
+        "Esc  Dismiss    Esc again  Return results to browser",
+    ]
+    glfw.set_window_title(
+        nav.window, f"{TITLE} | 48 jumps, p95 {elapsed_stats['p95']:.1f} ms"
+    )
+
+
+async def present(reader, camera, fullscreen, target_ms=30):
     if not glfw.init():
         raise RuntimeError("GLFW could not access a local desktop")
     with ExitStack() as stack:
@@ -237,7 +326,11 @@ async def present(reader, camera, fullscreen):
         if not fullscreen:
             w, h = min(1440, int(w * 0.9)), min(920, int(h * 0.9))
         window = glfw.create_window(
-            w, h, "Neuroglancer | Local sections", monitor if fullscreen else None, None
+            w,
+            h,
+            "Neuroglancer | Loading sections",
+            monitor if fullscreen else None,
+            None,
         )
         if not window:
             raise RuntimeError("Could not create an OpenGL 3.3 window")
@@ -246,6 +339,7 @@ async def present(reader, camera, fullscreen):
         glfw.swap_interval(1)
         ctx = moderngl.create_context()
         stack.callback(ctx.release)
+        screen = ctx.screen
         print(
             "Fullscreen renderer", ctx.info["GL_RENDERER"], file=sys.stderr, flush=True
         )
@@ -254,6 +348,7 @@ async def present(reader, camera, fullscreen):
         overlay = Overlay(ctx, max(1, min(2, h / 1200)))
         stack.callback(overlay.release)
         nav = Navigation(window, reader.index, camera)
+        update_title = True
         image = None
         rendered = None
         try:
@@ -267,6 +362,11 @@ async def present(reader, camera, fullscreen):
                     if image is not None:
                         image.release()
                     image = ctx.simple_framebuffer(size, components=4)
+                    if screen.size != size:
+                        # GLFW can resize the default framebuffer without
+                        # updating ModernGL's cached dimensions.
+                        ctx.viewport = 0, 0, *size
+                        screen = ctx.detect_framebuffer(0)
                     rendered = None
                 if rendered != nav.camera:
                     rendered = nav.camera
@@ -282,22 +382,30 @@ async def present(reader, camera, fullscreen):
                             if glfw.window_should_close(window):
                                 task.cancel()
                                 await asyncio.gather(task, return_exceptions=True)
-                                return rendered
+                                return rendered, nav.timing
                     task.result()
                     if rendered != nav.camera or size != glfw.get_framebuffer_size(
                         window
                     ):
                         continue
-                ctx.screen.use()
+                screen.use()
                 ctx.viewport = 0, 0, *size
-                ctx.copy_framebuffer(ctx.screen, image)
+                ctx.copy_framebuffer(screen, image)
                 nav.caption(overlay, size)
                 glfw.swap_buffers(window)
+                if update_title and not nav.message:
+                    glfw.set_window_title(window, TITLE)
+                    update_title = False
+                if nav.testing:
+                    await time_jumps(nav, section, overlay, size, target_ms)
+                    update_title = True
+                    nav.testing = False
+                    nav.dirty = True
                 glfw.poll_events()
         finally:
             if image is not None:
                 image.release()
-        return nav.camera
+        return nav.camera, nav.timing
 
 
 def main():
@@ -310,8 +418,13 @@ def main():
     try:
         reader.enable_batches()
         camera = Camera.parse(config["camera"], reader.index.layout)
-        final = asyncio.run(present(reader, camera, config["fullscreen"]))
-        print(json.dumps(asdict(final)))
+        final, timing = asyncio.run(
+            present(reader, camera, config["fullscreen"], config.get("target_ms", 30))
+        )
+        result = asdict(final)
+        if timing:
+            result["timing"] = timing
+        print(json.dumps(result))
     finally:
         reader.close()
 

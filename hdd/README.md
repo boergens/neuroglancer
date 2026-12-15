@@ -41,6 +41,7 @@ The local OpenGL renderer sends each completed block directly to the GPU, skippi
 | **Shift+wheel**, **[** or **]**          | Step along the normal to the section under the pointer                                                                      |
 | **1**, **2**, **3**, **4**               | XY, XZ, YZ or all packed views                                                                                              |
 | **0** or **Home**                        | One voxel per pixel or center the volume                                                                                    |
+| **T**                                    | Time 48 jumps at the current window resolution, then return the measurements to the HDD dialog                              |
 | **Tab**, **H**, **Esc**                  | Toggle readout, toggle help, close the current prompt or return to the browser                                              |
 
 For the microscopy example, install `tensorstore` in the same environment, run `python tests/hdd/flyem.py build/flyem.npy` with internet access, then `python -m hdd pack build/flyem.npy build/flyem --grid 1x1` and `python -m hdd serve build/flyem`. Serving and navigating a pack work offline.
@@ -119,6 +120,8 @@ Use `--direct` on Linux where the filesystem supports aligned direct I/O. This b
 
 ### Fullscreen renderer benchmark
 
+For an interactive test, open the local section window, choose the views and press **T**. The test draws 48 hidden frames at the window's physical pixel dimensions, leaving your image on screen. **Esc** stops an active test. After the results appear, press **Esc** to dismiss them and **Esc** again to return. The HDD dialog shows the measurement and offers the measured viewer budget for the spindle model. Display refresh and scanout are excluded. The window and browser each have their own rendering costs.
+
 Use the native dependencies and a Linux GPU with EGL. The test exercises the same section renderer offscreen, including final image copy, readout and GPU completion. Each jump reads the pack afresh. It reports initialization and first image times separately. Add `--reads-only` and remove `--verify` to measure disk service without a GPU. Output files must be new.
 
 ```sh
@@ -180,3 +183,5 @@ Simulation uses a seeded head position, square-root seek curve, rotational phase
 The fast path loads the selected resolution directly, cancels unneeded requests and coalesces adjacent tiles. It holds the previous frame until the replacement is ready, with a 250 ms fallback to ordinary rendering if loading stalls. The planner applies to orthogonal sections of a single image. Rotations, multiple layers, other overlays and concurrent viewers can cost more. An oblique plane crossing many one-voxel slabs is particularly expensive.
 
 Run `python -m unittest discover -s tests/hdd` for packer and server tests. Run `npm run test -- --project node src/sliceview src/datasource/precomputed src/ui/spindle_timing.spec.ts` for viewer unit tests and `node tests/hdd/viewer.mjs http://127.0.0.1:8080/` to exercise the dialog on a live server.
+
+For the browser-to-window integration test on Linux, install Xvfb, xauth and xdotool. Activate the native Python environment, build the web viewer and run `node tests/hdd/native-window.mjs`. It creates a temporary pack and a private virtual display. Set `NG_HDD_TEST_FULLSCREEN=1` to exercise fullscreen presentation. Set `NG_HDD_TEST_DIRECT=1` for an aligned direct I/O test on a compatible filesystem.

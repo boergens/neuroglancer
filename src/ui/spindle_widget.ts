@@ -177,7 +177,7 @@ export class SpindleWidget extends RefCounted {
     test.type = apply.type = present.type = "button";
     present.hidden = true;
     present.title =
-      "Open raw grayscale sections with default axes. Press Esc to return the position and zoom to Neuroglancer.";
+      "Open raw grayscale sections with default axes. Press T to time jumps or Esc to return the position and zoom.";
     test.textContent = "Time 48 jumps";
     test.title =
       "Temporarily visit random positions and zooms, then restore this view";
@@ -287,7 +287,7 @@ export class SpindleWidget extends RefCounted {
     present.disabled = test.disabled = true;
     this.apply.hidden = true;
     report.textContent =
-      "Opening raw grayscale sections. Use J to jump, H for help and Esc to return the position and zoom.";
+      "Opening raw grayscale sections. Use J to jump, T to time 48 jumps, H for help and Esc to return.";
     try {
       const response = await fetch(new URL("present", disk.statsUrl), {
         method: "POST",
@@ -298,6 +298,7 @@ export class SpindleWidget extends RefCounted {
           position,
           zoom: viewer.crossSectionScale.value,
           views: volume.panels.map((p) => p.plane),
+          targetMs: this.inputs.get("targetMs")!.valueAsNumber,
         }),
       });
       if (!response.ok)
@@ -322,8 +323,20 @@ export class SpindleWidget extends RefCounted {
       viewer.position.value = Float32Array.from(result.position);
       viewer.crossSectionScale.value = result.zoom;
       viewer.display.scheduleRedraw();
-      report.textContent = "";
-      dialog.close();
+      if (result.timing) {
+        const { screen, views, samples } = result.timing;
+        this.reportSamples(
+          samples,
+          "Local OpenGL at " +
+            screen.join(" × ") +
+            ", " +
+            views.join(", ").toUpperCase() +
+            ". ",
+        );
+      } else {
+        report.textContent = "";
+        dialog.close();
+      }
     } catch (e) {
       report.textContent = controller.signal.aborted
         ? "Local view closed."
@@ -371,7 +384,7 @@ export class SpindleWidget extends RefCounted {
     }
   }
 
-  private reportSamples(samples: Sample[]) {
+  private reportSamples(samples: Sample[], prefix = "Browser. ") {
     const { report, apply } = this;
     const cold = samples.filter((s) => s.reads > 0);
     if (!cold.length) {
@@ -406,7 +419,7 @@ export class SpindleWidget extends RefCounted {
       " per stripe. " +
       partial +
       " partial first frames. Excludes display refresh and scanout.";
-    report.textContent = summary;
+    report.textContent = prefix + summary;
     const overhead = cold.map((s) => s.elapsed - s.service);
     if (cold.length >= 10 && overhead.every((x) => x >= 0)) {
       this.budget = Math.ceil(percentile(overhead, 0.95) * 10) / 10;

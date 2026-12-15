@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: Apache-2.0
+// End-to-end handoff on a private Xvfb display. Requires xdotool and Playwright.
+/* global window, viewer, document */
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import console from "node:console";
+import { once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import process from "node:process";
+import { fileURLToPath, URL } from "node:url";
+import { chromium } from "playwright";
+
+if (process.argv[2] !== "--xvfb") {
+  execFileSync(
+    "xvfb-run",
+    [
+      "-a",
+      "-s",
+      "-screen 0 1440x900x24",
+      process.execPath,
+      fileURLToPath(import.meta.url),
+      "--xvfb",
+    ],
+    { stdio: "inherit", env: { ...process.env, WAYLAND_DISPLAY: "" } },
+  );
+  process.exit(0);
+}
+assert.match(process.env.XAUTHORITY || "", /xvfb-run\./);
+const x = (...args) =>
+  execFileSync("xdotool", args, {
+    timeout: 20000,
+    encoding: "utf8",
+  }).trim();
+const python = process.env.PYTHON || "python3";
+const mode = process.env.NG_HDD_TEST_FULLSCREEN ? "fullscreen" : "window";
+const temp = await mkdtemp(join(tmpdir(), "ng-hdd-test-"));
+let server, browser;
+try {
+  execFileSync(python, [
+    "-m",
+    "hdd",
+    "demo",
+    temp,
+    "--size",
+    "256x192x65",
+    "--block",
+    "128",
+    "--tile",
+    "64",
+    "--grid",
+    "2x2",
+  ]);
+  server = spawn(
+    python,
+    [
+      "-m",
+      "hdd",
+      "serve",
+      temp,
+      "--simulate",
+      "15k",
+      "--native",
+      mode,
+      ...(process.env.NG_HDD_TEST_DIRECT ? ["--direct"] : []),
+    ],
+    { stdio: ["ignore", "pipe", "inherit"] },
+  );
+  const [raw] = await Promise.race([
+    once(server.stdout, "data"),
+    once(server, "exit").then(() => {
+      throw new Error("Server exited before startup");
+    }),
+  ]);
+  const url = raw.toString().trim();
+  assert.equal(new URL(url).hostname, "127.0.0.1");
+  browser = await chromium.launch({ args: ["--enable-unsafe-swiftshader"] });
+  const page = await browser.newPage({
+    viewport: { width: 1366, height: 900 },
+  });
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  await page.goto(url);
+  await page.waitForFunction(
+    () =>
+      window.viewer?.isReady() &&
+      [...viewer.display.panels].some((p) => p.sliceView?.visibleLayers.size),
+  );
+  const plan = page.locator(".neuroglancer-spindle-plan");
+  await page.locator(".neuroglancer-spindles").click();
+  await plan.getByLabel("Target (ms)").fill("28");
+  await plan
+    .getByRole("button", { name: /Open (fullscreen|local window)/ })
+    .click();
+  const windowId = x(
+    "search",
+    "--sync",
+    "--name",
+    "^Neuroglancer.*Local sections$",
+  ).split("\n")[0];
+  x("windowfocus", windowId);
+  if (mode === "window") x("windowsize", "--sync", windowId, "1042", "680");
+  x("key", "j");
+  x("type", "231 188 50 0.456");
+  x("key", "Return");
+  x("key", "t");
+  x("search", "--sync", "--name", "48 jumps, p95");
+  x("key", "Escape");
+  x("key", "Escape");
+  await page.waitForFunction(
+    () =>
+      document
+        .querySelector(".neuroglancer-spindle-plan [role=status]")
+        ?.textContent.includes("Local OpenGL") && window.viewer?.isReady(),
+  );
+  const camera = await page.evaluate(() => [
+    ...viewer.position.value,
+    viewer.crossSectionScale.value,
+  ]);
+  assert.deepEqual(camera.slice(0, 3), [231.5, 188.5, 50.5]);
+  assert(Math.abs(camera[3] - 0.456) < 1e-5);
+  const report = await plan.locator("[role=status]").textContent();
+  console.log(report);
+  assert.match(report, mode === "window" ? /1042 × 680/ : /1440 × 900/);
+  assert.match(report, /48 jumps with reads/);
+  assert.match(report, /missed 28 ms/);
+  assert.match(report, /0 partial first frames/);
+  await plan.getByRole("button", { name: /Use .* viewer budget/ }).click();
+  assert(Number(await plan.getByLabel("Viewer budget (ms)").inputValue()) > 0);
+  await page.keyboard.press("Escape");
+  assert.equal(await plan.isVisible(), false);
+  assert.deepEqual(errors, []);
+} finally {
+  await browser?.close();
+  if (server && server.exitCode === null && !server.signalCode) {
+    const exit = once(server, "exit");
+    server.kill("SIGINT");
+    await exit;
+  }
+  await rm(temp, { recursive: true, force: true });
+}

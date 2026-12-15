@@ -106,6 +106,22 @@ async def read_frame(reader, camera, target):
     )
 
 
+async def timed_frame(renderer, camera, target, output, overlay, capture=None):
+    """Time the same complete frame for both the CLI and the interactive test."""
+    ctx = renderer.ctx
+    start = time.perf_counter()
+    row = await renderer.frame(camera, target, capture=capture, finish=False)
+    output.use()
+    ctx.copy_framebuffer(output, target)
+    overlay.readout(target.size, camera, renderer.index.layout.voxel_nm)
+    row["submit_ms"] = (time.perf_counter() - start) * 1000
+    ctx.finish()
+    row["ms"] = (time.perf_counter() - start) * 1000
+    if ctx.error != "GL_NO_ERROR":
+        raise RuntimeError("OpenGL error")
+    return row
+
+
 async def benchmark(args):
     if len(args.screen) != 2 or not all(2 <= d <= 16384 for d in args.screen):
         raise ValueError("Expected a screen size such as 1920x1080")
@@ -160,18 +176,9 @@ async def benchmark(args):
             if args.reads_only:
                 row = await read_frame(reader, camera, args.screen)
             else:
-                start = time.perf_counter()
-                row = await renderer.frame(
-                    camera, target, capture=captured, finish=False
+                row = await timed_frame(
+                    renderer, camera, target, output, overlay, captured
                 )
-                output.use()
-                ctx.copy_framebuffer(output, target)
-                overlay.readout(args.screen, camera, layout.voxel_nm)
-                row["submit_ms"] = (time.perf_counter() - start) * 1000
-                ctx.finish()
-                row["ms"] = (time.perf_counter() - start) * 1000
-                if ctx.error != "GL_NO_ERROR":
-                    raise RuntimeError("OpenGL error")
                 if args.verify:
                     row["verified_pixels"] = check_pixels(
                         index, camera, target, captured

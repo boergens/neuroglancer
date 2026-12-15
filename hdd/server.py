@@ -98,7 +98,7 @@ class Stats(LocalOnly, tornado.web.RequestHandler):
 
 
 class NativeWindow(LocalOnly, tornado.web.RequestHandler):
-    """One user-initiated local viewer at a time. Only camera state crosses HTTP."""
+    """One local viewer at a time. Accept camera state and a timing target only."""
 
     child = None
     disconnected = False
@@ -121,11 +121,16 @@ class NativeWindow(LocalOnly, tornado.web.RequestHandler):
             raise tornado.web.HTTPError(409, reason="The local viewer is already open")
         layout = self.reader.index.layout
         try:
-            camera = Camera.parse(json.loads(self.request.body), layout)
+            state = json.loads(self.request.body)
+            camera = Camera.parse(state, layout)
+            target_ms = state.get("targetMs", 30)
+            if type(target_ms) not in (float, int) or not 0 < target_ms <= 1e9:
+                raise ValueError("Invalid timing target")
         except (TypeError, ValueError, RecursionError) as error:
             raise tornado.web.HTTPError(400, reason="Invalid camera") from error
         options = dict(
             camera=asdict(camera),
+            target_ms=target_ms,
             folder=self.settings["pack_folder"],
             direct=self.reader.direct,
             simulation=self.reader.simulation,
@@ -165,8 +170,11 @@ class NativeWindow(LocalOnly, tornado.web.RequestHandler):
                 raise tornado.web.HTTPError(
                     503, reason="Could not run the local section window"
                 )
-            final = Camera.parse(json.loads(output), layout)
-            self.write(asdict(final))
+            result = json.loads(output)
+            final = asdict(Camera.parse(result, layout))
+            if "timing" in result:
+                final["timing"] = result["timing"]
+            self.write(final)
         finally:
             if self.child and self.child.returncode is None:
                 self.child.terminate()

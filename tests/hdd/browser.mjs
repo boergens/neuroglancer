@@ -2,10 +2,14 @@
 // Drive Chromium without collecting DevTools network events. CDP's Network
 // domain can base64-encode and copy the entire WebSocket stream per jump.
 import { spawn } from "node:child_process";
+import console from "node:console";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { performance } from "node:perf_hooks";
+import process from "node:process";
+import { clearTimeout, setTimeout } from "node:timers";
 import { setTimeout as delay } from "node:timers/promises";
 
 export async function minimalBrowser(exe, args, viewport, errors) {

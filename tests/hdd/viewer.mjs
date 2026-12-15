@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Exercise the actual spindle planner and opt-in local timing controls.
+/* global window, viewer, document */
 import assert from "node:assert/strict";
+import console from "node:console";
+import process from "node:process";
+import { URL } from "node:url";
 import { chromium } from "playwright";
 
 const [url, screenshot] = process.argv.slice(2);
