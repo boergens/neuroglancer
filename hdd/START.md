@@ -20,6 +20,8 @@ Open the printed loopback URL. Press **J**, enter `120 200 55 1.25` and press **
 
 For a browser-only visit, install `hdd/requirements.txt` instead and omit `--native`. On Linux, add `--direct` to bypass the OS file cache on supported filesystems. The demo uses one filesystem, so it cannot test parallel head movement.
 
+To check real display latency, press **L** in the local window. Record the input and the two squares in the right corners with a high-speed camera. The squares change in the same frame as each completed jump. Press **L** again to see software timing through the buffer swap call. The screen may update later.
+
 On Linux with `libaio` and a compatible OpenGL 4.4 driver, also try `python -m hdd serve demo --native --direct --mapped`. This sends direct reads into OpenGL buffers. Compare both modes using **Shift+T**. After returning to the browser, **HDD** shows the measured drive estimate for the screen and panels you tested. Change the target and refresh rate to see the effect on recorded misses.
 
 ## Plan your installation

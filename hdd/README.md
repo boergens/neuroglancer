@@ -46,6 +46,7 @@ The local OpenGL renderer sends each completed block directly to the GPU, skippi
 | **1**, **2**, **3**, **4**                   | XY, XZ, YZ or all packed views                                                                                              |
 | **0** or **Home**                            | One voxel per pixel or center the volume                                                                                    |
 | **T** or **Shift+T**                         | Time 48 jumps with mixed zooms or peak block counts and report to the HDD dialog                                            |
+| **L**                                        | Start or stop timing your own jumps. Two squares in the right corners change with each completed jump.                      |
 | **Tab**, **H**, **Esc**                      | Toggle readout, toggle help, close the current prompt or return to the browser                                              |
 
 For the microscopy example, install `tensorstore` in the same environment, run `python tests/hdd/flyem.py build/flyem.npy` with internet access, then `python -m hdd pack build/flyem.npy build/flyem --grid 1x2 --block fullx384 --tile 128` and `python -m hdd serve build/flyem --native`. Serving and navigating a pack work offline.
@@ -253,6 +254,14 @@ Use `--direct` on Linux where the filesystem supports aligned direct I/O. This b
 1. Load the pack, choose the intended layout and click **HDD → Time 48 jumps**. This measures the browser path. The viewer visits random positions at full and fractional zooms and restores the starting camera. The test reports read-backed and cached counts separately, median, p95, maximum, target misses, peak reads per stripe and partial first frames.
 2. The timer starts with the camera change. It ends after the viewer is ready and a synchronous one-pixel WebGL readback completes. This includes GPU work and synchronization overhead. It excludes later monitor refresh and scanout. The **Use … ms viewer budget** button takes p95 of elapsed time minus the busiest stripe's service duration. Check that the test represents the intended load.
 3. For a physical input-to-display test, use a high-speed camera or a photodiode synchronized with the input event. Include cold distant jumps, scale boundaries, edges and repeated rapid changes. Re-test at the display's actual refresh rate.
+
+### Time live jumps on a real screen
+
+In the local OpenGL window, press **L**. Use **J** then **Enter**, **R**, **Alt+J**, direct paste or right click. The upper and lower right corners each contain a 32-pixel square on a normal desktop display. The squares alternate black and white in the same back buffer as the completed image. Ordinary redraws, wheel zoom, dragging and the hidden **T** test do not switch the markers. A jump to the unchanged camera has no effect.
+
+Record the input device and screen together, or synchronize a light sensor with the input. Measure to each corner's first luminance change and include the slower one when checking the entire screen. For a 1,000 fps recording, each frame between the input and a marker change corresponds to about 1 ms. This measures the apparatus as well as the program. Repeat on the intended storage, GPU and display with the normal refresh settings.
+
+Press **L** again for software timings from the triggering input callback to the return from [buffer swap](https://www.glfw.org/docs/latest/window_guide.html#buffer_swap). The window requests a swap interval of one. The driver can queue a frame before it is visible, and callback timing excludes any earlier delay delivering the input. This mode adds no GPU wait. Its statistics cover the last 10,000 completed jumps and separate those with reads from those served entirely by the texture pool. The skipped count covers requests superseded before a new image was submitted. These timings are separate from the offscreen GPU benchmark.
 
 ### Fullscreen renderer benchmark
 
@@ -601,4 +610,4 @@ The fast path loads the selected resolution directly, cancels unneeded requests 
 
 Run `python -m unittest discover -s tests/hdd` for packer and server tests. Run `npm run test -- --project node src/sliceview src/datasource/precomputed src/ui/spindle_timing.spec.ts` for viewer unit tests and `node tests/hdd/viewer.mjs http://127.0.0.1:8080/` to exercise the dialog on a live server.
 
-For the browser-to-window integration test on Linux, install Xvfb, xauth and xdotool. Activate the native Python environment, build the web viewer and run `node tests/hdd/native-window.mjs`. It creates a temporary pack and a private virtual display. Set `NG_HDD_TEST_FULLSCREEN=1` to exercise fullscreen presentation. Set `NG_HDD_TEST_DIRECT=1` for an aligned direct I/O test on a compatible filesystem.
+For the browser-to-window integration test on Linux, install Xvfb, xauth, xdotool and a build of Pillow with XCB support. Activate the native Python environment, build the web viewer and run `node tests/hdd/native-window.mjs`. It creates a temporary pack and a private virtual display. It checks the actual colors of the two corner markers on that display. Set `NG_HDD_TEST_FULLSCREEN=1` to exercise fullscreen presentation. Set `NG_HDD_TEST_DIRECT=1` for an aligned direct I/O test on a compatible filesystem and `NG_HDD_TEST_MAPPED=1` to test direct reads into OpenGL buffers.

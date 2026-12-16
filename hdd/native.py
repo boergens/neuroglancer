@@ -5,6 +5,7 @@ import asyncio
 import json
 import random
 import sys
+import time
 from contextlib import ExitStack
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -14,6 +15,7 @@ import moderngl
 
 from .benchmark import RamReplay, distribution, target_camera, timed_frame
 from .layout import AXES
+from .live import LiveJumps
 from .overlay import Overlay
 from .reader import Reader
 from .render import SectionRenderer, color_target
@@ -35,6 +37,7 @@ HELP = [
     "1  2  3  4     XY, XZ, YZ, all packed sections",
     "Home / 0       Center volume / 1 voxel per pixel",
     "T / Shift+T    Time 48 mixed jumps / peak reads near a scale change",
+    "L              Start or stop timing live jumps with screen markers",
     "Tab / H        Toggle readout / hide help",
     "Esc            Return position and zoom to browser",
 ]
@@ -60,11 +63,13 @@ def format_jump(camera):
 
 
 class Navigation:
-    def __init__(self, window, index, camera):
+    def __init__(self, window, index, camera, target_ms=30):
         self.window = window
         self.index = index
         self.layout = index.layout
         self.camera = camera
+        self.target_ms = target_ms
+        self.live = None
         self.drag = None
         self.input = None
         self.error = ""
@@ -135,11 +140,15 @@ class Navigation:
         if self.testing or self.input is not None:
             return
         if button == glfw.MOUSE_BUTTON_RIGHT and action == glfw.PRESS:
+            start = time.perf_counter()
             self.drag = None
             x, y, p = self.cursor()
             position = pick_position(self.camera, p, x, y, self.layout.size)
             if position is not None:
+                before = self.camera
                 self.camera = replace(self.camera, position=position)
+                if self.live and self.camera != before:
+                    self.live.request(self.camera, start)
                 self.message = None
                 self.help = False
                 self.dirty = True
@@ -195,6 +204,20 @@ class Navigation:
                 self.error = "Check X Y Z and optional zoom against the volume bounds."
 
     def key(self, window, key, scancode, action, mods):
+        before = self.camera
+        timed = (
+            self.live
+            and action == glfw.PRESS
+            and key
+            in (glfw.KEY_J, glfw.KEY_R, glfw.KEY_ENTER, glfw.KEY_KP_ENTER, glfw.KEY_V)
+        )
+        if timed:
+            start = time.perf_counter()
+        self.handle_key(window, key, action, mods)
+        if timed and self.camera != before:
+            self.live.request(self.camera, start)
+
+    def handle_key(self, window, key, action, mods):
         if action not in (glfw.PRESS, glfw.REPEAT):
             return
         self.dirty = True
@@ -223,6 +246,23 @@ class Navigation:
             self.edit(key, mods)
             if not self.error:
                 self.edit(glfw.KEY_ENTER, 0)
+        elif key == glfw.KEY_L and action == glfw.PRESS:
+            self.drag = None
+            self.help = False
+            if self.live:
+                self.message = self.live.report(self.target_ms)
+                caption = f"{len(self.live.samples)} live jumps"
+                self.live = None
+            else:
+                self.live = LiveJumps()
+                caption = "Live markers on"
+                self.message = [
+                    "Live timing   /   L to stop",
+                    "Use J, R, Alt+J, paste or right click.",
+                    "Record input and both right corners by camera.",
+                    "The squares switch on each displayed jump.",
+                ]
+            glfw.set_window_title(window, f"{TITLE} | {caption}")
         elif key == glfw.KEY_T and action == glfw.PRESS:
             self.drag = None
             self.help = False
@@ -422,7 +462,7 @@ async def present(reader, camera, fullscreen, target_ms=30, *, mapped=False):
         stack.callback(section.release)
         overlay = Overlay(ctx, max(1, min(2, h / 1200)))
         stack.callback(overlay.release)
-        nav = Navigation(window, reader.index, camera)
+        nav = Navigation(window, reader.index, camera, target_ms)
         update_title = True
         image = None
         rendered = None
@@ -443,6 +483,7 @@ async def present(reader, camera, fullscreen, target_ms=30, *, mapped=False):
                         ctx.viewport = 0, 0, *size
                         screen = ctx.detect_framebuffer(0)
                     rendered = None
+                row = None
                 if rendered != nav.camera:
                     rendered = nav.camera
                     # Do not swap a partial image. Poll occasionally while
@@ -458,7 +499,7 @@ async def present(reader, camera, fullscreen, target_ms=30, *, mapped=False):
                                 task.cancel()
                                 await asyncio.gather(task, return_exceptions=True)
                                 return rendered, nav.timing
-                    task.result()
+                    row = task.result()
                     if rendered != nav.camera or size != glfw.get_framebuffer_size(
                         window
                     ):
@@ -467,7 +508,11 @@ async def present(reader, camera, fullscreen, target_ms=30, *, mapped=False):
                 ctx.viewport = 0, 0, *size
                 ctx.copy_framebuffer(screen, image)
                 nav.caption(overlay, size)
+                live = nav.live
+                ticket = live.mark(screen, size, rendered, row) if live else None
                 glfw.swap_buffers(window)
+                if ticket:
+                    live.swapped(ticket, time.perf_counter())
                 if update_title and not nav.message:
                     glfw.set_window_title(window, TITLE)
                     update_title = False

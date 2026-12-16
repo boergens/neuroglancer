@@ -103,6 +103,40 @@ try {
   x("windowfocus", windowId);
   x("key", "alt+j");
   if (mode === "window") x("windowsize", "--sync", windowId, "1042", "680");
+  // Inspect the actual X11 display after swaps. No instrumentation of
+  // the renderer and no fixed time assumption for the presentation.
+  const marker = (shade) => {
+    const geometry = x("getwindowgeometry", "--shell", windowId);
+    execFileSync(python, [
+      "-c",
+      `
+import sys, time
+from PIL import ImageGrab
+g = dict(line.split("=",1) for line in sys.argv[1].splitlines() if "=" in line)
+x, y = int(g["X"]) + int(g["WIDTH"]), int(g["Y"])
+h = int(g["HEIGHT"])
+start = time.monotonic()
+expected = int(sys.argv[2])
+while True:
+    im = ImageGrab.grab(xdisplay=None, include_layered_windows=False)
+    corners = [im.getpixel((x-8,z))[:3] for z in (y+8, y+h-8)]
+    if all(c == (expected,)*3 for c in corners): break
+    if time.monotonic()-start > 4: raise AssertionError((g, corners, expected))
+    time.sleep(.025)
+`,
+      geometry,
+      String(shade),
+    ]);
+  };
+  x("key", "l");
+  x("search", "--sync", "--name", "Live markers on");
+  marker(0);
+  x("key", "alt+j");
+  marker(255);
+  x("key", "alt+j");
+  marker(0);
+  x("key", "l");
+  x("search", "--sync", "--name", "2 live jumps");
   x("key", "j");
   x("type", mode === "window" ? "231 188 50 0.456" : "[231, 188, 50, 0.456]");
   x("key", "Return");

@@ -441,7 +441,7 @@ export class SpindleWidget extends RefCounted {
     const controller = (this.controller = new AbortController());
     present.disabled = test.disabled = true;
     report.textContent =
-      "Opening raw grayscale sections. Use J to jump, T to time 48 jumps, H for help and Esc to return.";
+      "Opening raw grayscale sections. Use J to jump, T to test 48 jumps, L to time your own jumps, H for help and Esc to return.";
     try {
       const response = await fetch(new URL("present", disk.statsUrl), {
         method: "POST",
