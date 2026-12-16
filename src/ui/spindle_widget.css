@@ -364,9 +364,11 @@
   font-size: 12px;
   overflow-wrap: anywhere;
 }
+.neuroglancer-spindle-plan .mounts,
 .neuroglancer-spindle-plan .trial {
   margin-top: 12px;
 }
+.neuroglancer-spindle-plan .mounts pre,
 .neuroglancer-spindle-plan .trial pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;

@@ -3,6 +3,7 @@
 
 import argparse
 import asyncio
+import errno
 import json
 from contextlib import ExitStack
 from pathlib import Path
@@ -10,7 +11,7 @@ from pathlib import Path
 import numpy as np
 
 from .layout import AXES, Index, Layout
-from .pack import pack
+from .pack import check_drives, pack
 from .reader import PROFILES, TrialFiles
 from .server import serve
 
@@ -146,24 +147,29 @@ def main():
             p.add_argument(
                 "--size", type=dimensions, default=(1024, 1024, 257), help="XxYxZ"
             )
+        p.add_argument(
+            "--drives",
+            nargs="+",
+            type=Path,
+            help="One directory per spindle, in grid order. With plan, check mounts, space and file offsets without allocating the pack.",
+        )
+        p.add_argument(
+            "--mirror-drives",
+            nargs="+",
+            type=Path,
+            help="Optional second set of independent directories for racing reads",
+        )
+        p.add_argument(
+            "--require-hdd",
+            action="store_true",
+            help="Require a separate reported rotating drive per stripe and copy",
+        )
         if name == "plan":
             p.add_argument(
                 "--panel", type=dimensions, default=(1920, 1080), help="WxH pixels"
             )
         else:
             p.add_argument("folder", type=Path)
-            p.add_argument(
-                "--drives",
-                nargs="+",
-                type=Path,
-                help="One directory per spindle, in grid order",
-            )
-            p.add_argument(
-                "--mirror-drives",
-                nargs="+",
-                type=Path,
-                help="Optional second set of independent directories for racing reads",
-            )
             p.add_argument(
                 "--resume",
                 action="store_true",
@@ -531,6 +537,19 @@ def main():
         layout = make_layout(args, tuple(source.shape[::-1]))
         index = Index(layout)
         copies = 2 if getattr(args, "mirror_drives", None) else 1
+        placement = {}
+        if args.command == "plan":
+            if not args.drives and (args.require_hdd or args.mirror_drives):
+                parser.error("Supply --drives for the primary stripes")
+            if args.drives:
+                for roots in (args.drives, args.mirror_drives):
+                    if roots is not None and len(roots) != layout.disks:
+                        parser.error(f"Expected {layout.disks} directories per copy")
+                placement = check_drives(
+                    args.drives + (args.mirror_drives or []),
+                    index.lengths * copies,
+                    require_hdd=args.require_hdd,
+                )
         print(
             json.dumps(
                 {
@@ -540,6 +559,7 @@ def main():
                     "levels": len(index.sizes),
                     "total_bytes": sum(index.lengths) * copies,
                     "largest_spindle_bytes": max(index.lengths),
+                    **placement,
                     **(index.bounds(*args.panel) if args.command == "plan" else {}),
                 },
                 indent=2,
@@ -563,10 +583,16 @@ def main():
                 layout,
                 drives=args.drives,
                 mirror_drives=args.mirror_drives,
+                require_hdd=args.require_hdd,
                 resume=args.resume,
                 source_id=source_id,
             )
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except OSError as error:
+        if error.errno not in (errno.EFBIG, errno.ENOSPC):
+            raise
+        raise SystemExit(str(error)) from error

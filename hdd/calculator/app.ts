@@ -11,7 +11,8 @@ import type {
 } from "../../src/sliceview/spindle_plan.js";
 import {
   blockArgument,
-  diskPaths,
+  driveArguments,
+  mountCheckCommand,
   blockLabel,
   capacityDrives,
   compareBlockOptions,
@@ -300,7 +301,6 @@ async function update() {
     id("storage")
       .querySelectorAll("b")
       .forEach((b, i) => (b.textContent = storage[i]));
-    const drives = spindles / copies;
     const packOptions =
       "--voxel-nm " +
       voxelNm +
@@ -319,9 +319,14 @@ async function update() {
       " volume-hdd " +
       packOptions +
       continuation +
-      "--drives " +
-      diskPaths(1, drives) +
-      (copies === 2 ? " --mirror-drives " + diskPaths(drives + 1, drives) : "");
+      driveArguments(spindles, copies);
+    id("mount-command").textContent = mountCheckCommand(
+      size,
+      [width, height],
+      spindles,
+      copies,
+      packOptions,
+    );
     // The native renderer targets one display. A three-monitor layout
     // cannot be reproduced by dividing one test window into quadrants.
     id("array-trial").hidden = layout === "full";

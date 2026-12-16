@@ -11,6 +11,7 @@ import {
   driveTest,
   fastDrives,
   capacityDrives,
+  mountCheckCommand,
   spindlePlan,
 } from "../src/sliceview/spindle_plan.ts";
 import {
@@ -264,6 +265,16 @@ function main() {
         " TB on the fullest drive",
     );
     console.log("Packer options  " + parameters.join(" "));
+    console.log("Check mounts on Linux after adjusting the paths");
+    console.log(
+      mountCheckCommand(
+        size,
+        [width, height],
+        rec.spindles,
+        copies,
+        parameters.join(" "),
+      ),
+    );
     console.log(probe.description);
     if (probe.command)
       console.log("Test one candidate drive on Linux  " + probe.command);

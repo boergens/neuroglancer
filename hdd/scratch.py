@@ -12,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .hardware import independent_rotating, topology
+from .hardware import check_file_offset, independent_rotating, topology
 from .layout import ALIGNMENT
 
 
@@ -110,6 +110,7 @@ def prepare(stack, directories, lengths, ranges, *, seed, require_hdd):
         raise ValueError("Expected one directory per physical drive")
     devices = []
     required = {}
+    maximum = {}
     for i, root in enumerate(directories):
         if not root.is_dir():
             raise ValueError(f"Expected a mounted directory for drive {i + 1}")
@@ -119,6 +120,8 @@ def prepare(stack, directories, lengths, ranges, *, seed, require_hdd):
         if not 0 < length < 2**63 or length % ALIGNMENT:
             raise ValueError("Invalid test file length")
         required[device] = required.get(device, 0) + length
+        if device not in maximum or length > maximum[device][1]:
+            maximum[device] = (root, length)
         free = os.statvfs(root)
         if required[device] > free.f_bavail * free.f_frsize:
             raise OSError(
@@ -128,6 +131,8 @@ def prepare(stack, directories, lengths, ranges, *, seed, require_hdd):
         raise SystemExit(
             "Expected independent rotating devices before allocating test files"
         )
+    for root, length in maximum.values():
+        check_file_offset(root, length)
 
     windows = [merge(spans, size) for spans, size in zip(ranges, lengths, strict=True)]
     writes = sum(b - a for spans in windows for a, b in spans) * (

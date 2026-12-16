@@ -494,6 +494,33 @@ export function diskPaths(first: number, count: number) {
   );
 }
 
+export function driveArguments(spindles: number, copies: number) {
+  const drives = spindles / copies;
+  return (
+    "--drives " +
+    diskPaths(1, drives) +
+    (copies === 2 ? " --mirror-drives " + diskPaths(drives + 1, drives) : "")
+  );
+}
+
+/** Test the planned file sizes and devices without allocating pack data. */
+export function mountCheckCommand(
+  size: Size,
+  panel: [number, number],
+  spindles: number,
+  copies: number,
+  layoutArguments: string,
+) {
+  return [
+    "python -m hdd plan --size " +
+      size.join("x") +
+      " --panel " +
+      panel.join("x"),
+    layoutArguments,
+    driveArguments(spindles, copies) + " --require-hdd",
+  ].join(" \\\n  ");
+}
+
 /** Match the selected renderer, layout and deadline using existing files.
  * All paths are placeholders. No local filenames or server URLs enter the shell command.
  */

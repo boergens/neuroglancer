@@ -217,6 +217,10 @@ try {
   const trial = comparison.locator(".trial");
   await trial.locator("summary").click();
   const recipe = () => trial.locator("pre").textContent();
+  const mounts = () => comparison.locator(".mounts pre").textContent();
+  assert.match(await mounts(), /hdd plan --size .* --panel 960x540/);
+  assert.match(await mounts(), /--drives .* --require-hdd/);
+  assert.doesNotMatch(await mounts(), /--mirror-drives/);
   assert.match(await recipe(), /python -m hdd trial .*existing\.bin/);
   assert.match(await recipe(), /--screen 1920x1080/);
   assert.doesNotMatch(await recipe(), /--mirror-files/);
@@ -227,6 +231,7 @@ try {
   assert(oneCopyReads > 0);
   await copies.selectOption("2");
   assert.match(await recipe(), /--mirror-files/);
+  assert.match(await mounts(), /--mirror-drives .* --require-hdd/);
   await trial.getByRole("button", { name: "Use temporary files" }).click();
   assert.match(await recipe(), /hdd trial --allocate-scratch \/mnt\/disk/);
   assert.match(await recipe(), /--mirror-files \/mnt\/disk/);
@@ -252,6 +257,7 @@ try {
   const limit = comparison.getByLabel("Limit reads per jump");
   await limit.fill("1");
   assert(await trial.isHidden());
+  assert(await comparison.locator(".mounts").isHidden());
   await comparison.getByRole("button", { name: "Find fewest drives" }).click();
   await comparison
     .locator("small")

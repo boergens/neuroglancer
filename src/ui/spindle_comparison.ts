@@ -11,6 +11,7 @@ import {
   ProbeLimitError,
   blockArgument,
   blockLabel,
+  mountCheckCommand,
   spindlePlan,
   tileLabel,
 } from "#src/sliceview/spindle_plan.js";
@@ -66,6 +67,11 @@ export class SpindleComparison {
         <tbody></tbody>
       </table>
       <code></code>
+      <details class="mounts" hidden>
+        <summary>Check space and drive assignments</summary>
+        <p>Adjust the mount paths for Bash on Linux. This checks for separate rotating devices, free space and file offset limits. It seeks in empty temporary files without reserving the pack.</p>
+        <pre></pre>
+      </details>
       <details class="trial" hidden>
         <summary>Test this layout before packing</summary>
         <p>Time direct reads and offscreen rendering on Linux with EGL.</p>
@@ -140,6 +146,8 @@ export class SpindleComparison {
     const body = element.querySelector("tbody")!;
     const code = element.querySelector("code")!;
     const trial = element.querySelector<HTMLDetailsElement>(".trial")!;
+    const mounts = element.querySelector<HTMLDetailsElement>(".mounts")!;
+    mounts.hidden = true;
     trial.hidden = true;
     const width = this.width.valueAsNumber;
     const height = this.height.valueAsNumber;
@@ -301,6 +309,14 @@ export class SpindleComparison {
           code.textContent =
             layoutArguments +
             (copies === 2 ? "  (add --drives and --mirror-drives)" : "");
+          mounts.hidden = false;
+          mounts.querySelector("pre")!.textContent = mountCheckCommand(
+            size,
+            [w, h],
+            grid.spindles,
+            copies,
+            layoutArguments,
+          );
           trial.hidden = width > 16384 || height > 16384;
           configureTrial(
             trial,

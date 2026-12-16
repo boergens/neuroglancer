@@ -19,6 +19,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .hardware import check_file_offset, independent_rotating, topology
 from .layout import ALIGNMENT, AXES, FORMAT, Index, Layout
 
 # Reorder a few planes at once, even on very deep stacks.
@@ -350,21 +351,42 @@ def writer_lock(folder):
         yield
 
 
-def check_space(paths, lengths):
+def check_drives(directories, lengths, *, require_hdd=False):
+    """Match a pack's stripe order to mounted filesystems before writing."""
+    devices = []
     by_device = {}
-    for file, count in zip(paths, lengths):
-        directory = file.parent
+    for directory, count in zip(directories, lengths, strict=True):
         if not directory.is_dir():
             raise NotADirectoryError(directory)
         device = directory.stat().st_dev
-        _, total = by_device.get(device, (directory, 0))
-        by_device[device] = (directory, total + count)
-    for directory, total in by_device.values():
+        devices.append(device)
+        _, total, maximum = by_device.get(device, (directory, 0, 0))
+        by_device[device] = (directory, total + count, max(maximum, count))
+    info = topology(devices)
+    independent = independent_rotating(info, len(devices))
+    if require_hdd and not independent:
+        raise SystemExit(
+            "Expected independent rotating devices for every stripe and copy"
+        )
+    remaining = []
+    for directory, total, maximum in by_device.values():
+        check_file_offset(directory, maximum)
         free = shutil.disk_usage(directory).free
         if total > free:
             raise OSError(
                 errno.ENOSPC, f"Need {total:,} bytes, only {free:,} free on {directory}"
             )
+        remaining.append(free - total)
+    return dict(
+        filesystem_devices=len(by_device),
+        topology=info,
+        independent_hdds_reported=independent,
+        minimum_free_bytes_after_pack=min(remaining),
+    )
+
+
+def check_space(paths, lengths):
+    check_drives([path.parent for path in paths], lengths)
 
 
 def reserve(f, length):
@@ -387,6 +409,7 @@ def pack(
     *,
     drives: list[Path] | None = None,
     mirror_drives: list[Path] | None = None,
+    require_hdd=False,
     resume=False,
     source_id=None,
     checkpoint_bytes=8 << 30,
@@ -401,6 +424,7 @@ def pack(
             layout,
             drives,
             mirror_drives,
+            require_hdd,
             resume,
             source_id,
             checkpoint_bytes,
@@ -408,7 +432,15 @@ def pack(
 
 
 def _pack(
-    source, folder, layout, drives, mirror_drives, resume, source_id, checkpoint_bytes
+    source,
+    folder,
+    layout,
+    drives,
+    mirror_drives,
+    require_hdd,
+    resume,
+    source_id,
+    checkpoint_bytes,
 ):
     index = Index(layout)
     partial = folder / "partial.json"
@@ -426,6 +458,14 @@ def _pack(
                 raise ValueError("Cannot change drive order when resuming")
         if manifest["layout"] != json.loads(json.dumps(asdict(layout))):
             raise ValueError("Cannot change the layout of an interrupted run")
+        if require_hdd:
+            # The original files may already occupy all the required space.
+            paths = manifest["files"] + manifest.get("mirrors", [])
+            check_drives(
+                [(folder / name).parent for name in paths],
+                [0] * len(paths),
+                require_hdd=True,
+            )
     else:
         for directories in (drives, mirror_drives):
             if directories is not None and len(directories) != layout.disks:
@@ -460,9 +500,10 @@ def _pack(
                 str(p.resolve(strict=True) / f"ng-{dataset_id}-{i:03d}-mirror.pack")
                 for i, p in enumerate(mirror_drives)
             ]
-        check_space(
-            [folder / name for name in paths + manifest.get("mirrors", [])],
+        check_drives(
+            [(folder / name).parent for name in paths + manifest.get("mirrors", [])],
             index.lengths * (2 if mirror_drives else 1),
+            require_hdd=require_hdd,
         )
         save_manifest(partial, manifest)
 

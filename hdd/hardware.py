@@ -1,9 +1,54 @@
 # SPDX-License-Identifier: Apache-2.0
 """Best-effort Linux storage topology. Never expose system paths to the page."""
 
+import errno
 import os
 import stat
+import sys
+import tempfile
 from pathlib import Path
+
+from .layout import ALIGNMENT
+
+
+def check_file_offset(directory, length):
+    """Catch per-file offset limits before reserving a multi-drive pack.
+
+    Seeking past EOF leaves the file empty. Some filesystems check the
+    maximum offset only on allocation, so this is a rejection test only.
+    """
+    if sys.platform != "linux" or not length:
+        return
+    with tempfile.TemporaryFile(dir=directory) as f:
+
+        def seekable(size):
+            try:
+                return os.lseek(f.fileno(), size - 1, os.SEEK_SET) == size - 1
+            except OSError as e:
+                if e.errno not in (errno.EINVAL, errno.EOVERFLOW, errno.EFBIG):
+                    raise
+                return False
+            except OverflowError:
+                return False
+
+        if seekable(length):
+            return
+        # Find the last seekable page without writing any data.
+        lo, hi = 0, (length + ALIGNMENT - 1) // ALIGNMENT
+        while hi - lo > 1:
+            mid = (lo + hi) // 2
+            if seekable(mid * ALIGNMENT):
+                lo = mid
+            else:
+                hi = mid
+        bound = lo * ALIGNMENT
+        raise OSError(
+            errno.EFBIG,
+            f"Cannot seek to the end of a {length:,}-byte file on {directory}. "
+            f"The largest seekable aligned size is {bound:,} bytes. "
+            "Reduce Usable TB / drive in the planner or choose a filesystem "
+            "that supports larger files.",
+        )
 
 
 def check_data_file(fd, span, seen, *, reservation=None):

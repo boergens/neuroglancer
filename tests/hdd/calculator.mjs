@@ -34,6 +34,19 @@ try {
   );
   assert(await input("scanout").isChecked());
   const arrayTest = page.locator("#array-command");
+  const preflight = page.locator("#mount-command");
+  assert.match(
+    await preflight.textContent(),
+    /hdd plan --size 10000x10000x10000 --panel 960x540/,
+  );
+  assert.match(
+    await preflight.textContent(),
+    /--grid 1x3 --block fullx370 --tile 74/,
+  );
+  assert.match(
+    await preflight.textContent(),
+    /--drives .*01\.\.09.* --require-hdd/,
+  );
   const command = await arrayTest.textContent();
   assert.match(command, /hdd trial \/mnt\/disk\{01\.\.09\}\/existing\.bin/);
   assert.match(
@@ -319,6 +332,10 @@ try {
     /--mirror-drives .*07\.\.12/,
   );
   assert.match(await arrayTest.textContent(), /--mirror-files .*07\.\.12/);
+  assert.match(
+    await preflight.textContent(),
+    /--mirror-drives .*07\.\.12.* --require-hdd/,
+  );
   await input("mirror").uncheck();
   await input("layout").selectOption("full");
   await result.waitFor();

@@ -200,6 +200,30 @@ The toolbar count uses the open pack layout. On an unpacked volume it first chec
 - With an 8 GB/s controller, 7 ms viewer budget and 240 Hz refresh, a single 1 MiB read on the fast profile models **31.33 ms** with two display intervals. The capacity profile gives **51.38 ms**. More drives cannot remove the seek and rotation of the slowest participating drive. At 60 Hz a single refresh already consumes 16.67 ms.
 - These calculations assume idle drives at the start of the jump, contiguous extents, concurrent dispatch, no retries, an adequate controller and no other load. Firmware corrections, queued work, OS scheduling, compositing and screen scanout can all add latency. For example, [table 5 of the Exos 15E900 manual](https://www.seagate.com/files/www-content/product-content/enterprise-performance-savvio-fam/enterprise-performance-15k-hdd/ent-perf-15k-6/en-us/docs/100827313c.pdf#page=38) lists a maximum recovery time of 155 ms per logical block even at a read retry count of one. Smaller blocks can trade more drives for lower transfer time. The model does not give a hard real-time guarantee.
 
+### Check space and drive assignments
+
+The calculator, **HDD → Compare block sizes** and `node hdd/plan.mjs` generate a check for the selected layout. For example, for the nine-drive, three-panel plan, adjust the directory names and run the following in Bash on Linux.
+
+```bash
+python -m hdd plan --size 10000x10000x10000 --panel 960x540 \
+  --views xy,xz,yz --grid 1x3 --block fullx370 --tile 74 \
+  --drives /mnt/disk{01..09} --require-hdd
+```
+
+Without directories, `plan` computes file sizes and read bounds in memory. With `--drives`, it checks the free space needed by all files sharing a filesystem. It also checks Linux file offset limits by [seeking](https://man7.org/linux/man-pages/man2/lseek.2.html) in a new empty temporary file per filesystem, removed on close. This catches some size limits before reserving any pack data. A filesystem can still reject allocation. Leave room for metadata, other files and any guards. Add `--mirror-drives /mnt/disk{10..18}` if you plan to race duplicate copies.
+
+`--require-hdd` checks that the OS reports a separate rotating device for each stripe and mirror. It fails on unknown, shared, non-rotating or multi-device storage. Omit it to inspect the reported topology for a development machine. Hardware controllers can hide the physical layout. Verify the backing devices yourself. To repeat the check during conversion add `--require-hdd` to `pack` or `demo`. A resume checks the mounts of the recorded files. This check does not time the drives.
+
+**Account for single-file limits.** Use the smaller of free space and the maximum supported file length for **Usable TB / drive**. For example, [Linux ext4 with 4 KiB blocks and extents](https://docs.kernel.org/filesystems/ext4/blocks.html) has a file limit of about 16 TiB even on a larger filesystem. Both test mounts here accepted a length of 17,592,186,040,320 bytes and rejected 16 TiB. The packer uses a single file per stripe. For a 50,000³ image on 18 TB disks, a three-panel layout with eight drives per view needs about 17.86 TB on the fullest drive. Using `--drive-tb 17.59` instead raises the storage minimum from 24 to 27 drives. XY alone goes from eight to nine. For short seeks this smaller denominator also increases the estimated fraction traveled.
+
+The following example deliberately allows 55 ms to illustrate this capacity constraint on full-travel 7,200 RPM disks. The 27-drive layout models 47.96 ms including refresh and scanout. It misses the original 30 ms target.
+
+```bash
+node hdd/plan.mjs --size 50000x50000x50000 --views xy,xz,yz --panel 960x540 \
+  --profile 7200 --drive-tb 17.59 --software-ms 12 --refresh-hz 240 \
+  --target-ms 55 --optimize --include-scanout
+```
+
 ### Screen a drive before packing
 
 The planner shows the **time available for each round of parallel reads** and a seek allowance after subtracting transfer time and a full revolution. **Test a candidate drive before packing** generates a Linux command using that layout's maximum read size and fullest file span. Supply an existing, fully written regular file at least as large as the test span. This command reads the data and never writes to the file. It does not accept raw devices.

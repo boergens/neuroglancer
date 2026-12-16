@@ -51,6 +51,8 @@ On a large array, try **Limit reads per jump** under **Disk and controller setti
 
 If you already have an enclosure, enter its bay count in **Available drives** beside the read limit. The calculator searches for the fastest layout that fits. In the viewer, click **Find fastest layout**. Clear the field to find the fewest drives meeting the target.
 
+Before allocating space, choose **Check space and drive assignments**. Adjust the mount paths and run the generated command on Linux. It checks the free space, seeks in empty temporary files to catch file size limits and checks for independent rotating drives. See [the setup guide](hdd/README.md#check-space-and-drive-assignments) for the effect of filesystem limits on the spindle count.
+
 Open `latency.html` to inspect saved jump times. For example, record `python -m hdd benchmark demo --direct --verify --compare-ram --output jumps.json` on Linux with an EGL GPU, then choose **Add measurements** and select `jumps.json`. You can change the deadline and refresh rate without repeating the test. In `spindles.html`, expand **Use measured viewer time** and choose the same JSON file. **Use max** sizes your array with the slowest recorded viewer overhead. **Use p95** uses its 95th percentile.
 
 Choose **Use a measured HDD read time → Open drive test** to estimate from the saved `drive-test.json`. This uses the slowest measured round within the tested read size and file span. **Use drive profile** restores the manual settings. Check the full array on the actual computer before relying on the result.
