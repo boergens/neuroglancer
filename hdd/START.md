@@ -20,6 +20,13 @@ Open the printed loopback URL. Press **J**, enter `120 200 55 1.25` and press **
 
 For a browser-only visit, install `hdd/requirements.txt` instead and omit `--native`. On Linux, add `--direct` to bypass the OS file cache on supported filesystems. The demo uses one filesystem, so it cannot test parallel head movement.
 
+For a real microscopy example, place `flyem.npy` from the optional sample beside this file. To download and resample it yourself, install `tensorstore` and run `python tests/hdd/flyem.py flyem.npy`. The [Janelia FlyEM FIB-25](https://neuroglancer-docs.web.app/gallery/index.html#janelia-flyem-fib-25) data is available under [ODC-By 1.0](https://opendatacommons.org/licenses/by/1-0/). The 20 nm crop contains 512 × 512 × 256 voxels. After packing, try **J** then `256 256 128 0.46`.
+
+```sh
+python -m hdd pack flyem.npy flyem --grid 1x3 --block fullx370 --tile 74
+python -m hdd serve flyem --native
+```
+
 To compare with RAM, press **B** at the zoom you want to test. Mask drive sounds and lights. Use **Space** to make the first jump, return to the starting image and make the second jump. Pick **1** or **2** for the slower jump, guessing if unsure. After 20 pairs you will see how often you picked storage, plus software timings for both sources. One destination per pair is staged in CPU RAM. The other uses the pack reader. For a real disk test use `--direct` on the target hardware. Press **Esc** to cancel or dismiss the results.
 
 To check real display latency, press **L** in the local window. Record the input and the two squares in the right corners with a high-speed camera. The squares change in the same frame as each completed jump. Press **L** again to see software timing through the buffer swap call. The screen may update later.
@@ -34,7 +41,7 @@ On Linux with `libaio` and a compatible OpenGL 4.4 driver, also try `python -m h
 
 For a 10,000³ volume (1 TB raw), one 1920 × 1080 display and a 240 Hz refresh rate, start testing seven independent 15,000 RPM drives for XY or nine for three orthogonal panels. The demo stores all nine files on one filesystem so you can try it before assigning drives.
 
-In the calculator or **HDD** dialog, select **Add one interval for scanout** to reserve 8.33 ms at 240 Hz. Half covers the wait for refresh and half allows the scan to reach the bottom of the screen. The default reserves only the first 4.17 ms and gives smaller drive counts. In **latency.html** select **Wait + scanout** and enter your display rate to check saved measurements against the larger allowance.
+The calculator, **HDD** dialog and terminal planner reserve 8.33 ms at 240 Hz. Half covers the wait for refresh and half allows the scan to reach the bottom of the screen. To count only the wait, uncheck **Add one interval for scanout** or pass `--refresh-only` to the planner. In **latency.html** select **Wait + scanout** and enter your display rate to check saved measurements against the larger allowance.
 
 Open `spindles.html` directly in a browser. It needs no installation or running server. Set the volume dimensions or choose **Read dimensions from file** for a NumPy, Precomputed, Zarr or packed image. Check the voxel size, layout, refresh rate and drive assumptions. Select a drive count to see its timing estimate, required space and packer command. On Linux, expand **Test a candidate drive before packing** to check the read budget on existing data. On the actual machine, replace the example mount paths with independent disks.
 
@@ -42,7 +49,7 @@ Open `latency.html` to inspect saved jump times. For example, record `python -m 
 
 Choose **Use a measured HDD read time → Open drive test** to estimate from the saved `drive-test.json`. This uses the slowest measured round within the tested read size and file span. **Use drive profile** restores the manual settings. Check the full array on the actual computer before relying on the result.
 
-Open [the local guide](hdd/README.md) at **Size the array**. The earlier source-build steps are already done. Use the **HDD** dialog to compare layouts at your display resolution and drive speeds. A 30 ms result is a hardware target. The built-in tests stop at GPU completion and exclude display refresh and scanout.
+Open [the local guide](hdd/README.md) at **Size the array**. The earlier source-build steps are already done. Use the **HDD** dialog to compare layouts at your display resolution and drive speeds. A 30 ms result is a hardware target. The automated tests time GPU completion. Their display allowance is a model. The terminal benchmarks need both `--refresh-hz` and `--include-scanout` to count both intervals.
 
 To test real disks, run the following on Linux with EGL, changing the pack, screen and refresh rate to match your installation. Add `--mapped` if you use it in the local window. Open the resulting file in `latency.html`. This runs 1,000 jumps in each of four workloads. It returns a failure status if the OS cannot confirm independent HDDs and storage reads, or a jump misses the budget including the two display intervals.
 

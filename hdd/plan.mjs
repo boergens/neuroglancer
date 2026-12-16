@@ -36,7 +36,8 @@ const help = `Estimate independent spindles for an 8-bit isotropic volume.
                            HDD probe JSON in place of speed and capacity
   --target-ms 30           strict latency target
   --refresh-hz 240         display refresh
-  --include-scanout        add a second display interval for scanout
+  --include-scanout        reserve two intervals for refresh and scanout (default)
+  --refresh-only           reserve one display interval for the wait only
   --software-ms 7          time outside drive service and refresh
   --drive-tb 0.9           usable space on each drive
   --rpm 15000              drive speed
@@ -81,6 +82,7 @@ function main() {
       grid: { type: "string" },
       mirrored: { type: "boolean" },
       "include-scanout": { type: "boolean" },
+      "refresh-only": { type: "boolean" },
       block: { type: "string" },
       tile: { type: "string" },
       optimize: { type: "boolean" },
@@ -103,7 +105,9 @@ function main() {
   if (!["15k", "7200"].includes(a.profile))
     throw new Error("Use --profile 15k or 7200");
   const hardware = { ...(a.profile === "15k" ? fastDrives : capacityDrives) };
-  if (a["include-scanout"]) hardware.displayIntervals = 2;
+  if (a["include-scanout"] && a["refresh-only"])
+    throw new Error("Choose either --include-scanout or --refresh-only.");
+  hardware.displayIntervals = a["refresh-only"] ? 1 : 2;
   for (const [arg, key] of Object.entries(overrides))
     if (a[arg] !== undefined) hardware[key] = Number(a[arg]);
   if (a.probe !== undefined) {
@@ -286,7 +290,7 @@ function main() {
     "Includes " +
       hardware.softwareMs +
       " ms for software and " +
-      (a["include-scanout"]
+      (hardware.displayIntervals === 2
         ? "two intervals for refresh and scanout at "
         : "one refresh at ") +
       hardware.refreshHz +

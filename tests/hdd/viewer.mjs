@@ -95,7 +95,7 @@ try {
   await placement.locator("summary").click();
   assert.match(
     await probe.locator("code").textContent(),
-    /python -m hdd probe .*--read-bytes \d+ --span-bytes \d+ --budget-ms 18\.833 --require-hdd --require-target/,
+    /python -m hdd probe .*--read-bytes \d+ --span-bytes \d+ --budget-ms 14\.666 --require-hdd --require-target/,
   );
   const scanout = plan.getByLabel("Add one interval for scanout");
   const profile = plan.getByLabel("Drive profile");
@@ -130,13 +130,17 @@ try {
       await plan.getByText("Simulation uses", { exact: false }).isVisible(),
     );
   }
-  await scanout.check();
+  assert(await scanout.isChecked());
   assert.equal(await profile.inputValue(), initialProfile);
   assert.match(
     await plan.locator("article").textContent(),
     /--budget-ms 14\.666 /,
   );
   await scanout.uncheck();
+  assert.match(
+    await plan.locator("article").textContent(),
+    /--budget-ms 18\.833 /,
+  );
   await probe.locator("summary").click();
   const drive = plan.locator(".drive-probe");
   await drive.locator("summary").click();

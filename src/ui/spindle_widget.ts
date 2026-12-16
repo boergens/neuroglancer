@@ -279,7 +279,7 @@ export class SpindleWidget extends RefCounted {
       </div>
       <div class="settings"></div>
       <div class="stroke"></div>
-      <footer>Estimates cover all zooms for isotropic 8-bit images in the current orthogonal panels. Each drive starts idle. The budget includes one interval to wait for refresh. Allow a second for the scan to reach the bottom of the screen. Input delay, queueing, retries and panel response can add time.</footer>`;
+      <footer>Estimates cover all zooms for isotropic 8-bit images in the current orthogonal panels. Each drive starts idle. The default allows one interval to wait for refresh and one to scan to the bottom of the screen. Input delay, queueing, retries and pixel response can add time.</footer>`;
     dialog.querySelector("section")!.append(output);
     dialog.querySelector("footer")!.before(this.comparison.element);
     output.setAttribute("aria-live", "polite");
@@ -362,6 +362,7 @@ export class SpindleWidget extends RefCounted {
     explanation.hidden = true;
     const scan = document.createElement("label");
     this.scanout.type = "checkbox";
+    this.scanout.checked = true;
     scan.append(this.scanout, " Add one interval for scanout");
     stroke.append(scan, toggle, seek, explanation, this.simulationNote);
     stroke.after(this.drive.element);

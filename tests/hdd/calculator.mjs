@@ -27,6 +27,9 @@ try {
     assert.equal(await page.locator("#count").textContent(), count);
     assert.equal(await page.locator("#time").textContent(), time);
   };
+  await check("9", "28.85");
+  assert(await input("scanout").isChecked());
+  await input("scanout").uncheck();
   await check("6", "27.10");
   const drive = page.locator(".drive-probe");
   await drive.locator("summary").click();
@@ -177,9 +180,11 @@ try {
   );
   await page.getByRole("button", { name: "Reset example" }).click();
   await page.locator("#source").waitFor({ state: "hidden" });
-  await check("6", "27.10");
+  await check("9", "28.85");
   if (capture)
     await page.screenshot({ path: capture + ".png", fullPage: true });
+  await input("scanout").uncheck();
+  await check("6", "27.10");
   await page.locator("#timings summary").click();
   const timings = async (data, text) => {
     await page.locator("#trial").setInputFiles({
@@ -242,6 +247,8 @@ try {
   await check("6", "27.10");
   await page.getByRole("button", { name: "Reset example" }).click();
   assert(await page.locator("#trial-status").isHidden());
+  await check("9", "28.85");
+  await input("scanout").uncheck();
   await check("6", "27.10");
   await page.locator("#probe summary").click();
   assert.match(
@@ -295,6 +302,8 @@ try {
   await input("z").fill("");
   assert(await result.isHidden());
   await page.getByRole("button", { name: "Reset example" }).click();
+  await check("9", "28.85");
+  await input("scanout").uncheck();
   await check("6", "27.10");
   await page.locator("#disk-settings summary").click();
   await input("tile").selectOption("256");

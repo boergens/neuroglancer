@@ -422,6 +422,9 @@ form.oninput = (event) => {
 };
 // The browser restores default input values after dispatching the reset event.
 form.onreset = () => {
+  // Invalidate any unfinished search and hide the old layout immediately.
+  ++generation;
+  results.hidden = true;
   clearSource();
   drive.clear();
   drive.element.open = false;
