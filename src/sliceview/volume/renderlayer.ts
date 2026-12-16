@@ -36,6 +36,7 @@ import type {
 } from "#src/sliceview/renderlayer.js";
 import { SliceViewRenderLayer } from "#src/sliceview/renderlayer.js";
 import type { VolumeSourceOptions } from "#src/sliceview/volume/base.js";
+import type { VolumeChunk } from "#src/sliceview/volume/chunk.js";
 import type {
   ChunkFormat,
   MultiscaleVolumeChunkSource,
@@ -89,13 +90,24 @@ const DEBUG_VERTICES = false;
 const CHUNK_POSITION_EPSILON = 1e-3;
 
 const tempMat4 = mat4.create();
+const MAX_INSTANCES = 48;
+const instancePositions = new Float32Array(4 * MAX_INSTANCES);
 
-function defineVolumeShader(builder: ShaderBuilder, wireFrame: boolean) {
+function defineVolumeShader(
+  builder: ShaderBuilder,
+  wireFrame: boolean,
+  instances: boolean,
+) {
   defineVertexId(builder);
   defineBoundingBoxCrossSectionShader(builder);
 
   // Specifies translation of the current chunk.
-  builder.addUniform("highp vec3", "uTranslation");
+  if (instances) {
+    builder.addUniform("highp vec4", "uSliceInstances", MAX_INSTANCES);
+    builder.addVarying("highp int", "vSliceRow", "flat");
+  } else {
+    builder.addUniform("highp vec3", "uTranslation");
+  }
 
   // Matrix by which computed vertices will be transformed.
   builder.addUniform("highp mat4", "uProjectionMatrix");
@@ -131,6 +143,12 @@ emit(vec4(1.0, 1.0, 1.0, getLineAlpha()));
   // stencil buffer because for computing data distributions we need to read from it, and WebGL2
   // does not support reading from the stencil component of a depth-stencil texture.
   builder.setVertexMain(`
+${
+  instances
+    ? `highp vec3 uTranslation = uSliceInstances[gl_InstanceID].xyz;
+vSliceRow = int(uSliceInstances[gl_InstanceID].w);`
+    : ""
+}
 vec3 position = getBoundingBoxPlaneIntersectionVertexPosition(uChunkDataSize, uTranslation, uLowerClipBound, uUpperClipBound, gl_VertexID);
 gl_Position = uProjectionMatrix * vec4(position, 1.0);
 gl_Position.z = 0.0;
@@ -309,6 +327,60 @@ function drawChunk(
   }
 }
 
+/** Within a single plane the visible tiles of a source have disjoint
+ * interiors. Keep the order between planes, resolutions and layers.
+ * Each group shares strides, texture and clip bounds. Only the tile
+ * position and the row relative to the first binding vary per instance.
+ */
+function groupSliceDraws(
+  shader: ShaderProgram,
+  axis: number,
+  group: NonNullable<ChunkFormat["getSliceBatch"]>,
+  bind: (chunk: VolumeChunk) => void,
+  place: (chunk: VolumeChunk) => vec3,
+) {
+  const { gl } = shader;
+  const groups = new Map<object, { chunk: VolumeChunk; row: number }[]>();
+  let plane = -1;
+  const flush = () => {
+    for (const tiles of groups.values()) {
+      bind(tiles[0].chunk);
+      const first = tiles[0].row;
+      for (let start = 0; start < tiles.length; start += MAX_INSTANCES) {
+        const n = Math.min(MAX_INSTANCES, tiles.length - start);
+        for (let i = 0; i < n; ++i) {
+          const { chunk, row } = tiles[start + i];
+          instancePositions.set(place(chunk), 4 * i);
+          instancePositions[4 * i + 3] = row - first;
+        }
+        gl.uniform4fv(
+          shader.uniform("uSliceInstances"),
+          instancePositions,
+          0,
+          4 * n,
+        );
+        gl.drawArraysInstanced(gl.TRIANGLE_FAN, 0, 6, n);
+      }
+    }
+    groups.clear();
+  };
+
+  return {
+    add(chunk: VolumeChunk) {
+      const current = chunk.chunkGridPosition[axis];
+      if (plane !== current) {
+        if (plane !== -1) flush();
+        plane = current;
+      }
+      const batch = group(chunk);
+      let tiles = groups.get(batch.key);
+      if (!tiles) groups.set(batch.key, (tiles = []));
+      tiles.push({ chunk, row: batch.row });
+    },
+    flush,
+  };
+}
+
 export interface RenderLayerBaseOptions extends SliceViewRenderLayerOptions {
   shaderError?: WatchableShaderError;
   channelCoordinateSpace?: WatchableValueInterface<CoordinateSpace>;
@@ -399,7 +471,8 @@ export abstract class SliceViewVolumeRenderLayer<
         const { chunkFormat, dataHistogramsEnabled } = context;
         const { dataHistogramChannelSpecifications, numChannelDimensions } =
           extraParameters;
-        defineVolumeShader(builder, chunkFormat === null);
+        const instances = !!chunkFormat?.getSliceBatch;
+        defineVolumeShader(builder, chunkFormat === null, instances);
         builder.addOutputBuffer("vec4", "v4f_fragData0", 0);
         builder.addFragmentCode(`
 void emit(vec4 color) {
@@ -414,6 +487,7 @@ void emit(vec4 color) {
           chunkFormat,
           numChannelDimensions,
           "vChunkPosition",
+          instances ? "vSliceRow" : undefined,
         );
         const numHistograms = dataHistogramChannelSpecifications.length;
         if (dataHistogramsEnabled && numHistograms > 0) {
@@ -640,47 +714,66 @@ void main() {
       newSource = true;
       let presentCount = 0;
       let notPresentCount = 0;
-      sliceView.forEachVisibleChunk(transformedSource, chunkLayout, (key) => {
-        const chunk = chunks.get(key);
-        if (chunk && chunk.state === ChunkState.GPU_MEMORY) {
-          const newChunkDataSize = chunk.chunkDataSize;
-          if (newChunkDataSize !== chunkDataSize) {
-            chunkDataSize = newChunkDataSize;
-            for (let i = 0; i < 3; ++i) {
-              const chunkDim = chunkDisplayDimensionIndices[i];
-              chunkDataDisplaySize[i] =
-                chunkDim === -1 || chunkDim >= chunkRank
-                  ? 1
-                  : chunkDataSize[chunkDim];
-            }
-            setupChunkDataSize(gl, shader!, chunkDataDisplaySize);
-          }
-          const { chunkGridPosition } = chunk;
+      const bind = (chunk: VolumeChunk) => {
+        const newChunkDataSize = chunk.chunkDataSize;
+        if (newChunkDataSize !== chunkDataSize) {
+          chunkDataSize = newChunkDataSize;
           for (let i = 0; i < 3; ++i) {
             const chunkDim = chunkDisplayDimensionIndices[i];
-            chunkPosition[i] =
+            chunkDataDisplaySize[i] =
               chunkDim === -1 || chunkDim >= chunkRank
-                ? 0
-                : originalChunkSize[i] * chunkGridPosition[chunkDim];
+                ? 1
+                : chunkDataSize[chunkDim];
           }
-          if (chunkFormat !== null) {
-            chunkFormat.bindChunk(
-              gl,
-              shader!,
-              chunk,
-              fixedPositionWithinChunk,
-              chunkDisplayDimensionIndices,
-              channelToChunkDimensionIndices,
-              newSource,
-            );
-          }
-          newSource = false;
-          drawChunk(gl, shader!, chunkPosition, wireFrame);
-          ++presentCount;
-        } else {
+          setupChunkDataSize(gl, shader!, chunkDataDisplaySize);
+        }
+        if (chunkFormat !== null) {
+          chunkFormat.bindChunk(
+            gl,
+            shader!,
+            chunk,
+            fixedPositionWithinChunk,
+            chunkDisplayDimensionIndices,
+            channelToChunkDimensionIndices,
+            newSource,
+          );
+        }
+        newSource = false;
+      };
+      const place = (chunk: VolumeChunk) => {
+        const { chunkGridPosition } = chunk;
+        for (let i = 0; i < 3; ++i) {
+          const chunkDim = chunkDisplayDimensionIndices[i];
+          chunkPosition[i] =
+            chunkDim === -1 || chunkDim >= chunkRank
+              ? 0
+              : originalChunkSize[i] * chunkGridPosition[chunkDim];
+        }
+        return chunkPosition;
+      };
+      const batch = chunkFormat?.getSliceBatch
+        ? groupSliceDraws(
+            shader,
+            source.spec.chunkDataSize.indexOf(1),
+            chunkFormat.getSliceBatch,
+            bind,
+            place,
+          )
+        : undefined;
+      sliceView.forEachVisibleChunk(transformedSource, chunkLayout, (key) => {
+        const chunk = chunks.get(key);
+        if (!chunk || chunk.state !== ChunkState.GPU_MEMORY) {
           ++notPresentCount;
+          return;
+        }
+        ++presentCount;
+        if (batch) batch.add(chunk);
+        else {
+          bind(chunk);
+          drawChunk(gl, shader!, place(chunk), wireFrame);
         }
       });
+      batch?.flush();
 
       if (
         (presentCount !== 0 || notPresentCount !== 0) &&

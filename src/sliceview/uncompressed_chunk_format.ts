@@ -24,6 +24,7 @@ import type {
   DataType,
 } from "#src/sliceview/volume/base.js";
 import type {
+  ChunkFormat as VolumeChunkFormat,
   ChunkFormatHandler,
   VolumeChunkSource,
 } from "#src/sliceview/volume/frontend.js";
@@ -120,11 +121,18 @@ export class ChunkFormat
   shaderSamplerType: ShaderSamplerType;
   private textureAccessHelper: TextureAccessHelper;
 
-  static get(gl: GL, dataType: DataType, textureDims: number) {
-    const key = `sliceview.UncompressedChunkFormat:${dataType}:${textureDims}`;
+  readonly getSliceBatch?: VolumeChunkFormat["getSliceBatch"];
+
+  static get(
+    gl: GL,
+    dataType: DataType,
+    textureDims: number,
+    instances = false,
+  ) {
+    const key = `sliceview.UncompressedChunkFormat:${dataType}:${textureDims}:${instances}`;
     return gl.memoize.get(
       key,
-      () => new ChunkFormat(gl, dataType, key, textureDims),
+      () => new ChunkFormat(gl, dataType, key, textureDims, instances),
     );
   }
 
@@ -133,8 +141,15 @@ export class ChunkFormat
     dataType: DataType,
     key: string,
     public textureDims: number,
+    instances = false,
   ) {
     super(key, dataType);
+    if (instances) {
+      this.getSliceBatch = (chunk) => {
+        const tile = chunk as UncompressedVolumeChunk;
+        return { key: tile.batch ?? tile, row: tile.textureLayout!.row };
+      };
+    }
     computeTextureFormat(this, dataType);
     this.shaderSamplerType =
       `${this.samplerPrefix}sampler${textureDims}D` as ShaderSamplerType;
@@ -148,6 +163,7 @@ export class ChunkFormat
     builder: ShaderBuilder,
     numChannelDimensions: number,
     inVertexShader: boolean = false,
+    instanceRow?: string,
   ) {
     super.defineShader(builder, numChannelDimensions);
     const { textureDims } = this;
@@ -179,6 +195,7 @@ ${shaderType} getDataValueAt(highp ivec3 p`;
                      + p.y * uVolumeChunkStrides[2]
                      + p.z * uVolumeChunkStrides[3];
 `;
+    if (instanceRow) dataAccessCode += `  offset.y += ${instanceRow};\n`;
     for (let channelDim = 0; channelDim < numChannelDimensions; ++channelDim) {
       dataAccessCode += `
   offset += channelIndex${channelDim} * uVolumeChunkStrides[${4 + channelDim}];
@@ -460,7 +477,12 @@ export class UncompressedChunkFormatHandler
     }
     const textureDims = numDims >= 3 ? 3 : 2;
     this.chunkFormat = this.registerDisposer(
-      ChunkFormat.get(gl, spec.dataType, textureDims),
+      ChunkFormat.get(
+        gl,
+        spec.dataType,
+        textureDims,
+        spec.singleScale && textureDims === 2,
+      ),
     );
     this.textureLayout = this.registerDisposer(
       this.chunkFormat.getTextureLayout(gl, spec.chunkDataSize),

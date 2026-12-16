@@ -78,7 +78,12 @@ export interface ChunkFormat {
     builder: ShaderBuilder,
     numChannelDimensions: number,
     inVertexShader?: boolean,
+    instanceRow?: string,
   ) => void;
+
+  /** Chunks within a plane with the same key share dimensions and bindings.
+   * The optional row offset is relative to the first instance's binding. */
+  getSliceBatch?: (chunk: VolumeChunk) => { key: object; row: number };
 
   /**
    * Called once per RenderLayer when starting to draw chunks, on the ChunkFormat of the first
@@ -115,9 +120,10 @@ export function defineChunkDataShaderAccess(
   chunkFormat: ChunkFormat,
   numChannelDimensions: number,
   getPositionWithinChunkExpr: string,
+  instanceRow?: string,
 ) {
   const { dataType } = chunkFormat;
-  chunkFormat.defineShader(builder, numChannelDimensions);
+  chunkFormat.defineShader(builder, numChannelDimensions, false, instanceRow);
   let dataAccessChannelParams = "";
   let dataAccessChannelArgs = "";
   if (numChannelDimensions === 0) {

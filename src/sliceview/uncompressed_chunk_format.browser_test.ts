@@ -52,9 +52,10 @@ describe("sliceview/uncompressed_chunk_format", () => {
         upperVoxelBound: Float32Array.of(66, 1, 4),
         dataType: DataType.UINT8,
       });
-      const format = new UncompressedChunkFormatHandler(gl, spec);
+      const diskSpec = { ...spec, singleScale: true };
+      const format = new UncompressedChunkFormatHandler(gl, diskSpec);
       const source = {
-        spec: { ...spec, singleScale: true },
+        spec: diskSpec,
         chunkFormatHandler: format,
         chunkFormat: format.chunkFormat,
       } as unknown as VolumeChunkSource;
@@ -98,6 +99,12 @@ describe("sliceview/uncompressed_chunk_format", () => {
       try {
         format.copyChunksToGPU(gl, tiles);
         const shared = tiles[0].texture;
+        const group = format.chunkFormat.getSliceBatch!;
+        expect(group(tiles[3]).key).toBe(group(tiles[0]).key);
+        expect(group(tiles[4]).key).not.toBe(group(tiles[0]).key);
+        expect(group(tiles[3]).row).toBe(
+          3 * format.textureLayout.textureShape[1],
+        );
         expect(tiles[3].texture).toBe(shared);
         expect(tiles[4].texture).not.toBe(shared);
         expect(tiles.map((_, i) => read(i))).toEqual([1, 2, 3, 4, 5]);
@@ -105,6 +112,8 @@ describe("sliceview/uncompressed_chunk_format", () => {
         tiles[2].freeGPUMemory(gl);
         await Promise.resolve();
         expect(tiles[1].textureLayout!.row).toBe(0);
+        expect(group(tiles[1]).row).toBe(0);
+        expect(group(tiles[3]).row).toBe(format.textureLayout.textureShape[1]);
         expect(tiles[3].textureLayout!.row).toBe(
           format.textureLayout.textureShape[1],
         );
