@@ -119,6 +119,8 @@ class TrialTests(unittest.IsolatedAsyncioTestCase):
             "32",
             "--reads-only",
             "--suite",
+            "--jump-hz",
+            "120",
             "--count",
             "10",
             "--output",
@@ -137,6 +139,8 @@ class TrialTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(summary["simulation"], "none")
         self.assertEqual(summary["physical_files"], 6)
         self.assertEqual(summary["count"], 40)
+        self.assertEqual(summary["jump_hz"], 120)
+        self.assertIn("start_lag_ms", summary)
         self.assertEqual(len(summary["workloads"]), 4)
         self.assertEqual(summary["read_errors"], 0)
         self.assertEqual([file.read_bytes() for file in self.files], self.contents)

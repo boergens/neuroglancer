@@ -7,15 +7,17 @@ import os
 import random
 import tempfile
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 
 import numpy as np
 
-from hdd.benchmark import RamReplay, max_file_step, target_camera
+from hdd.benchmark import RamReplay, max_file_step, sample_grid, target_camera
 from hdd.layout import AXES, Index, Layout
 from hdd.pack import pack
 from hdd.reader import Reader
-from hdd.render import SectionRenderer
+from hdd.render import SectionRenderer, color_target
+from hdd.sample_readback import SampleReadback
 from hdd.sections import Camera, panels, pick_position, visible_regions
 from hdd.stress import peak_camera
 
@@ -251,6 +253,41 @@ class SectionTests(unittest.TestCase):
 
 @unittest.skipUnless(moderngl, "Install hdd/requirements-native.txt for GPU tests")
 class RenderTests(unittest.IsolatedAsyncioTestCase):
+    def test_verification_strip_matches_complete_rgba_readback(self):
+        try:
+            ctx = moderngl.create_standalone_context(backend="egl")
+        except Exception as exc:
+            self.skipTest(f"No EGL device: {exc}")
+        self.addCleanup(ctx.release)
+        layout = Layout((19, 7, 13), (1, 3), ("full", 64), 32)
+        rng = np.random.default_rng(50)
+        with ExitStack() as stack:
+            for width, height in [(2, 2), (58, 34), (499, 293)]:
+                size = width, height
+                sampler = SampleReadback(ctx, stack, size)
+                source = ctx.texture(size, 4)
+                stack.callback(source.release)
+                frame = ctx.framebuffer(source)
+                stack.callback(frame.release)
+                target = color_target(ctx, size)
+                stack.callback(target.release)
+                for count, zoom in [(1, 1), (2, 16), (3, 1), (3, 300), (3, 300)]:
+                    # Distinct colors at flipped edges and new pixels for a reused grid.
+                    source.write(rng.bytes(width * height * 4))
+                    ctx.copy_framebuffer(target, frame)
+                    screen = target.read(components=4, alignment=1)
+                    camera = Camera((1, 2, 3), zoom, layout.views[:count])
+                    grid = tuple(sample_grid(layout, camera, *size))
+                    expected = bytearray()
+                    for p, xs, ys in grid:
+                        for y in ys:
+                            for x in xs:
+                                address = 4 * (
+                                    (height - 1 - y - p.top) * width + x + p.left
+                                )
+                                expected.extend(screen[address : address + 4])
+                    self.assertEqual(sampler.read(target, grid), expected)
+
     def mapped_reader(self, ctx, folder):
         if not hasattr(os, "O_DIRECT") or (
             ctx.version_code < 440 and "GL_ARB_buffer_storage" not in ctx.extensions

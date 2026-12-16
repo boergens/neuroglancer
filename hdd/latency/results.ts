@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+import type { TimedFrame } from "../schedule.js";
+import { readSchedule } from "../schedule.js";
 
 export interface Run {
   name: string;
@@ -21,12 +23,15 @@ export interface Run {
     stages: [string, number][];
   };
   targetMs?: number;
+  jumpHz?: number;
   refreshHz?: number;
   intervals?: number;
 }
 
 interface Summary {
   gpu?: string;
+  jump_hz?: number;
+  verified_pixels?: number;
   target_ms?: number;
   targetMs?: number;
   refresh_hz?: number;
@@ -81,12 +86,11 @@ interface Topology {
   shared: boolean;
 }
 
-interface Row {
+interface Row extends TimedFrame {
   reads: number;
   workload?: string;
   level?: number;
   fence?: number;
-  ms?: number;
   ram_ms?: number;
   dispatch_ms?: number;
   last_read_ms?: number;
@@ -121,6 +125,7 @@ function milestones(
     add("Last texture upload", row.lastUpload);
     add("Draw submitted", row.draw);
   } else {
+    add("Frame started", row.start_lag_ms);
     add("Reads dispatched", row.dispatch_ms);
     add("Final read delivered", row.last_read_ms);
     add("Draw submitted", row.submit_ms);
@@ -232,6 +237,7 @@ export function readRun(name: string, input: unknown): Run {
     throw new Error("Choose a GPU benchmark including screen size.");
   if (!browser && s.count !== results.length)
     throw new Error("Incomplete benchmark.");
+  const schedule = browser ? undefined : readSchedule(s.jump_hz, results);
   const disk: number[] = [],
     reference: number[] = [],
     deltas: number[] = [];
@@ -311,6 +317,10 @@ export function readRun(name: string, input: unknown): Run {
   const block = Array.isArray(s.block) ? s.block.join(" × ") : s.block;
   const setup = [
     browser ? (s.stock ? "Upstream browser" : "Browser") : "OpenGL",
+    schedule ? schedule.hz + " scheduled jumps/s" : "",
+    schedule && valid(s.verified_pixels) && s.verified_pixels > 0
+      ? "Pixel checks enabled"
+      : "",
     screen.join(" × ") + " px",
     s.views?.join(" / ").toUpperCase(),
     s.size.join(" × ") + " voxels",
@@ -349,8 +359,20 @@ export function readRun(name: string, input: unknown): Run {
           " of those frames."
         : "")
     : "OpenGL times include the readout and GPU synchronization." +
+      (schedule
+        ? " Each time starts at the scheduled arrival. " +
+          schedule.waiting +
+          " of " +
+          results.length +
+          " jumps arrived before the previous frame finished on the GPU. The 95th percentile start delay was " +
+          schedule.startLag.toFixed(2) +
+          " ms. Post-frame work took " +
+          schedule.diagnostics.toFixed(2) +
+          " ms at p95. Checks and replays can delay the next jump. Display timing is modeled separately."
+        : "") +
       (reference.length
-        ? " A CPU RAM replay uses the same bytes, staged before timing, and includes texture upload."
+        ? " A CPU RAM replay uses the same bytes, staged before timing, and includes texture upload." +
+          (schedule ? " RAM replays run without a schedule." : "")
         : "") +
       (s.mapped_requested
         ? " Mapped frames sample the read buffers directly."
@@ -363,6 +385,7 @@ export function readRun(name: string, input: unknown): Run {
   const intervals = browser ? s.displayIntervals : s.display_intervals;
   return {
     name: name.replace(/\.json$/i, ""),
+    jumpHz: schedule?.hz,
     slowest: milestones(results[slowest], slowest, peak, browser),
     refreshHz: valid(hz) && hz >= 1 ? hz : undefined,
     targetMs: valid(goal) && goal >= 0.01 && goal <= 1e6 ? goal : undefined,

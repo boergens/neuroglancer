@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Repeatable read-to-GPU benchmark on the same section renderer as fullscreen."""
 
+import asyncio
 import json
 import math
 import random
@@ -29,6 +30,45 @@ def distribution(values):
             ("p999", 0.999),
             ("max", 1),
         )
+    }
+
+
+async def wait_for_jump(origin, index, hz):
+    """Keep a fixed timeline even after a miss. Never skip a slow request."""
+    due = origin + index / hz
+    while (delay := due - time.perf_counter()) > 0:
+        # Selectors can round an event-loop timeout up to a whole ms.
+        # Use the OS timer for the last 2 ms of this single-consumer test.
+        if delay > 0.002:
+            await asyncio.sleep(delay - 0.002)
+        else:
+            time.sleep(delay)
+    return due, time.perf_counter()
+
+
+def scheduled_timing(row, due, started, now):
+    """Put all deadline and milestone times on the scheduled request clock."""
+    lag = (started - due) * 1000
+    row["start_lag_ms"] = lag
+    row["work_ms"] = row["ms"]
+    # Optional pixel checks and reference replays happen after the timed
+    # frame. They can delay the next request, and must remain visible.
+    row["diagnostic_ms"] = max(0.0, (now - started) * 1000 - row["work_ms"])
+    for key in ("ms", "dispatch_ms", "last_read_ms", "submit_ms"):
+        if key in row:
+            row[key] += lag
+
+
+def scheduled_summary(rows, hz):
+    return {
+        "jump_hz": hz,
+        "arrivals_before_previous_completion": sum(
+            row["ms"] > 1000 / hz for row in rows[:-1]
+        ),
+        **{
+            key: distribution(row[key] for row in rows)
+            for key in ("start_lag_ms", "work_ms", "diagnostic_ms")
+        },
     }
 
 
@@ -151,24 +191,36 @@ def temporary_trial(stack, args):
     return TrialFiles(files.layout, paths[:n], paths[n:], reservations)
 
 
-def check_pixels(index, camera, target, capture):
-    """Verify image samples against the actual bytes read, outside timed work."""
-    width, height = target.size
-    screen = target.read(components=4, alignment=1)
-    level = camera.level(index)
-    scale = 1 << level
-    layout = index.layout
-    checked = 0
+def sample_grid(layout, camera, width, height):
+    """Grid in panel coordinates, including visible subpixel sections."""
     for p in panels(camera.views, width, height):
-        u, v, n = AXES[p.view]
-        view = layout.views.index(p.view)
-        shape = layout.chunk_shape(p.view)
+        u, v, _ = AXES[p.view]
         xs = range(0, p.width, max(1, p.width // 15))
         ys = range(0, p.height, max(1, p.height // 9))
         if min(layout.size[u], layout.size[v]) < camera.zoom:
             # Include the subpixel sample itself, even between grid lines.
             xs = sorted(set(xs) | {p.width // 2, (p.width - 1) // 2})
             ys = sorted(set(ys) | {p.height // 2})
+        yield p, tuple(xs), tuple(ys)
+
+
+def check_pixels(index, camera, target, capture, sampler=None):
+    """Verify image samples against the actual bytes read, outside timed work."""
+    width, height = target.size
+    layout = index.layout
+    samples = tuple(sample_grid(layout, camera, width, height))
+    screen = (
+        target.read(components=4, alignment=1)
+        if sampler is None
+        else sampler.read(target, samples)
+    )
+    level = camera.level(index)
+    scale = 1 << level
+    checked = 0
+    for p, xs, ys in samples:
+        u, v, _ = AXES[p.view]
+        view = layout.views.index(p.view)
+        shape = layout.chunk_shape(p.view)
         for y in ys:
             for x in xs:
                 pos = list(camera.position)
@@ -195,7 +247,11 @@ def check_pixels(index, camera, target, capture):
                     if not 0 <= offset < count:
                         raise ValueError("Missing texel in the disk read")
                     expected = data[offset]
-                where = ((height - 1 - p.top - y) * width + p.left + x) * 4
+                where = (
+                    checked * 4
+                    if sampler is not None
+                    else ((height - 1 - p.top - y) * width + p.left + x) * 4
+                )
                 pixel = screen[where : where + 4]
                 if pixel != bytes((expected, expected, expected, 255)):
                     raise ValueError(
@@ -296,6 +352,11 @@ async def benchmark(args):
     if len(args.screen) != 2 or not all(2 <= d <= 16384 for d in args.screen):
         raise ValueError("Expected a screen size such as 1920x1080")
     total = args.count * (len(SUITE) if args.suite else 1)
+    rate = args.jump_hz
+    if rate is not None and not (0 < rate < math.inf and 1000 * total / rate <= 2**53):
+        raise ValueError(
+            "Use a finite positive --jump-hz with representable request times"
+        )
     if not 0 < total <= 1000000 or not (0 < args.target_ms < math.inf):
         raise ValueError(
             "Use a positive target and between 1 and 1,000,000 jumps in total"
@@ -362,17 +423,32 @@ async def benchmark(args):
                 stack.callback(ram_renderer.release)
             overlay = Overlay(ctx, max(1, min(2, args.screen[1] / 1200)))
             stack.callback(overlay.release)
+            sampler = None
+            if rate and args.verify:
+                from .sample_readback import SampleReadback
+
+                sampler = SampleReadback(ctx, stack, args.screen)
+        sequence = jump_cameras(index, views, args)
+        if rate:
+            # Generating worst-case camera positions is a benchmark task.
+            # Prepare only coordinates, never the requested volume bytes.
+            sequence = list(sequence)
         initialized = time.perf_counter()
         rows = []
         heads = {}
         # Include the first image separately so setup and shader compilation
         # remain visible without being counted as an in-session random jump.
-        cameras = chain([(None, camera)], jump_cameras(index, views, args))
+        cameras = chain([(None, camera)], sequence)
+        origin = None
         for i, (workload, camera) in enumerate(cameras, -1):
             captured = {} if args.verify or args.compare_ram else None
             backing = [d.backing_ms for d in reader.disks]
             modeled = [d.modeled_ms for d in reader.disks]
             service = [d.service_ms for d in reader.disks]
+            if rate and i >= 0:
+                if origin is None:
+                    origin = time.perf_counter()
+                due, frame_start = await wait_for_jump(origin, i, rate)
             if args.reads_only:
                 row = await read_frame(reader, camera, args.screen)
             else:
@@ -381,7 +457,7 @@ async def benchmark(args):
                 )
                 if args.verify:
                     row["verified_pixels"] = check_pixels(
-                        index, camera, target, captured
+                        index, camera, target, captured, sampler
                     )
                 if args.compare_ram:
                     row["ram_ms"] = await replay.compare(
@@ -389,7 +465,7 @@ async def benchmark(args):
                     )
                     if args.verify:
                         row["ram_verified_pixels"] = check_pixels(
-                            index, camera, target, captured
+                            index, camera, target, captured, sampler
                         )
                 if (
                     args.compare_resident
@@ -404,7 +480,7 @@ async def benchmark(args):
                     row["resident_ms"] = resident["ms"]
                     if args.verify:
                         row["resident_verified_pixels"] = check_pixels(
-                            index, camera, target, captured
+                            index, camera, target, captured, sampler
                         )
                 # Always time real reads first. Only replay a whole preloaded
                 # level. Compare its pixels against the original disk reads.
@@ -415,7 +491,7 @@ async def benchmark(args):
                     row["overview_ms"] = replayed["ms"]
                     if args.verify:
                         row["overview_verified_pixels"] = check_pixels(
-                            index, camera, target, captured
+                            index, camera, target, captured, sampler
                         )
             row["max_backing_ms"] = max(
                 d.backing_ms - t for d, t in zip(reader.disks, backing)
@@ -430,7 +506,7 @@ async def benchmark(args):
                 row["viewer_ms"] = row["ms"] - row["service_ms"]
             if workload:
                 row["workload"] = workload
-            if args.alternate_ends or args.suite:
+            if (args.alternate_ends or args.suite) and (not rate or i < 0):
                 row["max_file_step_percent"] = max_file_step(
                     index, camera, args.screen, heads
                 )
@@ -440,9 +516,16 @@ async def benchmark(args):
                 initial_bytes = io_bytes()
                 initial_io = reader.stats()
             else:
+                if rate:
+                    scheduled_timing(row, due, frame_start, time.perf_counter())
                 rows.append({**row, "position": camera.position, "zoom": camera.zoom})
         await reader.finish_io()
         final_bytes = io_bytes()
+        if rate and (args.alternate_ends or args.suite):
+            for row, (_, camera) in zip(rows, sequence, strict=True):
+                row["max_file_step_percent"] = max_file_step(
+                    index, camera, args.screen, heads
+                )
         actual = (
             None
             if initial_bytes is None or final_bytes is None
@@ -504,6 +587,13 @@ async def benchmark(args):
             "levels": sorted(set(row["level"] for row in rows)),
             "verified_pixels": sum(row.get("verified_pixels", 0) for row in rows),
         }
+        if rate:
+            report.update(scheduled_summary(rows, rate))
+            report["measurement"] = (
+                f"From scheduled arrival at {rate:g} jumps/s through "
+                + report["measurement"]
+                + ". Includes delays from earlier frames, checks and replays. Display intervals are modeled separately."
+            )
         for key in (
             "max_backing_ms",
             "max_modeled_ms",
@@ -575,6 +665,10 @@ async def benchmark(args):
             display_ms = 1000 * intervals / args.refresh_hz
             report["refresh_hz"] = args.refresh_hz
             report["display_intervals"] = intervals
+            if rate and rate > args.refresh_hz:
+                report["display_rate_warning"] = (
+                    "Scheduled jumps exceed display refresh. The screen cannot keep up with every frame."
+                )
             report["modeled_misses_with_refresh"] = sum(
                 t + display_ms >= args.target_ms for t in elapsed
             )
@@ -621,6 +715,8 @@ async def benchmark(args):
             raise SystemExit("No frames fit the mapped pool with one read per spindle.")
         if args.require_target and not requested:
             raise SystemExit("No reads were measured. Choose a visible zoom.")
+        if args.require_target and "display_rate_warning" in report:
+            raise SystemExit(report["display_rate_warning"])
         if args.require_target and report.get(
             "modeled_misses_with_refresh", report["misses"]
         ):

@@ -282,6 +282,11 @@ def main():
         "--count", type=int, default=100, help="Jumps per workload (default 100)"
     )
     bench.add_argument(
+        "--jump-hz",
+        type=float,
+        help="Schedule jumps at this rate. Include queueing in deadlines and keep every request.",
+    )
+    bench.add_argument(
         "--suite",
         action="store_true",
         help="Run mixed zooms, peak reads, alternating ends and scale changes in one session",

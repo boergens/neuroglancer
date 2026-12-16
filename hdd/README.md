@@ -538,6 +538,36 @@ The native **`--suite`** runs four consecutive workloads in one session. The cou
 
 Inspect the `workloads` section and open the file in **latency.html**. All four groups must meet the deadline. `--require-target` returns a failure status for even one miss including the chosen display allowance. A completed run writes the JSON before applying the hardware and latency checks. A hardware failure can mean shared storage, unavailable counters or missing device information. Passing this test covers the measured jumps through GPU completion with a refresh allowance. Use [live markers](#time-live-jumps-on-a-real-screen) to check physical display latency.
 
+#### Measure repeated jumps at a fixed rate
+
+A benchmark that starts its clock when the previous frame finishes can hide a queue. Use `--jump-hz 30` or `--jump-hz 60` with `benchmark` or `trial` to schedule regular requests. The test generates the coordinates first. It starts reading the data for each measured jump only when that jump is due and the previous frame has finished. It keeps all the requests, even during overload, and includes late starts in the deadline. The first image and initialization are reported separately.
+
+For a Linux array, run the verification command above first. Then replay the same seed and settings with the desired request rate and a new output file. For example, to test 60 jumps/s with a full-screen display allowance, use
+
+```sh
+python -m hdd benchmark /data/volume-hdd --suite --direct --jump-hz 60 \
+  --count 1000 --seed 518 --screen 1920x1080 --refresh-hz 240 --include-scanout \
+  --target-ms 30 --require-hdd --require-target --output paced.json
+```
+
+- In **latency.html**, **Frame started** shows the delay since the scheduled jump. The completion time includes that delay. Look for the 95th percentile start delay and the count of requests that arrived while the previous timed frame was still in progress. A late start can also come from timer wake-up, the scheduler or earlier diagnostics.
+- The JSON records `start_lag_ms` plus `work_ms` as `ms`. The spindle calculator excludes the start delay when estimating time spent in the viewer. A different layout can change the queue.
+- `diagnostic_ms` includes post-frame checks, reference replays and bookkeeping. These can delay the next request. With `--jump-hz --verify` the GPU gathers the same verification samples into a small strip. Even this work can distort a high-rate trial. Keep `--verify`, `--compare-ram`, `--compare-resident` and `--overview-mib` for the separate check when measuring sustained performance. RAM replays always measure the replay alone.
+- Refresh and scanout add a fixed allowance to each completion. The benchmark does not perform a real swap or simulate the display queue. When the requested rate exceeds the specified refresh, `--require-target` fails even if the GPU meets every deadline. Check live input and presentation with **L**.
+
+I repeated 1,000 jumps at each rate on the fully written synthetic packs from [the 12 ms viewer tests](#reserving-more-time-for-the-viewer). The camera sequence was identical across rates for each pack. Each trial used 250 jumps per workload, seed 71231, Linux AIO, `--direct --mapped`, an NVIDIA L4 and two NVMe devices with the **maximum simulated 15,000 RPM delay** at 14.12% XY or 25.41% three-panel travel. The last three columns include two modeled 240 Hz periods. A miss means at least 30 ms. Each line is one run.
+
+| Views and stripes | Jumps/s | Arrived before prior GPU finish | p95 start delay | p99 with display | Max with display | Misses |
+| ----------------- | ------: | ------------------------------: | --------------: | ---------------: | ---------------: | -----: |
+| XY, 9             |      30 |                               0 |         0.09 ms |         26.64 ms |         29.22 ms |      0 |
+| XY, 9             |      60 |                             123 |         2.13 ms |         27.77 ms |         30.44 ms |      1 |
+| Three, 15         |      30 |                               0 |         0.07 ms |         26.22 ms |         29.09 ms |      0 |
+| Three, 15         |      60 |                              41 |         1.91 ms |         27.37 ms |         28.71 ms |      0 |
+
+In separate 30 jumps/s trials with pixel checks enabled, median post-frame time rose from less than 0.04 ms to 4.94 ms for XY and 6.82 ms for three panels. Those trials had two and zero misses respectively.
+
+The late XY jump started 6.11 ms late and took 16.00 ms through GPU completion. Separate unpaced checks of the same positions verified 135,000 XY and 405,000 three-panel samples on each of the three paths (disk, CPU RAM, resident). CPU RAM medians before display were 3.41 and 3.53 ms. The unpaced three-panel run missed once with the display allowance. Repetitions on a shared machine vary. These trials cannot certify a mechanical array or establish that a person cannot see the difference.
+
 #### Testing narrower columns
 
 I tested the two-interval recommendations for a 1 TB cube on smaller, fully written synthetic volumes. The measured jumps each used direct reads into mapped OpenGL buffers on **two NVMe devices** with simulated service times. The GPU was an NVIDIA L4. XY used 6144 × 4096 × 512 and three panels used 2304³. The screen was 1920 × 1080. Percentages specify maximum simulated head travel for the 1 TB layout. They do not describe physical file placement on the test machine.

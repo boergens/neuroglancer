@@ -324,7 +324,9 @@ function render() {
   id("missed").textContent =
     n(missed) + " missed · " + ((100 * missed) / total).toFixed(2) + "%";
   id("display-budget").textContent = displayIntervals
-    ? displayAdvice(current.disk[total - 1], goal, displayIntervals)
+    ? current.jumpHz && current.jumpHz > hz.valueAsNumber
+      ? "Scheduled jumps exceed display refresh. The screen cannot keep up with every frame."
+      : displayAdvice(current.disk[total - 1], goal, displayIntervals)
     : "";
   const storage = document.createElement("b");
   const [type, ...rest] = current.storage.split(" · ");

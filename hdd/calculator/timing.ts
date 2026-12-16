@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { viewerBudgets } from "../../src/sliceview/spindle_plan.js";
+import { readSchedule } from "../schedule.js";
 
 /** A smaller test pack can supply the cost of the intended renderer.
  * Only propose viewer time and read count. Keep the new drive profile and scale.
@@ -33,6 +34,7 @@ export async function readTimings(file: File) {
   )
     throw new Error("Incomplete trial, partial frames or read errors.");
   const overhead: number[] = [];
+  const schedule = browser ? undefined : readSchedule(s.jump_hz, data.results);
   let peak = 0;
   const copies = browser ? s.io?.copies : s.copies;
   for (const row of data.results) {
@@ -40,7 +42,9 @@ export async function readTimings(file: File) {
       throw new Error("Missing read counts.");
     if (!row.reads) continue;
     peak = Math.max(peak, row.reads);
-    const elapsed = browser ? row.fence : row.ms;
+    // Storage choice can change how much work backs up. Only the viewer
+    // cost within each frame belongs in the layout estimate.
+    const elapsed = browser ? row.fence : schedule ? row.work_ms : row.ms;
     const service = browser ? row.service : row.service_ms;
     if (
       !Number.isFinite(elapsed) ||
@@ -82,6 +86,11 @@ export async function readTimings(file: File) {
       screen.join(" × ") + " px",
       panels.length + (panels.length === 1 ? " panel" : " panels"),
       overhead.length.toLocaleString("en-US") + " jumps with reads",
-    ].join(" · "),
+      schedule
+        ? schedule.hz + " jumps/s, start delays excluded from viewer time"
+        : "",
+    ]
+      .filter(Boolean)
+      .join(" · "),
   };
 }

@@ -11,12 +11,83 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from hdd.benchmark import SUITE, jump_cameras
+from hdd.benchmark import SUITE, jump_cameras, scheduled_timing
 from hdd.layout import Index, Layout
 from hdd.pack import pack
 
 
 class SuiteTests(unittest.TestCase):
+    def test_scheduled_milestones_only_shift_primary_frame(self):
+        row = dict(
+            ms=12,
+            dispatch_ms=1,
+            last_read_ms=8,
+            submit_ms=9,
+            service_ms=6,
+            viewer_ms=6,
+            ram_ms=3,
+        )
+        scheduled_timing(row, 10.0, 10.005, 10.021)
+        for key, expected in dict(
+            ms=17,
+            dispatch_ms=6,
+            last_read_ms=13,
+            submit_ms=14,
+            service_ms=6,
+            viewer_ms=6,
+            ram_ms=3,
+            work_ms=12,
+            start_lag_ms=5,
+            diagnostic_ms=4,
+        ).items():
+            self.assertAlmostEqual(row[key], expected)
+
+    def test_overloaded_schedule_keeps_all_requests(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            layout = Layout((96, 81, 9), (1, 2), ("full", 64), 32, ("xy",))
+            pack(np.zeros(layout.size[::-1], dtype=np.uint8), root, layout)
+            output = root / "overload.json"
+            run = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "hdd",
+                    "benchmark",
+                    str(root),
+                    "--reads-only",
+                    "--count",
+                    "6",
+                    "--suite",
+                    "--jump-hz",
+                    "1000",
+                    "--simulate",
+                    "15k-worst",
+                    "--target-ms",
+                    "30",
+                    "--require-target",
+                    "--output",
+                    str(output),
+                ],
+                capture_output=True,
+            )
+            self.assertEqual(run.returncode, 1, run.stderr)
+            data = json.loads(output.read_text())
+            rows = data["results"]
+            summary = data["summary"]
+            self.assertEqual(len(rows), 24)
+            self.assertEqual(summary["jump_hz"], 1000)
+            self.assertEqual(summary["arrivals_before_previous_completion"], 23)
+            self.assertEqual(summary["misses"], sum(r["ms"] >= 30 for r in rows))
+            self.assertGreater(rows[-1]["start_lag_ms"], 150)
+            for i, r in enumerate(rows):
+                self.assertGreaterEqual(r["diagnostic_ms"], 0)
+                self.assertAlmostEqual(r["ms"], r["start_lag_ms"] + r["work_ms"])
+                if i:
+                    self.assertGreaterEqual(
+                        r["start_lag_ms"], rows[i - 1]["ms"] - 1.001
+                    )
+
     def test_refresh_and_scanout_deadline(self):
         try:
             import moderngl
@@ -51,7 +122,7 @@ class SuiteTests(unittest.TestCase):
                     "--require-target",
                 ]
                 if intervals == 2:
-                    args.append("--include-scanout")
+                    args.extend(["--include-scanout", "--jump-hz", "200", "--verify"])
                 run = subprocess.run(args, capture_output=True)
                 self.assertTrue(output.is_file(), run.stderr)
                 data = json.loads(output.read_text())
@@ -70,6 +141,18 @@ class SuiteTests(unittest.TestCase):
                 self.assertEqual(run.returncode, int(bool(misses)))
                 if intervals == 2:
                     self.assertEqual(misses, 24)
+                    self.assertIn(
+                        "exceed display refresh", summary["display_rate_warning"]
+                    )
+                    self.assertIn(b"exceed display refresh", run.stderr)
+                    self.assertGreater(summary["verified_pixels"], 0)
+                    for r in data["results"]:
+                        self.assertGreaterEqual(r["dispatch_ms"], r["start_lag_ms"])
+                        self.assertAlmostEqual(
+                            r["work_ms"], r["service_ms"] + r["viewer_ms"]
+                        )
+                else:
+                    self.assertNotIn("jump_hz", summary)
 
     def test_same_cameras_as_individual_benchmarks(self):
         index = Index(Layout((3456,) * 3, (1, 3), ("full", 384), 128))
@@ -133,6 +216,9 @@ class SuiteTests(unittest.TestCase):
                 (["--count", "1"], b"scale change"),
                 (["--alternate-ends"], b"--suite chooses"),
                 (["--include-scanout"], b"--include-scanout needs --refresh-hz"),
+                (["--jump-hz", "nan"], b"--jump-hz"),
+                (["--jump-hz", "0"], b"--jump-hz"),
+                (["--jump-hz", "-10"], b"--jump-hz"),
             ]:
                 run = subprocess.run([*cmd, *bad], capture_output=True)
                 self.assertNotEqual(run.returncode, 0)

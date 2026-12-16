@@ -73,4 +73,6 @@ python -m hdd benchmark /data/volume-hdd --suite --direct --verify \
   --include-scanout --require-hdd --require-target --output array-test.json
 ```
 
+To test repeated jumps, rerun that command with `--jump-hz 60` in place of `--verify` and a new output path. The camera sequence is the same. The test includes any time waiting for previous frames and never skips a request. Open both files in `latency.html` to compare. [How to read the timings](hdd/README.md#measure-repeated-jumps-at-a-fixed-rate).
+
 The optional terminal planner uses Node 24. The browser benchmarks also need `npm install` and `npx playwright install chromium` in this folder. For the TypeScript source, build instructions and full unit tests, see [the fork](https://github.com/boergens/neuroglancer/tree/instant-access). The archive's source revision is recorded in `REVISION`.

@@ -296,6 +296,26 @@ try {
     service_ms: i ? 11 : 1,
   }));
   await timings({ summary, results }, "OpenGL");
+  const paced = {
+    summary: { ...summary, jump_hz: 60 },
+    results: results.map((r) => ({
+      ...r,
+      ms: r.ms + 8,
+      start_lag_ms: 8,
+      work_ms: r.ms,
+      diagnostic_ms: 0.3,
+    })),
+  };
+  await timings(paced, "60 jumps/s, start delays excluded");
+  assert(
+    await page.getByRole("button", { name: "Use max 20.1 ms" }).isVisible(),
+  );
+  assert(
+    await page.getByRole("button", { name: "Use p95 7.0 ms" }).isVisible(),
+  );
+  paced.results[0].start_lag_ms = 1;
+  await timings(paced, "inconsistent scheduled jump timings");
+  assert(await page.locator("#budgets").isHidden());
   await timings(
     { summary: { ...summary, copies: 2, address_test: {} }, results },
     "OpenGL sparse address test",

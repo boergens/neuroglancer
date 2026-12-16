@@ -309,6 +309,56 @@ try {
       browserRun ? /0 of 1/ : /1 of 1/,
     );
   }
+  await page.goto(pathToFileURL(file).href);
+  const scheduled = {
+    screen: [1920, 1080],
+    gpu: "Test GPU",
+    count: 3,
+    jump_hz: 60,
+    verified_pixels: 405,
+  };
+  const frames = [19, 21, 24].map((ms, i) => ({
+    reads: 7,
+    ms,
+    work_ms: ms - i * 3,
+    start_lag_ms: i * 3,
+    diagnostic_ms: 0.1 + i,
+    dispatch_ms: i * 3 + 0.5,
+  }));
+  await page.locator("#files").setInputFiles(input("paced", scheduled, frames));
+  await page.locator("#results").waitFor();
+  assert.match(
+    await page.locator("#setup").textContent(),
+    /60 scheduled jumps\/s .* Pixel checks enabled/,
+  );
+  assert.match(
+    await page.locator("#method").textContent(),
+    /2 of 3 jumps arrived .* start delay was 6.00 ms.*2.10 ms at p95/,
+  );
+  assert.match(
+    await page.locator("#slowest").textContent(),
+    /Frame started\s*6.00/,
+  );
+  await page.locator("#display").selectOption("2");
+  await hz.fill("50");
+  assert.match(
+    await page.locator("#display-budget").textContent(),
+    /exceed display refresh/,
+  );
+  await hz.fill("240");
+  assert.doesNotMatch(
+    await page.locator("#display-budget").textContent(),
+    /exceed display refresh/,
+  );
+  frames[1].work_ms = -1;
+  await page
+    .locator("#files")
+    .setInputFiles(input("broken", scheduled, frames));
+  await page.getByRole("alert").waitFor();
+  assert.match(
+    await page.getByRole("alert").textContent(),
+    /inconsistent scheduled jump timings/,
+  );
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();
