@@ -170,6 +170,11 @@ def main():
     bench.add_argument(
         "--zoom", default="mixed", help="Mixed scales or voxels per screen pixel"
     )
+    bench.add_argument(
+        "--max-reads",
+        action="store_true",
+        help="Choose random voxel centers maximizing visible block reads at each zoom",
+    )
     bench.add_argument("--target-ms", type=float, default=30)
     bench.add_argument(
         "--require-hdd",

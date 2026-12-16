@@ -5,6 +5,8 @@ import math
 from dataclasses import dataclass
 from typing import NamedTuple
 
+import numpy as np
+
 from .layout import ALIGNMENT, AXES, Block, Index, Layout, align
 
 
@@ -89,61 +91,93 @@ class Region(NamedTuple):
     block: Block
     start: int
     count: int
-    center: tuple[float, float]
-    clip: tuple[float, float]
-    step: float
+    axis_row: int
+    scissor: tuple[int, int, int, int]
 
 
-def visible_regions(index: Index, camera: Camera, width: int, height: int):
-    """Enumerate one read per visible block, including partial tiles at edges."""
+def axis_blocks(n, center, pixels, zoom, scale, side, origin, flip, addresses):
+    """Split a monotonic screen axis at the exact pixel centers crossing a block.
+
+    Use double precision for both disk selection and texel addresses. A float
+    shader computing the coordinate separately on either side of a block
+    boundary can otherwise lose several columns at very high magnification.
+    """
+    pos = (np.arange(pixels, dtype=np.float64) - (pixels - 1) / 2) * zoom
+    pos += center
+    lo, hi = np.searchsorted(pos, (0, n)).tolist()
+    if hi <= lo:
+        return []
+    indices = np.floor(pos[lo:hi] / scale).astype(np.int32)
+    first = int(indices[0]) // side
+    last = int(indices[-1]) // side
+    edges = np.arange(first, last + 2, dtype=np.int32) * side
+    offsets = np.searchsorted(indices, edges).tolist()
+    if addresses is not None:
+        addr = addresses[origin : origin + pixels]
+        if flip:
+            addr = addr[::-1]
+        np.remainder(indices, side, out=addr[lo:hi])
+
+    ranges = []
+    for block, a, b in zip(range(first, last + 1), offsets, offsets[1:]):
+        if a < b:
+            start = pixels - lo - b if flip else lo + a
+            ranges.append(
+                (
+                    block,
+                    int(indices[a]) % side,
+                    int(indices[b - 1]) % side,
+                    origin + start,
+                    b - a,
+                )
+            )
+    return ranges
+
+
+def visible_regions(
+    index: Index, camera: Camera, width: int, height: int, addresses=None
+):
+    """Enumerate one aligned read and one exact screen rectangle per visible block."""
     level = camera.level(index)
     scale = 1 << level
-    step = camera.zoom / scale
     layout = index.layout
     side, tile = layout.block_size, layout.tile_size
-    for panel in panels(camera.views, width, height):
+    for i, panel in enumerate(panels(camera.views, width, height)):
         u, v, n = AXES[panel.view]
 
-        def axis(dim, pixels):
-            center = camera.position[dim] / scale
-            radius = step * (pixels - 1) * 0.5
-            low = max(0, math.floor(center - radius))
-            high = min(index.sizes[level][dim] - 1, math.floor(center + radius))
-            return center, low, high
+        def axis(dim, pixels, origin, flip, row):
+            return axis_blocks(
+                layout.size[dim],
+                camera.position[dim],
+                pixels,
+                camera.zoom,
+                scale,
+                side,
+                origin,
+                flip,
+                None if addresses is None else addresses[row],
+            )
 
-        cx, x0, x1 = axis(u, panel.width)
-        cy, y0, y1 = axis(v, panel.height)
+        bottom = height - panel.top - panel.height
+        xs = axis(u, panel.width, panel.left, panel.direction < 0, 2 * i)
+        ys = axis(v, panel.height, bottom, True, 2 * i + 1)
         plane = math.floor(camera.position[n] / scale)
         view = layout.views.index(panel.view)
-        for by in range(y0 // side, y1 // side + 1):
-            y = by * side
-            for bx in range(x0 // side, x1 // side + 1):
-                x = bx * side
+        for by, y0, y1, y, h in ys:
+            for bx, x0, x1, x, w in xs:
                 block = index.block(level, view, bx, by, plane)
 
-                # The first and last requested tiles delimit a contiguous
-                # interval in the pack. Intervening padding is inexpensive.
+                # Include all the intervening tiles in one continuous read.
                 def tile_range(tx, ty):
-                    tx = (tx - x) // tile * tile
-                    ty = (ty - y) // tile * tile
-                    w, h = min(tile, block.width - tx), min(tile, block.height - ty)
-                    start = ty * block.width + tx * h
-                    return start, start + w * h
+                    tx = tx // tile * tile
+                    ty = ty // tile * tile
+                    tw, th = min(tile, block.width - tx), min(tile, block.height - ty)
+                    start = ty * block.width + tx * th
+                    return start, start + tw * th
 
-                lo = tile_range(max(x, x0), max(y, y0))[0]
-                hi = tile_range(
-                    min(x + block.width - 1, x1), min(y + block.height - 1, y1)
-                )[1]
+                lo = tile_range(x0, y0)[0]
+                hi = tile_range(x1, y1)[1]
                 start = lo // ALIGNMENT * ALIGNMENT
                 yield Region(
-                    panel,
-                    block,
-                    start,
-                    align(hi) - start,
-                    (cx - x, cy - y),
-                    (
-                        min(block.width, layout.size[u] / scale - x),
-                        min(block.height, layout.size[v] / scale - y),
-                    ),
-                    step,
+                    panel, block, start, align(hi) - start, 2 * i, (x, y, w, h)
                 )

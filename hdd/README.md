@@ -41,7 +41,7 @@ The local OpenGL renderer sends each completed block directly to the GPU, skippi
 | **Shift+wheel**, **[** or **]**          | Step along the normal to the section under the pointer                                                                      |
 | **1**, **2**, **3**, **4**               | XY, XZ, YZ or all packed views                                                                                              |
 | **0** or **Home**                        | One voxel per pixel or center the volume                                                                                    |
-| **T**                                    | Time 48 jumps at the current window resolution, then return the measurements to the HDD dialog                              |
+| **T** or **Shift+T**                     | Time 48 jumps with mixed zooms or peak block counts and report to the HDD dialog                                            |
 | **Tab**, **H**, **Esc**                  | Toggle readout, toggle help, close the current prompt or return to the browser                                              |
 
 For the microscopy example, install `tensorstore` in the same environment, run `python tests/hdd/flyem.py build/flyem.npy` with internet access, then `python -m hdd pack build/flyem.npy build/flyem --grid 1x1` and `python -m hdd serve build/flyem`. Serving and navigating a pack work offline.
@@ -120,7 +120,7 @@ Use `--direct` on Linux where the filesystem supports aligned direct I/O. This b
 
 ### Fullscreen renderer benchmark
 
-For an interactive test, open the local section window, choose the views and press **T**. The test draws 48 hidden frames at the window's physical pixel dimensions, leaving your image on screen. **Esc** stops an active test. After the results appear, press **Esc** to dismiss them and **Esc** again to return. The HDD dialog shows the measurement and offers the measured viewer budget for the spindle model. Display refresh and scanout are excluded. The window and browser each have their own rendering costs.
+For an interactive test, open the local section window, choose the views and press **T**. Use **Shift+T** to stress the array with peak read counts just before a scale change. The test draws 48 hidden frames at the window's physical pixel dimensions, leaving your image on screen. **Esc** stops an active test. After the results appear, press **Esc** to dismiss them and **Esc** again to return. The HDD dialog shows the measurement and offers the measured viewer budget for the spindle model. Display refresh and scanout are excluded. The window and browser each have their own rendering costs.
 
 Use the native dependencies and a Linux GPU with EGL. The test exercises the same section renderer offscreen, including final image copy, readout and GPU completion. Each jump reads the pack afresh. It reports initialization and first image times separately. Add `--reads-only` and remove `--verify` to measure disk service without a GPU. Output files must be new.
 
@@ -131,6 +131,8 @@ python -m hdd benchmark build/bench768 --direct --simulate 15k --count 1000 \
 python -m hdd benchmark build/bench768 --direct --simulate 15k-worst --count 1000 \
   --seed 518 --zoom 1.3635 --verify --output build/near-scale-change.json
 ```
+
+Use `--max-reads` to stress the peak number of visible blocks at each zoom. The benchmark finds the viewer positions that hit the most blocks by solving for where the screen pixel centers cross block boundaries. It samples among those positions, including any shared coordinates between panels. Position selection occurs outside the timed interval. A useful test is `--max-reads --zoom 1.3635`, just below a scale change. This stresses the number of simultaneous reads. Transfer sizes and physical seek distances can still vary.
 
 On 64-bit Linux with `libaio` installed and `--direct`, the renderer can submit all independent reads together. It falls back to per-drive threads if the library is unavailable or one drive needs multiple reads. Choose `--engine aio` to require the library or `--engine threads` to test the portable path. `--verify` samples the rendered image against the bytes read after each timed frame.
 
@@ -149,6 +151,8 @@ These runs used one **NVMe** device with Linux direct I/O, a simulated delay per
 | 15,000 RPM                            | Three mixed    | 13.78 ms | 18.89 ms | 53.14 ms |  5/1000 |
 | 15,000 RPM full seeks and revolutions | XY at 1.3635   | 18.71 ms | 24.05 ms | 46.46 ms | 11/1000 |
 | 7,200 RPM                             | XY mixed       | 24.94 ms | 32.31 ms | 67.79 ms |  57/500 |
+
+A subsequent run using exact per-axis pixel addresses and `--max-reads --zoom 1.3635 --simulate 15k-worst` on the 768-side XY pack used all 15 logical drives on every jump, one read per drive. Across 1,000 jumps, the median was 18.87 ms, p95 24.07 ms and maximum 46.66 ms. Five jumps missed 30 ms. The test compared 135,000 pixels with the requested voxel values.
 
 These figures stop **before** window presentation, compositor, refresh and scanout. The model above includes one refresh interval. At 240 Hz that consumes another 4.17 ms. A low p95 can coexist with perceptible outliers.
 

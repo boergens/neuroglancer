@@ -12,6 +12,7 @@ from .layout import AXES
 from .reader import Reader
 from .render import SectionRenderer
 from .sections import Camera, panels
+from .stress import peak_camera
 
 
 def distribution(values):
@@ -54,16 +55,6 @@ def check_pixels(index, camera, target, capture):
                 pos = list(camera.position)
                 pos[u] += (x + 0.5 - p.width / 2) * camera.zoom * p.direction
                 pos[v] += (y + 0.5 - p.height / 2) * camera.zoom
-                # The shader works in float32. Allow either texel immediately
-                # adjacent to a fractional scale's rounding boundary.
-                if (
-                    any(
-                        abs(pos[i] / scale - round(pos[i] / scale)) < 0.001
-                        for i in (u, v)
-                    )
-                    and camera.zoom % 0.125
-                ):
-                    continue
                 expected = 0
                 if all(0 <= q < s for q, s in zip(pos, layout.size)):
                     indices = [math.floor(q / scale) for q in pos]
@@ -170,6 +161,8 @@ async def benchmark(args):
         for i in range(-1, args.count):
             if i >= 0:
                 camera = target_camera(index, views, rng, i, args.zoom)
+                if args.max_reads:
+                    camera = peak_camera(index, camera, args.screen, rng)
             captured = {} if args.verify else None
             backing = [d.backing_ms for d in reader.disks]
             modeled = [d.modeled_ms for d in reader.disks]
@@ -215,6 +208,7 @@ async def benchmark(args):
             "direct": reader.direct,
             "seed": args.seed,
             "zoom": args.zoom,
+            "max_reads": args.max_reads,
             "count": args.count,
             "initialization_ms": round((initialized - started) * 1000, 3),
             "first_frame_ms": round(first["ms"], 3),

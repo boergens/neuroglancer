@@ -18,6 +18,7 @@ from .overlay import Overlay
 from .reader import Reader
 from .render import SectionRenderer
 from .sections import Camera, panels
+from .stress import peak_camera
 
 TITLE = "Neuroglancer | Local sections"
 HELP = [
@@ -31,7 +32,7 @@ HELP = [
     "Arrows         Pan the active view",
     "1  2  3  4     XY, XZ, YZ, all packed sections",
     "Home / 0       Center volume / 1 voxel per pixel",
-    "T              Time 48 offscreen jumps and report to browser",
+    "T / Shift+T    Time 48 mixed jumps / peak reads near a scale change",
     "Tab / H        Toggle readout / hide help",
     "Esc            Return position and zoom to browser",
 ]
@@ -60,6 +61,7 @@ class Navigation:
         self.readout = True
         self.dirty = True
         self.testing = False
+        self.max_reads = False
         self.message = None
         self.timing = None
         glfw.set_key_callback(window, self.key)
@@ -190,6 +192,7 @@ class Navigation:
         if key == glfw.KEY_T and action == glfw.PRESS:
             self.drag = None
             self.help = False
+            self.max_reads = bool(mods & glfw.MOD_SHIFT)
             self.testing = True
             self.timing = None
         elif key == glfw.KEY_J:
@@ -266,7 +269,12 @@ async def time_jumps(nav, renderer, overlay, size, target_ms):
                 or glfw.get_framebuffer_size(nav.window) != size
             ):
                 return
-            camera = target_camera(reader.index, views, rng, i, "mixed")
+            if nav.max_reads:
+                camera = peak_camera(
+                    reader.index, replace(nav.camera, zoom=1.3635), size, rng
+                )
+            else:
+                camera = target_camera(reader.index, views, rng, i, "mixed")
             before = [d.service_ms for d in reader.disks]
             task = asyncio.create_task(
                 timed_frame(renderer, camera, target, output, overlay)
@@ -287,7 +295,7 @@ async def time_jumps(nav, renderer, overlay, size, target_ms):
             )
         if not nav.testing:
             return
-    nav.timing = dict(screen=size, views=views, samples=samples)
+    nav.timing = dict(screen=size, views=views, samples=samples, maxReads=nav.max_reads)
     elapsed = [s["elapsed"] for s in samples]
     elapsed_stats = distribution(elapsed)
     misses = sum(t >= target_ms for t in elapsed)
@@ -300,6 +308,9 @@ async def time_jumps(nav, renderer, overlay, size, target_ms):
     )
     nav.message = [
         f"48 jumps   /   {size[0]} x {size[1]}   /   {', '.join(views).upper()}",
+        "Peak reads at 1.3635 voxels/px"
+        if nav.max_reads
+        else "Mixed zooms and positions",
         f"Median {elapsed_stats['median']:.1f}   p95 {elapsed_stats['p95']:.1f}   Max {elapsed_stats['max']:.1f} ms",
         f"{misses} missed {target_ms:g} ms. Peak {peak} read(s) per stripe.",
         f"{mode} I/O, {delay}",

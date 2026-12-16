@@ -104,7 +104,7 @@ try {
   x("key", "j");
   x("type", "231 188 50 0.456");
   x("key", "Return");
-  x("key", "t");
+  x("key", mode === "window" ? "t" : "shift+t");
   x("search", "--sync", "--name", "48 jumps, p95");
   x("key", "Escape");
   x("key", "Escape");
@@ -124,6 +124,7 @@ try {
   console.log(report);
   assert.match(report, mode === "window" ? /1042 × 680/ : /1440 × 900/);
   assert.match(report, /48 jumps with reads/);
+  assert.match(report, mode === "window" ? /mixed zooms/ : /peak reads/);
   assert.match(report, /missed 28 ms/);
   assert.match(report, /0 partial first frames/);
   await plan.getByRole("button", { name: /Use .* viewer budget/ }).click();

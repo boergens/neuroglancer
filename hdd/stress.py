@@ -1,0 +1,120 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Find voxel centers maximizing visible block reads at the chosen zoom."""
+
+from functools import lru_cache
+from itertools import product
+from math import prod
+from typing import NamedTuple
+
+import numpy as np
+
+from .layout import AXES
+from .sections import Camera, panels
+
+
+def hit_intervals(n, period, pixels, zoom):
+    """For each block, find the integer camera positions that sample it.
+
+    When a block is at least one pixel wide, the hit intervals of consecutive
+    screen pixels overlap. Only the two outer pixel centers matter. For a
+    thinner clipped edge, or a terminal scale smaller than a pixel, keep the
+    separate intervals to avoid counting a block the rasterizer can skip.
+    """
+
+    def boundary(edge, offset):
+        # First integer q for which (q + 0.5) + offset >= edge. Evaluate
+        # ties in the same floating point order as the pixel address map.
+        q = np.clip(np.ceil(edge - offset - 0.5), 0, n)
+        q -= q - 0.5 + offset >= edge
+        q += q + 0.5 + offset < edge
+        return np.clip(q, 0, n).astype(np.int32)
+
+    full, tail = divmod(n, period)
+    # If zoom exceeds a whole block, the entire axis is on the terminal
+    # level and fits in one block.
+    if period < zoom:
+        full, tail = 0, n
+    edges = np.arange(full + 1, dtype=np.int64) * period
+    if tail and tail >= zoom:
+        edges = np.append(edges, np.int32(n))
+        tail = 0
+    radius = (pixels - 1) * zoom / 2
+    lo = boundary(edges[:-1], radius)
+    hi = boundary(edges[1:], -radius)
+    if tail:
+        offsets = ((pixels - 1) / 2 - np.arange(pixels)) * zoom
+        lo = np.r_[lo, boundary(n - tail, offsets)]
+        hi = np.sort(np.r_[hi, boundary(n, offsets)])
+    return lo, hi
+
+
+class Choice(NamedTuple):
+    counts: tuple[int, ...]
+    starts: np.ndarray
+    stops: np.ndarray
+
+    def sample(self, rng):
+        i = rng.randrange(len(self.starts))
+        return rng.randrange(int(self.starts[i]), int(self.stops[i])) + 0.5
+
+
+def axis_choices(n, period, spans, zoom):
+    # Counts change only at interval boundaries. At most two of the three
+    # orthogonal panels use this axis in-plane. Keep only combinations for
+    # which no other interval improves one count without reducing another.
+    events = {k: hit_intervals(n, period, p, zoom) for k, p in enumerate(spans) if p}
+    edges = np.unique(
+        np.concatenate(
+            [np.array([0, n], dtype=np.int32)] + [v for e in events.values() for v in e]
+        )
+    )
+    starts, stops = edges[:-1], edges[1:]
+    counts = [np.ones_like(starts)] * len(spans)
+    for k, (lo, hi) in events.items():
+        counts[k] = np.searchsorted(lo, starts, side="right") - np.searchsorted(
+            hi, starts, side="right"
+        )
+    candidates = np.ones_like(starts, dtype=bool)
+    while candidates.any():
+        valid = candidates.copy()
+        for count in counts:
+            valid &= count == count[valid].max()
+        i = valid.argmax()
+        values = tuple(int(c[i]) for c in counts)
+        yield Choice(values, starts[valid], stops[valid])
+        candidates &= np.logical_or.reduce([c > v for c, v in zip(counts, values)])
+
+
+@lru_cache(maxsize=4)
+def peak_positions(size, period, views, zoom, screen):
+    sections = panels(views, *screen)
+    axes = []
+    for dim, n in enumerate(size):
+        spans = []
+        for p in sections:
+            u, v, _ = AXES[p.view]
+            spans.append(p.width if dim == u else p.height if dim == v else 0)
+        axes.append(list(axis_choices(n, period, spans, zoom)))
+    peak = 0
+    options = []
+    for cells in product(*axes):
+        reads = sum(prod(counts) for counts in zip(*(c.counts for c in cells)))
+        if reads > peak:
+            peak = reads
+            options.clear()
+        if reads == peak:
+            options.append(cells)
+    return options
+
+
+def peak_camera(index, camera, screen, rng):
+    period = index.layout.block_size << camera.level(index)
+    options = peak_positions(
+        tuple(index.layout.size),
+        period,
+        tuple(camera.views),
+        camera.zoom,
+        tuple(screen),
+    )
+    position = tuple(c.sample(rng) for c in rng.choice(options))
+    return Camera(position, camera.zoom, camera.views)

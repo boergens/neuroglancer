@@ -1,17 +1,20 @@
 # SPDX-License-Identifier: Apache-2.0
 """Compare every output pixel with an independent NumPy reslice."""
 
+import itertools
+import random
 import tempfile
 import unittest
 from pathlib import Path
 
 import numpy as np
 
-from hdd.layout import AXES, Layout
+from hdd.layout import AXES, Index, Layout
 from hdd.pack import pack
 from hdd.reader import Reader
 from hdd.render import SectionRenderer
 from hdd.sections import Camera, panels, visible_regions
+from hdd.stress import peak_camera
 
 try:
     import moderngl
@@ -49,8 +52,6 @@ def reference(size, levels, camera, width, height):
 
 class SectionTests(unittest.TestCase):
     def test_camera_validation_and_level_selection(self):
-        from hdd.layout import Index
-
         layout = Layout((8001, 4096, 1), views=("xy",))
         index = Index(layout)
         for zoom, level in [
@@ -87,6 +88,38 @@ class SectionTests(unittest.TestCase):
                     {**dict(position=[0, 0, 0], views=["xy"], zoom=1), **values}, layout
                 )
 
+    def test_max_reads_against_every_center(self):
+        rng = random.Random(13)
+        for size in [(7, 5, 3), (2, 4, 1)]:
+            index = Index(Layout(size, (2, 2), 2, 2))
+            for views in (("xy",), ("xz", "yz"), tuple(AXES)):
+                for zoom in (0.25, 1, 1.1, 1.3635, 2.75, 4.3, 1e6):
+                    screen = (rng.randint(3, 14), rng.randint(3, 14))
+
+                    def count(cam):
+                        return sum(1 for _ in visible_regions(index, cam, *screen))
+
+                    camera = Camera((0.5,) * 3, zoom, views)
+                    expected = max(
+                        count(Camera(tuple(x + 0.5 for x in pos), zoom, views))
+                        for pos in itertools.product(*map(range, size))
+                    )
+                    for _ in range(6):
+                        selected = peak_camera(index, camera, screen, rng)
+                        self.assertEqual(count(selected), expected)
+
+    def test_all_spindles_in_one_round(self):
+        rng = random.Random(518)
+        for views, grid, count in [(("xy",), (5, 3), 15), (tuple(AXES), (3, 2), 18)]:
+            index = Index(Layout((10000,) * 3, grid, 768, 256, views))
+            camera = Camera((0.5,) * 3, 1.3635, views)
+            for _ in range(15):
+                selected = peak_camera(index, camera, (1920, 1080), rng)
+                reads = [
+                    r.block.disk for r in visible_regions(index, selected, 1920, 1080)
+                ]
+                self.assertEqual(sorted(reads), list(range(count)))
+
 
 @unittest.skipUnless(moderngl, "Install hdd/requirements-native.txt for GPU tests")
 class RenderTests(unittest.IsolatedAsyncioTestCase):
@@ -117,7 +150,24 @@ class RenderTests(unittest.IsolatedAsyncioTestCase):
             self.addCleanup(fb.release)
             for views in [("xy",), ("xz",), ("yz",), ("xy", "yz"), ("xy", "xz", "yz")]:
                 for i, zoom in enumerate(
-                    [0.125, 1, 1.359375, 1.375, 2.71875, 2.75, 4, 8, 16, 64]
+                    [
+                        0.125,
+                        1,
+                        1.359375,
+                        1.375,
+                        2.71875,
+                        2.75,
+                        4,
+                        8,
+                        16,
+                        64,
+                        2**-24,
+                        2**-15,
+                        0.2,
+                        1.1,
+                        1.3635,
+                        4.3,
+                    ]
                 ):
                     center = [
                         (0.25, 0.5, 0.25),
@@ -125,6 +175,10 @@ class RenderTests(unittest.IsolatedAsyncioTestCase):
                         (286.75, 194.75, 36.75),
                         (96.25, 129.25, 15.5),
                     ][i % 4]
+                    if zoom < 0.01:
+                        # An exact boundary at extreme zoom used to produce
+                        # black columns on one side due to float32 rounding.
+                        center = [96, 96, 10.5]
                     cam = Camera(center, zoom, views)
                     await renderer.frame(cam, fb)
                     self.assertEqual(ctx.error, "GL_NO_ERROR")

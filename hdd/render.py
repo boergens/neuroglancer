@@ -6,6 +6,8 @@ import time
 from collections import Counter
 from contextlib import aclosing
 
+import numpy as np
+
 from .layout import ALIGNMENT
 from .sections import Camera, Region, visible_regions
 
@@ -24,16 +26,14 @@ uniform usampler2D pixels;
 uniform int tileSize;
 uniform ivec2 blockSize;
 uniform int skip;
-uniform vec2 center;
-uniform vec2 extent;
-uniform vec2 panelCenter;
-uniform vec2 stepSize;
+uniform isampler2D addresses;
+uniform int axisRow;
 uniform bool transposed;
 out vec4 color;
 void main() {
-  vec2 p = center + (gl_FragCoord.xy - panelCenter) * stepSize;
-  if (any(lessThan(p, vec2(0))) || any(greaterThanEqual(p, extent))) discard;
-  ivec2 point = ivec2(floor(p));
+  ivec2 screen = ivec2(gl_FragCoord.xy);
+  ivec2 point = ivec2(texelFetch(addresses, ivec2(screen.x, axisRow), 0).r,
+                      texelFetch(addresses, ivec2(screen.y, axisRow+1), 0).r);
   ivec2 origin = (point / tileSize) * tileSize;
   ivec2 size = min(ivec2(tileSize), blockSize - origin);
   ivec2 delta = point - origin;
@@ -55,18 +55,23 @@ class SectionRenderer:
         self.program = ctx.program(vertex_shader=VERTEX, fragment_shader=FRAGMENT)
         self.vao = ctx.vertex_array(self.program, [])
         self.program["pixels"].value = 0
+        self.program["addresses"].value = 1
+        self.addresses = None
+        self.axes = None
         self.program["tileSize"].value = self.index.layout.tile_size
         # Reuse texture storage across jumps. Each row holds one aligned page.
         self.rows = math.ceil(self.index.layout.block_size**2 / ALIGNMENT)
         self.textures = []
 
     def release(self):
+        if self.axes is not None:
+            self.axes.release()
         for tex in self.textures:
             tex.release()
         self.vao.release()
         self.program.release()
 
-    def draw_region(self, i, region: Region, data, height):
+    def draw_region(self, i, region: Region, data):
         ctx = self.ctx
         # Bound resident storage even on a large display with tiny blocks.
         i %= 32
@@ -79,40 +84,32 @@ class SectionRenderer:
             data, viewport=(0, 0, ALIGNMENT, len(data) // ALIGNMENT), alignment=1
         )
         texture.use(0)
-        p, b, _, _, center, clip, step = region
-        bottom = height - p.top - p.height
-        middle = (p.left + p.width / 2, bottom + p.height / 2)
-        # Limit the shader to the covered rectangle. The exact fractional
-        # clip is tested in the shader at the fragment center.
-        sx = p.direction * step
-        x0 = middle[0] - center[0] / sx
-        x1 = x0 + clip[0] / sx
-        y1 = middle[1] + center[1] / step
-        y0 = y1 - clip[1] / step
-        left = max(p.left, math.floor(min(x0, x1)))
-        right = min(p.left + p.width, math.ceil(max(x0, x1)))
-        lo = max(bottom, math.floor(y0))
-        hi = min(bottom + p.height, math.ceil(y1))
-        if left >= right or lo >= hi:
-            return
-        ctx.scissor = left, lo, right - left, hi - lo
+        ctx.scissor = region.scissor
         uniforms = self.program
-        uniforms["blockSize"].value = b.width, b.height
-        uniforms["center"].value = center
-        uniforms["extent"].value = clip
-        uniforms["panelCenter"].value = middle
-        uniforms["stepSize"].value = sx, -step
-        uniforms["transposed"].value = p.view == "yz"
+        uniforms["blockSize"].value = region.block.width, region.block.height
+        uniforms["axisRow"].value = region.axis_row
+        uniforms["transposed"].value = region.panel.view == "yz"
         uniforms["skip"].value = region.start
         self.vao.render(vertices=3)
 
     async def frame(self, camera: Camera, target, *, finish=True, capture=None):
         start = time.perf_counter()
         width, height = target.size
-        regions = list(visible_regions(self.index, camera, width, height))
-        counts = Counter(r.block.disk for r in regions)
-        target.use()
         ctx = self.ctx
+        length, rows = max(width, height), 2 * len(camera.views)
+        if self.axes is None or self.axes.size != (length, rows):
+            if self.axes is not None:
+                self.axes.release()
+            self.axes = ctx.texture((length, rows), 1, dtype="i4")
+            self.axes.filter = ctx.NEAREST, ctx.NEAREST
+            self.addresses = np.zeros((rows, length), dtype=np.int32)
+        regions = list(
+            visible_regions(self.index, camera, width, height, self.addresses)
+        )
+        counts = Counter(r.block.disk for r in regions)
+        self.axes.write(self.addresses)
+        self.axes.use(1)
+        target.use()
         ctx.viewport = 0, 0, width, height
         ctx.scissor = None
         ctx.disable(ctx.BLEND | ctx.DEPTH_TEST)
@@ -126,7 +123,7 @@ class SectionRenderer:
                     if capture is not None:
                         raw = data.obj if isinstance(data, memoryview) else data
                         capture[region.block] = region.start, raw, region.count
-                    self.draw_region(i, region, data, height)
+                    self.draw_region(i, region, data)
                     i += 1
         finally:
             ctx.scissor = None
