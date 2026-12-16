@@ -252,7 +252,9 @@ async function update() {
       grid.join(" × ") +
       " grid of " +
       (copies === 2 ? "drive pairs" : "independent drives") +
-      " per view." +
+      " per view. Storage requires at least " +
+      plan.capacityFloor +
+      (plan.capacityFloor === 1 ? " drive." : " drives.") +
       (rec.rounds > 1
         ? " A drive may need " + rec.rounds + " reads for one jump."
         : "") +

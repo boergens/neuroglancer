@@ -28,6 +28,10 @@ try {
     assert.equal(await page.locator("#time").textContent(), time);
   };
   await check("9", "28.85");
+  assert.match(
+    await page.locator("#assembly").textContent(),
+    /Storage requires at least 6 drives/,
+  );
   assert(await input("scanout").isChecked());
   const arrayTest = page.locator("#array-command");
   const command = await arrayTest.textContent();

@@ -510,6 +510,29 @@ describe("independent spindle planning", () => {
     expect(full.bestTime.onTime).toBe(false);
   });
 
+  it("reserves equal grids for each plane, headers and both copies", () => {
+    const dims: Size = [1, 1, 65];
+    const block: BlockSize = ["full", 128];
+    // XY occupies 65 pages, XZ and YZ just one each. Each orientation
+    // still needs a complete grid. A partial page cannot hold a band.
+    const plan = (bytes: number, copies = 1) =>
+      spindlePlan(
+        dims,
+        three,
+        block,
+        128,
+        { ...fastDrives, driveTB: bytes / 1e12 },
+        undefined,
+        copies,
+      );
+    expect(plan(1e12).capacityFloor).toBe(3);
+    expect(plan(34 * 4096 - 1).capacityFloor).toBe(9);
+    expect(plan(34 * 4096).capacityFloor).toBe(6);
+    const mirrored = plan(34 * 4096 - 1, 2);
+    expect(mirrored.capacityFloor).toBe(18);
+    expect(mirrored.recommended?.spindles).toBe(18);
+    expect(() => plan(8191)).toThrow(/8192 bytes/);
+  });
   it("searches grids by capacity, maximum stripe length and permitted queue depth", () => {
     const big = spindlePlan(
       [50000, 50000, 50000],

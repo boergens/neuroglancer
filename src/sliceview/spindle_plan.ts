@@ -329,12 +329,20 @@ export function spindlePlan(
   // shorten a wait but cannot improve the worst-case seek bound.
   const readBytes = copies * loads.reduce((s, p) => s + p.x * p.y * p.bytes, 0);
   const controllerMs = readBytes / (hw.controllerGB * 1e6);
-  const packedBytes =
-    copies *
-    views.reduce(
-      (s, p) => s + largestStripeBytes(sizes, p, block, [1, 1]) - 4096,
-      0,
+  const viewBytes = views.map(
+    (p) => largestStripeBytes(sizes, p, block, [1, 1]) - 4096,
+  );
+  const packedBytes = copies * viewBytes.reduce((s, bytes) => s + bytes, 0);
+  // Each view has its own copy of the same drive grid. Each file needs
+  // a 4 KiB header and whole 4 KiB pages. Even perfectly balanced files
+  // must fit the largest orientation, including any padding.
+  const payload = (Math.floor(capacity / 4096) - 1) * 4096;
+  if (payload < 4096)
+    throw new Error(
+      "Allow at least 8192 bytes per drive for a header and data.",
     );
+  const capacityFloor =
+    copies * views.length * Math.ceil(Math.max(...viewBytes) / payload);
   const oneRound: Grid = [
     Math.max(...loads.map((p) => p.x)),
     Math.max(...loads.map((p) => p.y)),
@@ -405,7 +413,6 @@ export function spindlePlan(
     near === undefined ? oneRound : bands ? [1, 4096] : [64, 64],
   );
   let recommended: ReturnType<typeof evaluate> | undefined;
-  const capacityFloor = copies * Math.ceil(packedBytes / copies / capacity);
   const maxRows = bands ? 4096 : 64;
   for (let x = 1; x <= (bands ? 1 : 64); ++x) {
     const perRow = x * views.length * copies;

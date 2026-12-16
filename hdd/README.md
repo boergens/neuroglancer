@@ -106,6 +106,8 @@ node hdd/plan.mjs --help
 
 ### How many spindles?
 
+Three counts help size a machine. **Storage** gives a lower bound assuming perfectly balanced files and an equal drive grid per orientation, including headers, alignment and any mirrors. **Active drives** counts the most drives that might seek on a jump. **Recommended spindles** includes capacity, the fullest file and the timing constraint together. For the 1 TB three-panel example below, storage requires at least six 0.9 TB drives, two per view. A nine-drive layout leaves more heads available for simultaneous reads.
+
 **For a 1 TB cube and a 1920 × 1080 display, start testing seven drives for XY or nine for three simultaneous sections.** These are independent drives, one file per drive, with no parity or mirroring. This example assumes 15,000 RPM, 7 ms full seek, 210 MB/s, 0.9 TB usable per drive, an 8 GB/s controller, 7 ms for the viewer and two 240 Hz display intervals. The following table uses standard 128-pixel columns. The wider search can reduce the size of each read. A 30 ms estimate is a screening criterion. Measure the slowest jumps on the intended hardware.
 
 | Layout          | Drives | Options                                  | Maximum read |  Modeled |   Margin |
