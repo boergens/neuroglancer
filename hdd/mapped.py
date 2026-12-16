@@ -21,6 +21,10 @@ CLIENT_STORAGE = 0x0200
 # make host writes visible to subsequent GL commands without an unmap.
 ACCESS = 0x0001 | 0x0002 | 0x0040 | 0x0080
 POOL_BYTES = 128 << 20
+GPU_COMMANDS_COMPLETE = 0x9117
+SYNC_FLUSH_COMMANDS_BIT = 1
+ALREADY_SIGNALED = 0x911A
+CONDITION_SATISFIED = 0x911C
 
 
 def functions(ctx):
@@ -42,6 +46,9 @@ def functions(ctx):
         ("glBufferStorage", None, u, n, p, u),
         ("glMapBufferRange", p, u, n, n, u),
         ("glUnmapBuffer", c.c_ubyte, u),
+        ("glFenceSync", p, u, u),
+        ("glClientWaitSync", u, p, u, c.c_uint64),
+        ("glDeleteSync", None, p),
     ]:
         function = getattr(gl, name)
         function.argtypes = params
@@ -101,12 +108,29 @@ class MappedPool:
         self.gl = functions(ctx)
         self.slots = []
         self.key = None
+        self.fence = None
+
+    def sampled(self):
+        """Fence the last read of mapped bytes, before the HUD and swap."""
+        self.fence = self.gl.glFenceSync(GPU_COMMANDS_COMPLETE, 0)
+        if not self.fence:
+            self.ctx.finish()
+
+    def wait(self):
+        # The previous frame may have been swapped without a finish. Never
+        # let direct I/O change bytes still being sampled. A signaled fence
+        # needs no further round trip to the GPU.
+        if self.fence:
+            status = self.gl.glClientWaitSync(
+                self.fence, SYNC_FLUSH_COMMANDS_BIT, 1_000_000_000
+            )
+            self.gl.glDeleteSync(self.fence)
+            self.fence = None
+            if status not in (ALREADY_SIGNALED, CONDITION_SATISFIED):
+                self.ctx.finish()
 
     def prepare(self, index, views, screen, limit):
-        # The previous frame may have been swapped without a finish. Never
-        # allow an I/O completion to change bytes still being sampled.
-        if self.slots:
-            self.ctx.finish()
+        self.wait()
         if self.key == (views, screen):
             return
         self.release()
@@ -128,8 +152,7 @@ class MappedPool:
         self.key = (views, screen)
 
     def release(self):
-        if self.slots:
-            self.ctx.finish()
+        self.wait()
         while self.slots:
             self.slots.pop().release()
         self.key = None

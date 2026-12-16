@@ -342,6 +342,29 @@ class RenderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await draw(356.5, z=3, zoom=2))["reused"], 0)
         self.assertEqual((await draw(356.5, z=3, zoom=2, reuse=False))["reused"], 0)
 
+        if mapped:
+            # Submit different slices into the same slots without a finish,
+            # swap or readback in between. Every older target must retain
+            # the right data even after all those slots have been replaced.
+            pending = []
+            for z in (0, 4, 2, 1, 3, 0, 2, 4):
+                camera = Camera((192.5, 85.5, z + 0.5), 1, ("xy",))
+                target = ctx.simple_framebuffer((140, 100))
+                self.addCleanup(target.release)
+                row = await renderer.frame(camera, target, finish=False, reuse=True)
+                self.assertTrue(row["mapped"])
+                self.assertTrue(renderer.pool.fence)
+                pending.append((target, camera))
+            renderer.pool.wait()
+            self.assertIsNone(renderer.pool.fence)
+            for target, camera in pending:
+                pixels = np.frombuffer(target.read(components=1), dtype=np.uint8)
+                np.testing.assert_array_equal(
+                    pixels.reshape(100, 140)[::-1],
+                    reference(layout.size, levels, camera, 140, 100),
+                )
+            self.assertEqual(ctx.error, "GL_NO_ERROR")
+
     async def check_render(self, block, grid=(3, 2), *, mapped=False):
         try:
             ctx = moderngl.create_standalone_context(backend="egl")

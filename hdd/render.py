@@ -251,6 +251,9 @@ class SectionRenderer:
                         )
                     i += 1
         finally:
+            if self.mapped:
+                # A failed or cancelled frame can also have pending draws.
+                self.pool.sampled()
             ctx.scissor = None
         self.resident = next_frame
         submitted = time.perf_counter()
