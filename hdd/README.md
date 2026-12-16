@@ -442,6 +442,24 @@ The eight-drive layout saved seven drives over the 768² layout for XY. It also 
 
 ### Larger than RAM
 
+**10,000 mixed jumps per layout.** I ran longer tests on the two guarded packs described below. Each pack exceeded host RAM. The runs used Linux direct I/O on local NVMe, simulated 15,000 RPM delays, an NVIDIA L4, a 1920 × 1080 window, seed 8741 and no intervening RAM replays. Every primary jump read from storage. These are separate mixed workloads on a shared host, so the difference between their results cannot be attributed to the number of drives.
+
+| Layout                                   | Levels | Median |   p95 |   p99 | p99.9 | Maximum | ≥30 ms | ≥30 ms with 240 Hz |
+| ---------------------------------------- | -----: | -----: | ----: | ----: | ----: | ------: | -----: | -----------------: |
+| 7 logical drives, XY, mapped             |      8 |  14.05 | 18.54 | 22.33 | 26.10 |   48.59 |      3 |                 12 |
+| 9 logical drives, three panels, standard |      6 |  13.45 | 17.27 | 19.40 | 21.52 |   28.21 |      0 |                  2 |
+
+Times are in ms through GPU completion. The final column adds one modeled 4.17 ms interval. With a 35 ms target and the same display allowance, the counts drop to two and zero respectively. All three GPU misses in XY occurred at full resolution. The slowest jump spent 20.87 ms reaching the point just after read submission and another 16.30 ms between frame submission and GPU completion. The slowest observed disk service on that jump was 5.21 ms. More spindles alone would leave those other delays.
+
+Kernel counters matched the 38,736,896,000 bytes requested. No stripe had more than one read per jump. There were 570 guard reads and no reads across known allocation breaks. All 5,400,000 pixel comparisons passed. Each run started with a separate initialization and first image before timing. The true input-to-screen delay still needs a physical test.
+
+```sh
+python -m hdd benchmark build/wide --direct --engine aio --mapped --simulate 15k \
+  --seed 8741 --count 10000 --verify --refresh-hz 240 --output build/xy-10000.json
+python -m hdd benchmark build/tri --direct --engine aio --simulate 15k \
+  --seed 8741 --count 10000 --verify --refresh-hz 240 --output build/tri-10000.json
+```
+
 **Seven drives with full-width bands.** I packed 12,288 × 9,216 × 1,280 synthetic 8-bit voxels into eight XY scales on one NVMe device, with seven logical stripes. The 165,663,076,352-byte pack exceeded the host's 121 GiB of RAM. Packing took 10 minutes 29 seconds and peaked at 584 MiB resident. An independent check of 4,096 tiles across all eight levels matched 98,748,416 expected bytes.
 
 The filesystem reported 4,971 allocation breaks. `guard --read-bytes 724992 --verify` added 7.19 GB (4.34%) in 55 seconds and checked 7,167,148,032 copied bytes. The audit then passed for 724,992-byte reads and correctly failed one 4 KiB page above that size. The largest address span for image data and its guard copies was 410 GB despite each file using under 24 GB. An earlier measurement of 429 GB included the separate 4 KiB headers, which are read only at startup. This placement would invalidate the assumption that head travel equals the fraction occupied by one stripe.

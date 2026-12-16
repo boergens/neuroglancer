@@ -6,6 +6,8 @@ Click **Jump** or press **J** to enter X Y Z and an optional zoom in voxels per 
 
 **How many drives?** For a 10,000³ image (1 TB raw) at 1920 × 1080 and 240 Hz, the planner estimates at least four 15,000 RPM drives for one XY view or six for three orthogonal panels. I would test **seven or nine** respectively for more time to absorb slow reads. [Check the assumptions and packing options](hdd/README.md#how-many-spindles) for your screen and volume. A 1 mm cube at 20 nm already needs 125 TB before packing.
 
+**How fast was it?** In [two 10,000-jump runs](hdd/README.md#larger-than-ram) on separate packs larger than host RAM, the local renderer completed 9,997 XY frames and all 10,000 three-panel frames below 30 ms. Adding one modeled 240 Hz interval gave 12 and two misses respectively. Both tests used real direct reads from NVMe with simulated 15,000 RPM delays. GPU completion excludes display scanout. Press **T** and **Shift+T** in the local window to compare mixed jumps and peak reads on your machine. The **HDD** dialog then uses your measured viewer cost to estimate spindles for the tested layout.
+
 Try the planner with Node 24, even before installing dependencies.
 
 ```sh
