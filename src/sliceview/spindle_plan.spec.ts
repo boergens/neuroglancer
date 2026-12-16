@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from "vitest";
-import type { PanelSize, Plane, Size } from "#src/sliceview/spindle_plan.js";
+import type {
+  BlockSize,
+  PanelSize,
+  Plane,
+  Size,
+} from "#src/sliceview/spindle_plan.js";
 import {
   blockOptions,
   capacityDrives,
@@ -22,6 +27,84 @@ function panel(plane: Plane, width = 1920, height = 1080): PanelSize {
 const three = (["xy", "xz", "yz"] as Plane[]).map((p) => panel(p, 960, 540));
 
 describe("independent spindle planning", () => {
+  it("finds the fastest grid in a fixed number of drive bays, including serial reads", () => {
+    const dimensions: Size = [13001, 8816, 7909];
+    for (const panels of [three, [panel("xz")]]) {
+      for (const copies of [1, 2]) {
+        for (const driveLimit of [1, 5, 8, 13, 24]) {
+          for (const nearSeekMs of [undefined, 0.6]) {
+            const hw = {
+              ...fastDrives,
+              ...(nearSeekMs ? { nearSeekMs } : {}),
+              driveLimit,
+              displayIntervals: 2,
+            };
+            const blocks: BlockSize[] = [768, [1280, 384], ["full", 256]];
+            for (const block of blocks) {
+              const actual = spindlePlan(
+                dimensions,
+                panels,
+                block,
+                128,
+                hw,
+                undefined,
+                copies,
+              );
+              // Independently enumerate all allowed grids. Include odd bay
+              // counts, ties and layouts that cannot satisfy the time limit.
+              const available = Math.floor(driveLimit / copies / panels.length);
+              const maxX =
+                Array.isArray(block) && block[0] === "full" ? 1 : available;
+              const grids = [];
+              for (let x = 1; x <= maxX; ++x) {
+                for (let y = 1; x * y <= available; ++y) {
+                  const grid = spindlePlan(
+                    dimensions,
+                    panels,
+                    block,
+                    128,
+                    hw,
+                    [x, y],
+                    copies,
+                  ).installed!;
+                  if (grid.fits) grids.push(grid);
+                }
+              }
+              grids.sort(
+                (a, b) =>
+                  a.latencyMs - b.latencyMs ||
+                  a.spindles - b.spindles ||
+                  a.maxBytes - b.maxBytes,
+              );
+              expect(actual.recommended).toEqual(grids[0]);
+            }
+          }
+        }
+      }
+    }
+  });
+
+  it("respects both physical limits when optimizing, even on a mirrored array", () => {
+    const hw = { ...fastDrives, displayIntervals: 2, driveLimit: 25 };
+    const options = [...optimizedLayouts(size, three, hw, 2)];
+    const [first] = compareBlockOptions(options, undefined, hw.driveLimit);
+    expect(first).toMatchObject({
+      spindles: 24,
+      grid: [1, 4],
+      block: ["full", 246],
+      onTime: true,
+    });
+    expect(first.latencyMs).toBeCloseTo(27.99);
+    const [fewer] = compareBlockOptions(options, 18, hw.driveLimit);
+    expect(fewer).toMatchObject({ spindles: 18, readCount: 18 });
+    const [late] = compareBlockOptions(options, 12, hw.driveLimit);
+    expect(late).toMatchObject({ spindles: 12, readCount: 12, onTime: false });
+    for (const driveLimit of [0, -2, 4.2, NaN, Infinity])
+      expect(() =>
+        spindlePlan(size, three, 128, 128, { ...hw, driveLimit }),
+      ).toThrow(/drive limit/);
+  });
+
   it("limits physical reads per jump independently of total capacity", () => {
     const dims: Size = [50000, 50000, 50000];
     const hw = { ...fastDrives, displayIntervals: 2 };

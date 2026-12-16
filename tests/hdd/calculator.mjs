@@ -344,6 +344,30 @@ try {
   await page.getByRole("button", { name: "Reset example" }).click();
   await check("9", "28.85");
   await page.locator("#disk-settings summary").click();
+  await input("driveLimit").fill("14");
+  await check("12", "27.99");
+  assert.match(
+    await page.locator("#comparison").textContent(),
+    /within 14 bays/,
+  );
+  assert.match(
+    await arrayTest.textContent(),
+    /--grid 1x4 --block fullx246 --tile 82/,
+  );
+  await input("driveLimit").fill("6");
+  await check("Out of reach", "31.27");
+  assert.match(
+    await arrayTest.textContent(),
+    /--grid 1x2 --block fullx738 --tile 82/,
+  );
+  await input("driveLimit").fill("3");
+  await page
+    .locator("#status")
+    .filter({ hasText: "fits the available drives" })
+    .waitFor();
+  assert(await result.isHidden());
+  await input("driveLimit").fill("");
+  await check("9", "28.85");
   for (const axis of ["x", "y", "z"]) await input(axis).fill("50000");
   await check("477", "26.79");
   assert.match(await page.locator("#assembly").textContent(), /39 of the 477/);
@@ -362,6 +386,7 @@ try {
   await page.getByRole("button", { name: "Reset example" }).click();
   await check("9", "28.85");
   assert.equal(await input("readLimit").inputValue(), "");
+  assert.equal(await input("driveLimit").inputValue(), "");
   await page.locator("#disk-settings summary").click();
   await input("scanout").uncheck();
   await check("6", "27.10");

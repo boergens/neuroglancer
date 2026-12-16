@@ -117,6 +117,8 @@ async function update() {
     }
   }
   const copies = field("mirror").checked ? 2 : 1;
+  const driveLimit = value("driveLimit") || undefined;
+  if (driveLimit !== undefined) hardware.driveLimit = driveLimit;
   const tileWidth = value("tile") || undefined;
   const candidates: BlockOption[] = [];
   let tried = 0;
@@ -137,7 +139,7 @@ async function update() {
     }
   }
   const readLimit = value("readLimit") || undefined;
-  const choices = compareBlockOptions(candidates, readLimit);
+  const choices = compareBlockOptions(candidates, readLimit, driveLimit);
   const { seekMs, rateMB, controllerGB, driveTB, rpm, targetMs, softwareMs } =
     hardware;
   id("assumptions").textContent =
@@ -160,9 +162,11 @@ async function update() {
     status.textContent =
       candidates.length && readLimit
         ? "No layout fits the read limit. Raise or clear Limit reads per jump in Disk and controller settings."
-        : measured
-          ? "No layout fits the measured read size, span and viewport. Test a larger read size or span."
-          : "No tested layout fits the available capacity and viewport. Check the volume, tile size and space per drive.";
+        : driveLimit
+          ? "No tested layout fits the available drives. Raise or clear Available drives to size the array."
+          : measured
+            ? "No layout fits the measured read size, span and viewport. Test a larger read size or span."
+            : "No tested layout fits the available capacity and viewport. Check the volume, tile size and space per drive.";
     return;
   }
   const first = choices[0];
@@ -170,29 +174,35 @@ async function update() {
     (measured?.roundMs ?? (hardware.nearSeekMs ?? seekMs) + 60000 / rpm) +
     softwareMs +
     displayMs;
-  id("comparison").textContent = first.onTime
-    ? "Of " +
-      tried +
-      " layouts, the smallest array meeting the target uses " +
-      first.spindles +
-      " " +
-      (first.spindles === 1 ? "drive." : "drives.") +
-      (choices.length > 1
-        ? " Select another row to trade more drives for time."
-        : "")
-    : "None of the " +
-      tried +
-      " layouts meets the target. " +
-      (stroke
-        ? "The example grid fits the volume and permits parallel reads."
-        : "The fastest that fits is shown.") +
-      (floor >= targetMs
-        ? (measured
-            ? " One tested round, viewer and display use "
-            : " Even before transfer, one seek, rotation, viewer and display use ") +
-          floor.toFixed(2) +
-          " ms."
-        : "");
+  id("comparison").textContent = driveLimit
+    ? "The fastest layout found within " +
+      driveLimit +
+      (driveLimit === 1 ? " bay" : " bays") +
+      (first.onTime ? " meets" : " misses") +
+      " the target. Clear Available drives to find the smallest array."
+    : first.onTime
+      ? "Of " +
+        tried +
+        " layouts, the smallest array meeting the target uses " +
+        first.spindles +
+        " " +
+        (first.spindles === 1 ? "drive." : "drives.") +
+        (choices.length > 1
+          ? " Select another row to trade more drives for time."
+          : "")
+      : "None of the " +
+        tried +
+        " layouts meets the target. " +
+        (stroke
+          ? "The example grid fits the volume and permits parallel reads."
+          : "The fastest that fits is shown.") +
+        (floor >= targetMs
+          ? (measured
+              ? " One tested round, viewer and display use "
+              : " Even before transfer, one seek, rotation, viewer and display use ") +
+            floor.toFixed(2) +
+            " ms."
+          : "");
   const rows = document.querySelector("tbody")!;
   rows.replaceChildren();
   const continuation = " \\\n  ";
@@ -243,6 +253,9 @@ async function update() {
       " grid of " +
       (copies === 2 ? "drive pairs" : "independent drives") +
       " per view." +
+      (rec.rounds > 1
+        ? " A drive may need " + rec.rounds + " reads for one jump."
+        : "") +
       (rec.activeDrives < spindles
         ? " Up to " +
           rec.activeDrives +

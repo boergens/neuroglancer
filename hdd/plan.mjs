@@ -31,6 +31,8 @@ const help = `Estimate independent spindles for an 8-bit isotropic volume.
                            Use --tile to set one width for both searches.
   --read-limit N           restrict --optimize to at most N physical reads
                            per jump, counting all panels and both copies
+  --drive-limit N          minimize latency using at most N physical drives
+                           across all panels and copies, even if over target
   --grid 4x3               also evaluate this grid per view
   --mirrored               race two copies on separate drives
   --profile 15k|7200       select a starting profile (default 15k)
@@ -53,6 +55,7 @@ All capacities and transfer rates are decimal. Estimates assume one idle
 independent drive per stripe. Benchmark on the target machine before sizing.`;
 
 const overrides = {
+  "drive-limit": "driveLimit",
   "target-ms": "targetMs",
   "refresh-hz": "refreshHz",
   "software-ms": "softwareMs",
@@ -120,6 +123,7 @@ function main() {
     hardware.probe = readDriveProbe(JSON.parse(readFileSync(a.probe, "utf8")));
   }
   const copies = a.mirrored ? 2 : 1;
+  const { driveLimit } = hardware;
   const readLimit =
     a["read-limit"] === undefined ? undefined : Number(a["read-limit"]);
   if (readLimit !== undefined && !a.optimize)
@@ -139,14 +143,17 @@ function main() {
         a.tile === undefined ? undefined : Number(a.tile),
       ),
       readLimit,
+      driveLimit,
     );
     if (!alternatives.length)
       throw new Error(
-        readLimit !== undefined
-          ? "No supported layout fits these constraints. Try raising --read-limit."
-          : hardware.probe
-            ? "No layout fits the measured span, read size and viewport."
-            : "No layout in the search fits the pack files and viewport.",
+        driveLimit !== undefined
+          ? "No layout fits these constraints. Increase --drive-limit or check the volume, views, capacity and read limit."
+          : readLimit !== undefined
+            ? "No supported layout fits these constraints. Try raising --read-limit."
+            : hardware.probe
+              ? "No layout fits the measured span, read size and viewport."
+              : "No layout in the search fits the pack files and viewport.",
       );
   }
   const block =
@@ -208,6 +215,12 @@ function main() {
       " levels",
   );
   if (rec) {
+    if (driveLimit !== undefined)
+      console.log(
+        "Fastest estimate in the search with up to " +
+          driveLimit +
+          " physical drives.",
+      );
     if (hardware.probe) console.log(probeSummary(hardware.probe));
     if (plan.shortStroke)
       console.log(
@@ -240,7 +253,9 @@ function main() {
     );
     if (!rec.onTime)
       console.log(
-        "Target out of reach. This grid fits the data and allows all seeks in parallel.",
+        driveLimit !== undefined
+          ? "Target out of reach with the selected limits."
+          : "Target out of reach. This grid fits the data and allows all seeks in parallel.",
       );
     console.log(
       ((plan.packedBytes + 4096 * rec.spindles) / 1e12).toPrecision(5) +
@@ -254,7 +269,7 @@ function main() {
       console.log("Test one candidate drive on Linux  " + probe.command);
     if (alternatives && rec.onTime) {
       console.log(
-        "Fewest drives in the search. " +
+        (driveLimit === undefined ? "Fewest drives in the search. " : "") +
           (hardware.targetMs - rec.latencyMs).toFixed(2) +
           " ms of modeled margin.",
       );
@@ -281,7 +296,9 @@ function main() {
       );
   } else {
     console.log(
-      "No supported grid meets the capacity and parallelism constraints.",
+      driveLimit !== undefined
+        ? "No supported grid fits the data within the drive limit."
+        : "No supported grid meets the capacity and parallelism constraints.",
     );
   }
   if (installed)

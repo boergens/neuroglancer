@@ -87,6 +87,8 @@ Expand **Compare block sizes for a display** to size a fullscreen layout. Choose
 
 When importing a viewer benchmark, the calculator can apply its largest observed batch as an optional limit, counting two requests per mirrored read. Only trials recording the copy count and measuring one jump at a time offer this button. Confirm that the test exercised the largest views and resolution transitions you expect.
 
+**Available drives** counts physical bays, including all panels and both copies when mirrored. Leave it blank to size the array. Enter a limit to search for the fastest layout that fits. In the viewer, click **Find fastest layout** after setting the limit. This mode also shows the fastest estimate if the array is too slow. With few drives, the same drive may have to seek several times for one jump. If no layout can even store the data, clear the limit to see how many drives are needed. You can use both limits together.
+
 The command line and toolbar share the [same planner](../src/sliceview/spindle_plan.ts). No volume or installed packages are needed for these commands.
 
 ```sh
@@ -98,6 +100,7 @@ node hdd/plan.mjs --size 10000x10000x10000 --views xy,xz,yz --panel 960x540 --op
 node hdd/plan.mjs --size 10000x10000x10000 --views xy,xz,yz --panel 960x540 --block fullx384 --tile 128
 node hdd/plan.mjs --size 10000x10000x10000 --views xy --profile 7200 --json
 node hdd/plan.mjs --size 50000x50000x50000 --views xy,xz,yz --panel 960x540 --optimize --read-limit 15
+node hdd/plan.mjs --size 10000x10000x10000 --views xy,xz,yz --panel 960x540 --optimize --software-ms 12 --near-seek-ms 0.6 --drive-limit 16
 node hdd/plan.mjs --help
 ```
 
@@ -148,6 +151,20 @@ For the same 1 TB image, display resolution and refresh rate can change the mini
 | 3840 × 2160 |         — |  — / 33 | 22 / 21 | 16 / 15 | 13 / 12 | 11 / 12 |
 
 At 165 Hz the 7 ms viewer, 7 ms seek, 4 ms revolution and two 6.06 ms display intervals already take over 30 ms before transfer. This is a limit of the specified model. The counts above use one idle drive per file and assume the sustained rates specified earlier.
+
+### Working with a fixed number of bays
+
+The last planning example above sets aside 12 ms for the viewer and uses dedicated drives with [limited head travel](#short-stroke-estimates-for-high-capacity-drives). For a 1 TB cube and 1920 × 1080 screen, the fastest layout found with 16 bays uses 15 drives for three views, five per panel. A sixteenth drive can't complete another three-drive set. For a single XY view all 16 can contribute.
+
+Each entry shows **modeled XY / three-panel latency**. The first column of estimates uses `--near-seek-ms 0.6` and the fast drive profile. The second uses `--profile 7200 --near-seek-ms 1 --refresh-hz 360`. Both assume one independent spindle per file, two display intervals and no mirroring. These are separate design examples. The slower disks have more space to limit head travel and the faster display leaves extra time for reads.
+
+| Available bays | 15,000 RPM, 240 Hz | 7,200 RPM, 360 Hz |
+| -------------: | -----------------: | ----------------: |
+|             12 |   28.79 / 30.20 ms |  31.58 / 32.26 ms |
+|             16 |   28.11 / 29.45 ms |  30.62 / 31.31 ms |
+|             24 |   27.29 / 28.27 ms |  29.47 / 29.92 ms |
+
+The 24-drive, 7,200 RPM three-panel estimate depends on keeping the head within about 0.8% of each 18 TB drive and leaves just 0.08 ms of modeled margin. Before purchasing, [probe a drive](#screen-a-drive-before-packing) over at least that span and check the viewer time at the planned read count.
 
 ### Full-width bands
 

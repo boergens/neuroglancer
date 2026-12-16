@@ -34,6 +34,7 @@ export class SpindleComparison {
   private width: HTMLInputElement;
   private height: HTMLInputElement;
   private readLimit: HTMLInputElement;
+  private driveLimit: HTMLInputElement;
   private scenario?: Scenario;
   private revision = 0;
 
@@ -57,6 +58,9 @@ export class SpindleComparison {
       <label class="read-limit">Limit reads per jump
         <input type="number" min="1" step="1" placeholder="No limit">
       </label>
+      <label class="read-limit">Available drives
+        <input type="number" min="1" step="1" placeholder="No limit">
+      </label>
       <button class="optimize" type="button">Find fewest drives</button>
       <small></small>
       <table>
@@ -70,7 +74,7 @@ export class SpindleComparison {
         <pre></pre>
         <p>Use Bash and adjust the paths. Add --mapped if used in the local window. Check trial.json in latency.html and test the final pack separately.</p>
       </details>`;
-    [this.width, this.height, this.readLimit] = Array.from(
+    [this.width, this.height, this.readLimit, this.driveLimit] = Array.from(
       el.querySelectorAll("input"),
     );
     const useScreen = () => {
@@ -93,13 +97,22 @@ export class SpindleComparison {
     const revision = ++this.revision;
     const { scenario, element } = this;
     if (!element.open || !scenario) return;
-    const { size, panels, tile, block: current, hardware } = scenario;
+    const { size, panels, tile, block: current } = scenario;
+    const hardware = { ...scenario.hardware };
+    const driveLimit = this.driveLimit.value
+      ? this.driveLimit.valueAsNumber
+      : undefined;
+    if (driveLimit !== undefined) hardware.driveLimit = driveLimit;
     const copies =
       Number(element.querySelector("select")!.value) || scenario.copies;
     const message = element.querySelector("small")!;
     const search = element.querySelector<HTMLButtonElement>(".optimize")!;
     search.disabled = false;
-    search.textContent = optimize ? "Show examples" : "Find fewest drives";
+    search.textContent = optimize
+      ? "Show examples"
+      : driveLimit
+        ? "Find fastest layout"
+        : "Find fewest drives";
     search.onclick = () => void this.draw(!optimize);
     const table = element.querySelector("table")!;
     const body = element.querySelector("tbody")!;
@@ -128,6 +141,15 @@ export class SpindleComparison {
         "Enter a whole number of reads above zero or leave the limit blank.";
       return;
     }
+    if (
+      !this.driveLimit.validity.valid ||
+      (driveLimit !== undefined && !Number.isSafeInteger(driveLimit))
+    ) {
+      search.disabled = true;
+      message.textContent =
+        "Enter a whole number of drives above zero or leave the limit blank.";
+      return;
+    }
     const w = panels.length > 1 ? Math.ceil(width / 2) : width;
     const h = panels.length > 2 ? Math.ceil(height / 2) : height;
     const targets = panels.map((p) => ({
@@ -145,6 +167,11 @@ export class SpindleComparison {
       h +
       " px per panel, default resolution. " +
       (copies === 2 ? "Each grid slot has two drives. " : "") +
+      (driveLimit
+        ? "Showing the fastest grid per layout with up to " +
+          driveLimit +
+          (driveLimit === 1 ? " drive. " : " drives. ")
+        : "") +
       "Peak reads include all panels and copies. Select a block for its packer options.";
     try {
       // Each option is an independent repacking plan. A rectangular block
@@ -189,31 +216,37 @@ export class SpindleComparison {
             start = performance.now();
           }
         }
-        const options = compareBlockOptions(candidates, limit);
+        const options = compareBlockOptions(candidates, limit, driveLimit);
         if (!options.length) {
           message.textContent =
             candidates.length && limit
               ? "No supported layout fits the read limit. Raise or clear the limit and try again."
-              : hardware.probe
-                ? "No layout fits the measured span, read size and viewport."
-                : "No supported layout in the search fits this volume and display.";
+              : driveLimit
+                ? "No layout fits the available drives. Raise or clear the drive limit."
+                : hardware.probe
+                  ? "No layout fits the measured span, read size and viewport."
+                  : "No supported layout in the search fits this volume and display.";
           return;
         }
         const first = options[0];
         const margin = (hardware.targetMs - first.latencyMs).toFixed(2);
         message.textContent =
           description +
-          (first.onTime
-            ? " Among " +
-              tried +
-              " layouts, the smallest array uses " +
-              first.spindles +
-              " drives with " +
-              margin +
-              " ms to spare."
-            : " All " +
-              tried +
-              " layouts miss the target or exceed capacity. Showing an example that fits.");
+          (driveLimit
+            ? " The fastest of the tested layouts " +
+              (first.onTime ? "meets" : "misses") +
+              " the target. Clear Available drives to size the array."
+            : first.onTime
+              ? " Among " +
+                tried +
+                " layouts, the smallest array uses " +
+                first.spindles +
+                " drives with " +
+                margin +
+                " ms to spare."
+              : " All " +
+                tried +
+                " layouts miss the target or exceed capacity. Showing an example that fits.");
         choices = options.map(({ block, tile }) => [block, tile]);
       } else {
         const existing = choices.find(([b]) => blockArgument(b) === active);
@@ -288,7 +321,9 @@ export class SpindleComparison {
         button.onclick = choose;
         tr.insertCell().append(button);
         tr.insertCell().textContent = tileLabel(block, browserTile);
-        tr.insertCell().textContent = grid.grid.join(" × ");
+        tr.insertCell().textContent =
+          grid.grid.join(" × ") +
+          (grid.rounds > 1 ? " · " + grid.rounds + " rounds" : "");
         tr.insertCell().textContent = String(grid.spindles);
         tr.insertCell().textContent = String(reads);
         const latency = tr.insertCell();

@@ -287,6 +287,22 @@
                 >Counts all panels and copies. Limit requests if issuing many
                 small reads slows down your controller or viewer.</small
               >
+              <label
+                >Available drives
+                <input
+                  name="driveLimit"
+                  type="number"
+                  min="1"
+                  max="9007199254740991"
+                  step="1"
+                  placeholder="No limit"
+                />
+              </label>
+              <small
+                >Leave blank for the fewest drives meeting the target. Enter the
+                number of bays for the fastest layout that fits, including any
+                mirror drives.</small
+              >
             </details>
           </fieldset>
           <button type="reset">Reset example</button>

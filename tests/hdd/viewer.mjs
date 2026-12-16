@@ -249,6 +249,31 @@ try {
     .waitFor();
   await limit.fill("");
   assert(Number(await reads()) > 0);
+  const bays = comparison.getByLabel("Available drives");
+  await bays.fill("1");
+  assert(await trial.isHidden());
+  const findFastest = comparison.getByRole("button", {
+    name: "Find fastest layout",
+  });
+  await findFastest.click();
+  await comparison
+    .locator("small")
+    .filter({ hasText: "fits the available drives" })
+    .waitFor();
+  await bays.fill("13");
+  await findFastest.click();
+  await comparison.locator("tr.chosen").waitFor();
+  assert(Number(await drives()) <= 13);
+  assert.match(
+    await comparison.locator("small").textContent(),
+    /fastest of the tested layouts/,
+  );
+  await bays.fill("");
+  assert(
+    await comparison
+      .getByRole("button", { name: "Find fewest drives" })
+      .isVisible(),
+  );
   await comparison.locator("input").nth(1).fill("-1");
   assert.match(await comparison.locator("small").textContent(), /dimensions/);
   await comparison.getByRole("button", { name: "Use this screen" }).click();

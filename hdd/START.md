@@ -47,6 +47,8 @@ Open `spindles.html` directly in a browser. It needs no installation or running 
 
 On a large array, try **Limit reads per jump** under **Disk and controller settings** in the calculator or in **HDD → Compare block sizes for a display**. The cap applies to physical requests across all panels and copies. You can still use as many disks as needed to hold the data.
 
+If you already have an enclosure, enter its bay count in **Available drives** beside the read limit. The calculator searches for the fastest layout that fits. In the viewer, click **Find fastest layout**. Clear the field to find the fewest drives meeting the target.
+
 Open `latency.html` to inspect saved jump times. For example, record `python -m hdd benchmark demo --direct --verify --compare-ram --output jumps.json` on Linux with an EGL GPU, then choose **Add measurements** and select `jumps.json`. You can change the deadline and refresh rate without repeating the test. In `spindles.html`, expand **Use measured viewer time** and choose the same JSON file. **Use max** sizes your array with the slowest recorded viewer overhead. **Use p95** uses its 95th percentile.
 
 Choose **Use a measured HDD read time → Open drive test** to estimate from the saved `drive-test.json`. This uses the slowest measured round within the tested read size and file span. **Use drive profile** restores the manual settings. Check the full array on the actual computer before relying on the result.

@@ -47,6 +47,8 @@ export interface PanelSize {
 
 export interface Hardware {
   probe?: DriveProbe;
+  /** When set, minimize latency across grids within this many physical drives. */
+  driveLimit?: number;
   rpm: number;
   seekMs: number;
   // Optional. Limit travel to the space occupied by a single contiguous
@@ -206,7 +208,12 @@ export function spindlePlan(
 ) {
   if (copies !== 1 && copies !== 2)
     throw new Error("Use one or two copies per stripe.");
-  const { probe, ...settings } = hardware;
+  const { probe, driveLimit, ...settings } = hardware;
+  if (
+    driveLimit !== undefined &&
+    (!Number.isSafeInteger(driveLimit) || driveLimit < 1)
+  )
+    throw new Error("Use a positive integer for the drive limit.");
   if (
     !panels.length ||
     !Object.values(settings).every((x) => Number.isFinite(x) && x > 0)
@@ -401,25 +408,43 @@ export function spindlePlan(
   const capacityFloor = copies * Math.ceil(packedBytes / copies / capacity);
   const maxRows = bands ? 4096 : 64;
   for (let x = 1; x <= (bands ? 1 : 64); ++x) {
-    if (recommended && x * views.length * copies > recommended.spindles) break;
+    const perRow = x * views.length * copies;
+    let rows = maxRows;
+    let fastest: number | undefined;
+    if (driveLimit !== undefined) {
+      // For this column count, the largest allowed grid has the lowest
+      // latency. It may still need multiple rounds or miss the target.
+      // Find the smallest grid attaining that latency, including ties
+      // where assigning extra drives does not shorten the longest stripe.
+      rows = Math.min(rows, Math.floor(driveLimit / perRow));
+      if (rows === 0) break;
+      const last = evaluate([x, rows]);
+      if (!last.fits || (recommended && last.latencyMs > recommended.latencyMs))
+        continue;
+      fastest = last.latencyMs;
+    } else if (recommended && perRow > recommended.spindles) break;
     let lo = 1,
-      hi = maxRows + 1;
+      hi = rows + 1;
     while (lo < hi) {
       const y = Math.floor((lo + hi) / 2);
       const candidate = evaluate([x, y]);
-      if (
-        candidate.fits &&
-        (bestTime.onTime ? candidate.onTime : candidate.rounds === 1)
-      ) {
+      const meetsGoal =
+        fastest !== undefined
+          ? candidate.latencyMs <= fastest
+          : bestTime.onTime
+            ? candidate.onTime
+            : candidate.rounds === 1;
+      if (candidate.fits && meetsGoal) {
         hi = y;
       } else {
         lo = y + 1;
       }
     }
-    if (lo > maxRows) continue;
+    if (lo > rows) continue;
     const candidate = evaluate([x, lo]);
     if (
       !recommended ||
+      (fastest !== undefined && candidate.latencyMs < recommended.latencyMs) ||
       candidate.spindles < recommended.spindles ||
       (candidate.spindles === recommended.spindles &&
         (candidate.latencyMs < recommended.latencyMs ||
@@ -657,6 +682,8 @@ export function initialLayout(
 ) {
   const choices = compareBlockOptions(
     blockOptions(size, panels, hardware, 1, [256, 128], true),
+    undefined,
+    hardware.driveLimit,
   );
   const first = choices[0];
   if (first?.onTime) return first;
@@ -676,11 +703,13 @@ export function initialLayout(
 }
 
 /** Fewest on-time drives first, then only configurations that reduce latency.
+ * With a drive limit, start with the fastest configuration that fits.
  * If the target is unreachable return the fastest example to explain the gap.
  */
 export function compareBlockOptions(
   options: Iterable<BlockOption | undefined>,
   readLimit?: number,
+  driveLimit?: number,
 ) {
   // Capacity may dictate hundreds of drives. Limit the number of I/O
   // requests issued per jump separately, including both mirrored reads.
@@ -692,7 +721,9 @@ export function compareBlockOptions(
   }
   const candidates = [...options].filter(
     (x): x is BlockOption =>
-      x !== undefined && (readLimit === undefined || x.readCount <= readLimit),
+      x !== undefined &&
+      (readLimit === undefined || x.readCount <= readLimit) &&
+      (driveLimit === undefined || x.spindles <= driveLimit),
   );
   const byTime = (a: BlockOption, b: BlockOption) =>
     a.latencyMs - b.latencyMs ||
@@ -712,5 +743,5 @@ export function compareBlockOptions(
       candidates.reduce((a, b) => (b.latencyMs < a.latencyMs ? b : a)),
     );
   }
-  return choices;
+  return driveLimit === undefined ? choices : choices.reverse();
 }
