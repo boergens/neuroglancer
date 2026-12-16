@@ -12,6 +12,12 @@ from .sections import Camera, Region, visible_regions
 
 MAX_TEXTURES = 32
 
+
+def color_target(ctx, size):
+    """All regions have non-overlapping scissors. No depth plane is needed."""
+    return ctx.framebuffer(ctx.renderbuffer(size, components=4))
+
+
 VERTEX = """#version 330
 void main() {
   vec2 point = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
@@ -22,8 +28,12 @@ void main() {
 # Resolve the on-disk tile layout in the fragment shader. Coordinates are
 # relative to this block so precision at the far end of a large volume is
 # independent of absolute position.
-FRAGMENT = """#version 330
+FRAGMENT = """
+#ifdef MAPPED
+uniform usamplerBuffer pixels;
+#else
 uniform usampler2D pixels;
+#endif
 uniform ivec2 tileSize;
 uniform ivec2 blockSize;
 uniform int skip;
@@ -44,7 +54,11 @@ void main() {
      : (origin.x - firstColumn) * blockSize.y;
   offset -= skip;
   offset += transposed ? delta.x * size.y + delta.y : delta.y * size.x + delta.x;
+#ifdef MAPPED
+  uint value = texelFetch(pixels, offset).r;
+#else
   uint value = texelFetch(pixels, ivec2(offset & 4095, offset >> 12), 0).r;
+#endif
   color = vec4(vec3(float(value) / 255.0), 1.0);
 }
 """
@@ -53,21 +67,34 @@ void main() {
 class SectionRenderer:
     """The same renderer targets a window back buffer or a benchmark FBO."""
 
-    def __init__(self, ctx, reader):
+    def __init__(self, ctx, reader, *, mapped=False):
         self.ctx = ctx
         self.reader = reader
         self.index = reader.index
-        self.program = ctx.program(vertex_shader=VERTEX, fragment_shader=FRAGMENT)
-        self.vao = ctx.vertex_array(self.program, [])
-        self.program["pixels"].value = 0
-        self.program["addresses"].value = 1
+        self.pool = None
+        self.mapped = False
+        if mapped:
+            from .mapped import MappedPool
+
+            if not reader.batch:
+                raise ValueError("Mapped reads require --direct and Linux AIO")
+            self.pool = MappedPool(ctx)
+        self.programs = {}
+        for use_buffer in [False, True] if mapped else [False]:
+            prefix = "#version 330\n" + ("#define MAPPED\n" if use_buffer else "")
+            program = ctx.program(
+                vertex_shader=VERTEX, fragment_shader=prefix + FRAGMENT
+            )
+            self.programs[use_buffer] = program, ctx.vertex_array(program, [])
+            program["pixels"].value = 0
+            program["addresses"].value = 1
+            program["tileSize"].value = (
+                self.index.layout.tile_size,
+                self.index.layout.tile_height,
+            )
+            program["firstColumn"].value = -1
         self.addresses = None
         self.axes = None
-        self.program["tileSize"].value = (
-            self.index.layout.tile_size,
-            self.index.layout.tile_height,
-        )
-        self.program["firstColumn"].value = -1
         # Reuse texture storage across jumps. Each row holds one aligned page.
         self.rows = self.index.layout.max_block_bytes // ALIGNMENT
         self.textures = []
@@ -79,14 +106,20 @@ class SectionRenderer:
             self.axes.release()
         for tex in self.textures:
             tex.release()
-        self.vao.release()
-        self.program.release()
+        if self.pool:
+            self.pool.release()
+        for program, vao in self.programs.values():
+            vao.release()
+            program.release()
 
     def draw_region(self, slot, region: Region, skip):
         ctx = self.ctx
-        self.textures[slot].use(0)
+        if self.mapped:
+            self.pool.slots[slot].use()
+        else:
+            self.textures[slot].use(0)
         ctx.scissor = region.scissor
-        uniforms = self.program
+        uniforms, vao = self.programs[self.mapped]
         uniforms["blockSize"].value = region.block.width, region.block.height
         uniforms["axisRow"].value = region.axis_row
         uniforms["transposed"].value = region.panel.view == "yz"
@@ -97,8 +130,10 @@ class SectionRenderer:
             first = skip // region.block.height // tile * tile
             uniforms["firstColumn"].value = first
             skip -= first * region.block.height
+        if self.mapped:
+            skip -= self.pool.slots[slot].padding
         uniforms["skip"].value = skip
-        self.vao.render(vertices=3)
+        vao.render(vertices=3)
 
     async def frame(
         self, camera: Camera, target, *, finish=True, capture=None, reuse=False
@@ -114,6 +149,19 @@ class SectionRenderer:
             visible_regions(self.index, camera, width, height, self.addresses)
         )
         keep = len(regions) <= MAX_TEXTURES
+        if self.pool:
+            if self.pool.key != (camera.views, target.size):
+                # Changing the display geometry can replace the mapped pool.
+                self.resident.clear()
+            self.pool.prepare(self.index, camera.views, target.size, MAX_TEXTURES)
+            mapped = (
+                len(regions) <= len(self.pool.slots)
+                and self.reader.can_batch(regions)
+                and all(r.count <= len(self.pool.slots[0].data) for r in regions)
+            )
+            if mapped != self.mapped:
+                self.resident.clear()
+            self.mapped = mapped
         cached, missing = [], []
         next_frame = {}
         for r in regions:
@@ -125,9 +173,17 @@ class SectionRenderer:
                 missing.append(r)
         self.resident.clear()
         counts = Counter(r.block.disk for r in missing)
-        slots = list(range(MAX_TEXTURES))
+        slots = list(range(len(self.pool.slots) if self.mapped else MAX_TEXTURES))
         for _, (slot, _, _) in cached:
             slots.remove(slot)
+        options = {}
+        if self.mapped and missing:
+            # With AIO, the destination must be chosen before submission.
+            # Completion order can differ for every frame.
+            destinations = dict(zip(missing, slots))
+            options["buffers"] = [
+                self.pool.slots[slot].data for slot in destinations.values()
+            ]
         dispatched = delivered = start
 
         def prepare():
@@ -144,7 +200,7 @@ class SectionRenderer:
             if self.index.layout.bands and missing:
                 pages = max(r.count for r in missing) // ALIGNMENT
                 texture_rows = min(self.rows, 1 << (pages - 1).bit_length())
-            for slot in slots[: len(missing)]:
+            for slot in [] if self.mapped else slots[: len(missing)]:
                 if (
                     slot < len(self.textures)
                     and self.textures[slot].height >= texture_rows
@@ -169,18 +225,23 @@ class SectionRenderer:
 
         try:
             i = 0
-            async with aclosing(self.reader.read_regions(missing, prepare)) as reads:
+            async with aclosing(
+                self.reader.read_regions(missing, prepare, **options)
+            ) as reads:
                 async for region, data in reads:
                     delivered = time.perf_counter()
                     if capture is not None:
                         raw = data.obj if isinstance(data, memoryview) else data
                         capture[region.block] = region.start, raw, region.count
-                    slot = slots[i % MAX_TEXTURES]
-                    self.textures[slot].write(
-                        data,
-                        viewport=(0, 0, ALIGNMENT, len(data) // ALIGNMENT),
-                        alignment=1,
-                    )
+                    if self.mapped:
+                        slot = destinations[region]
+                    else:
+                        slot = slots[i % MAX_TEXTURES]
+                        self.textures[slot].write(
+                            data,
+                            viewport=(0, 0, ALIGNMENT, len(data) // ALIGNMENT),
+                            alignment=1,
+                        )
                     self.draw_region(slot, region, region.start)
                     if keep:
                         next_frame[region.block] = (
@@ -202,6 +263,7 @@ class SectionRenderer:
             dispatch_ms=(dispatched - start) * 1000,
             last_read_ms=(delivered - start) * 1000,
             reads=len(missing),
+            mapped=self.mapped,
             reused=len(cached),
             serial=max(counts.values(), default=0),
             bytes=sum(r.count for r in missing),

@@ -252,7 +252,9 @@ Use `--direct` on Linux where the filesystem supports aligned direct I/O. This b
 
 ### Fullscreen renderer benchmark
 
-For an interactive test, open the local section window, choose the views and press **T**. Use **Shift+T** to stress the array with peak read counts just before a scale change. The test draws 48 hidden frames at the window's physical pixel dimensions, leaving your image on screen. Each jump is replayed from CPU RAM. The paired gap is the median difference in time between each disk-backed frame and its replay. **Esc** stops an active test. After the results appear, press **Esc** to dismiss them and **Esc** again to return. The HDD dialog shows the measurements and offers the measured viewer budget for the spindle model. Display refresh and scanout are excluded. The window and browser each have their own rendering costs.
+For an interactive test, open the local section window, choose the views and press **T**. Use **Shift+T** to stress the array with peak read counts just before a scale change. The test draws 48 hidden frames at the window's physical pixel dimensions, leaving your image on screen. Each jump is replayed from CPU RAM. The paired gap is the median difference in time between each disk-backed frame and its replay. **Esc** stops an active test. After the results appear, press **Esc** to dismiss them and **Esc** again to return. Display refresh and scanout are excluded. The window and browser each have their own rendering costs.
+
+The **HDD** dialog keeps the results for the tested panels. Change **Target (ms)** or **Display Hz** to recount misses without repeating the jumps. With at least ten read-backed frames and no reported errors or partial images, it also sizes a new band layout from the measured viewer p95. It uses the actual test dimensions and orientations even if the browser layout differs. This calculation holds the viewer cost fixed while changing the disk layout. Any change in block count or transfer size can affect rendering, so repeat the test after repacking. The top estimate keeps the browser panels and the viewer budget you entered. Choose **Use … ms viewer budget** to apply the measured cost there.
 
 Use the native dependencies and a Linux GPU with EGL. The test exercises the same section renderer offscreen, including final image copy, readout and GPU completion. Each jump reads the pack afresh. It reports initialization and first image times separately. Add `--reads-only` and remove `--verify` to measure disk service without a GPU. Output files must be new.
 
@@ -270,9 +272,21 @@ For distant jumps, use `--alternate-ends --zoom 1.3635`. This also maximizes blo
 
 Add `--compare-ram` to stage a copy of each frame’s packed ranges in CPU RAM, outside the timer. The replay runs the same camera lookup, GPU uploads, drawing, readout and final synchronization without storage calls. `ram_replay.disk_minus_ram_ms` is the distribution of paired differences. Individual samples can be negative because GPU scheduling varies. Only one frame needs to fit in memory for this comparison.
 
-Add `--compare-resident` to time a separate redraw immediately after each measured jump. It repeats the entire frame including the HUD and final copy from GPU-resident blocks. It checks that zero reads were issued. Frames over 32 blocks skip the comparison. Every primary measurement still reads the pack afresh.
+Add `--compare-resident` to time a separate redraw immediately after each measured jump. It repeats the entire frame including the HUD and final copy from the texture pool. It checks that zero reads were issued. Frames over 32 blocks skip the comparison. Every primary measurement still reads the pack afresh.
 
 On 64-bit Linux with `libaio` installed and `--direct`, the renderer can submit all independent reads together. It falls back to per-drive threads if the library is unavailable or one drive needs multiple reads. Choose `--engine aio` to require the library or `--engine threads` to test the portable path. `--verify` samples the rendered image against the bytes read after each timed frame.
+
+The optional **`--mapped`** path lets Linux AIO fill page-aligned, persistently mapped OpenGL buffers. The fragment shader looks up the bytes directly. This avoids a CPU-side texture upload but may require GPU reads from system memory. It needs a driver supporting OpenGL 4.4 or `GL_ARB_buffer_storage`, a mapping accepted by direct I/O, and one copy per stripe. To test a mirrored pack, select one side with `--read-from primary`. Try both paths on the target GPU.
+
+```sh
+python -m hdd serve /data/volume-hdd --native --direct --mapped
+python -m hdd benchmark /data/volume-hdd --screen 3840x2160 --direct --mapped \
+  --count 1000 --verify --compare-ram --refresh-hz 240 --output build/mapped.json
+```
+
+The mapped pool holds at most 32 regions and 128 MiB, independent of volume size. The renderer waits for previous sampling to finish before the next direct write. Frames requiring repeated reads on a drive or exceeding the pool use the usual upload path. Check `mapped_frames` in the benchmark or the count in the **HDD** results. In this mode, `--compare-ram` still stages ordinary CPU bytes and uploads textures, so the paired difference includes the change in upload method. The separate `texture_pool_redraw` result can use mapped buffers. A mapped buffer can reside in host memory.
+
+`service_ms` measures the busiest stripe in each jump. AIO records the later of the first observed completion and any simulated deadline. `viewer_ms` is the remaining time to GPU completion, including dispatch and scheduling overhead. Its p95 helps replace the default 7 ms viewer budget. Work can overlap and the observed completion can include time spent waiting for the event loop.
 
 On an actual array, omit `--simulate`. Both the native and browser benchmarks accept `--require-hdd` to fail unless the OS reports one independent rotating device per pack file with direct reads and no simulation. Both require process storage counters to cover at least the requested bytes and reject recorded read errors. The browser counters include background and superseded reads during the test. Run the server without unrelated activity. Add `--require-target --target-ms 30` to fail on any measured miss. With `--refresh-hz 240`, the test also reports and checks misses after adding one modeled 4.17 ms display interval. Replace 240 with the actual refresh rate. For example, on a three-plane pack use
 

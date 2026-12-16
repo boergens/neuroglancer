@@ -16,7 +16,7 @@ from .benchmark import RamReplay, distribution, target_camera, timed_frame
 from .layout import AXES
 from .overlay import Overlay
 from .reader import Reader
-from .render import SectionRenderer
+from .render import SectionRenderer, color_target
 from .sections import Camera, panels
 from .stress import peak_camera
 
@@ -261,9 +261,9 @@ async def time_jumps(nav, renderer, overlay, size, target_ms):
     views = nav.camera.views
     samples = []
     with ExitStack() as stack:
-        target = ctx.simple_framebuffer(size, components=4)
+        target = color_target(ctx, size)
         stack.callback(target.release)
-        output = ctx.simple_framebuffer(size, components=4)
+        output = color_target(ctx, size)
         stack.callback(output.release)
         replay = RamReplay(reader.index)
         ram_renderer = SectionRenderer(ctx, replay)
@@ -301,6 +301,7 @@ async def time_jumps(nav, renderer, overlay, size, target_ms):
             samples.append(
                 dict(
                     elapsed=row["ms"],
+                    mapped=row["mapped"] if renderer.pool else None,
                     ramMs=ram_ms,
                     guardReads=current["guard_reads"] - prev["guard_reads"],
                     splitReads=current["split_reads"] - prev["split_reads"],
@@ -346,12 +347,15 @@ async def time_jumps(nav, renderer, overlay, size, target_ms):
         nav.message.insert(
             4, f"Second copy served {second}/{reads} reads. {errors} I/O errors."
         )
+    if renderer.pool:
+        mapped = sum(s["mapped"] for s in samples)
+        nav.message.insert(4, f"{mapped}/48 jumps read directly into OpenGL buffers.")
     glfw.set_window_title(
         nav.window, f"{TITLE} | 48 jumps, p95 {elapsed_stats['p95']:.1f} ms"
     )
 
 
-async def present(reader, camera, fullscreen, target_ms=30):
+async def present(reader, camera, fullscreen, target_ms=30, *, mapped=False):
     if not glfw.init():
         raise RuntimeError("GLFW could not access a local desktop")
     with ExitStack() as stack:
@@ -383,7 +387,7 @@ async def present(reader, camera, fullscreen, target_ms=30):
         print(
             "Fullscreen renderer", ctx.info["GL_RENDERER"], file=sys.stderr, flush=True
         )
-        section = SectionRenderer(ctx, reader)
+        section = SectionRenderer(ctx, reader, mapped=mapped)
         stack.callback(section.release)
         overlay = Overlay(ctx, max(1, min(2, h / 1200)))
         stack.callback(overlay.release)
@@ -401,7 +405,7 @@ async def present(reader, camera, fullscreen, target_ms=30):
                 if image is None or image.size != size:
                     if image is not None:
                         image.release()
-                    image = ctx.simple_framebuffer(size, components=4)
+                    image = color_target(ctx, size)
                     if screen.size != size:
                         # GLFW can resize the default framebuffer without
                         # updating ModernGL's cached dimensions.
@@ -460,10 +464,16 @@ def main():
         read_from=config.get("read_from"),
     )
     try:
-        reader.enable_batches()
+        reader.enable_batches("aio" if config.get("mapped") else "auto")
         camera = Camera.parse(config["camera"], reader.index.layout)
         final, timing = asyncio.run(
-            present(reader, camera, config["fullscreen"], config.get("target_ms", 30))
+            present(
+                reader,
+                camera,
+                config["fullscreen"],
+                config.get("target_ms", 30),
+                mapped=config.get("mapped", False),
+            )
         )
         result = asdict(final)
         if timing:

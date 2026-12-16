@@ -20,6 +20,8 @@ Open the printed loopback URL. Press **J**, enter `120 200 55 1.25` and press **
 
 For a browser-only visit, install `hdd/requirements.txt` instead and omit `--native`. On Linux, add `--direct` to bypass the OS file cache on supported filesystems. The demo uses one filesystem, so it cannot test parallel head movement.
 
+On Linux with `libaio` and a compatible OpenGL 4.4 driver, also try `python -m hdd serve demo --native --direct --mapped`. This sends direct reads into OpenGL buffers. Compare both modes using **Shift+T**. After returning to the browser, **HDD** shows the measured drive estimate for the screen and panels you tested. Change the target and refresh rate to see the effect on recorded misses.
+
 ## Plan your installation
 
 For a 10,000³ volume (1 TB raw), one 1920 × 1080 display and a 240 Hz refresh rate, start testing seven independent 15,000 RPM drives for XY or nine for three orthogonal panels. The model finds smaller arrays with less margin. The demo stores all nine files on one filesystem so you can try it before assigning drives.

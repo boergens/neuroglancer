@@ -125,10 +125,12 @@ class Spindle:
             return delay / 1000
         return 0
 
-    def record(self, start, count):
+    def record(self, start, count, ready=None):
         self.reads += 1
         self.bytes += count
-        self.service_ms += (time.perf_counter() - start) * 1000
+        if ready is None:
+            ready = time.perf_counter()
+        self.service_ms += (ready - start) * 1000
 
     def read(self, offset: int, count: int):
         start = time.perf_counter()
@@ -340,19 +342,24 @@ class Reader:
         else:
             self.resources.callback(self.batch.close)
 
-    async def read_regions(self, regions, on_submit=None):
-        """Run optional GPU preparation while the physical reads are in flight."""
-        if (
+    def can_batch(self, regions):
+        return bool(
             self.batch
             and self.batch.handle.value
             and 0 < len(regions) <= self.batch.capacity
             and len({r.block.disk for r in regions}) == len(regions)
-        ):
+        )
+
+    async def read_regions(self, regions, on_submit=None, *, buffers=None):
+        """Run optional GPU preparation while the physical reads are in flight."""
+        if self.can_batch(regions):
             self.batch_count += 1
-            async with aclosing(self.batch.read(regions, on_submit)) as reads:
+            async with aclosing(self.batch.read(regions, on_submit, buffers)) as reads:
                 async for value in reads:
                     yield value
             return
+        if buffers is not None:
+            raise ValueError("Mapped destinations require a direct batch")
         loop = asyncio.get_running_loop()
         futures = {}
         for region in regions:

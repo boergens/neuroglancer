@@ -229,6 +229,15 @@
   margin-bottom: 14px;
   font-size: 12px;
 }
+.neuroglancer-spindle-plan .calibration {
+  padding: 10px;
+  background: #14171b;
+  border-radius: 4px;
+  line-height: 1.5;
+}
+.neuroglancer-spindle-plan .calibration code {
+  margin-block: 6px;
+}
 .neuroglancer-spindle-plan .stroke {
   display: flex;
   gap: 12px;

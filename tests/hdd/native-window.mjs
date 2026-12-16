@@ -64,6 +64,7 @@ try {
       "--native",
       mode,
       ...(process.env.NG_HDD_TEST_DIRECT ? ["--direct"] : []),
+      ...(process.env.NG_HDD_TEST_MAPPED ? ["--mapped"] : []),
     ],
     { stdio: ["ignore", "pipe", "inherit"] },
   );
@@ -129,7 +130,19 @@ try {
   assert.match(report, /missed 28 ms/);
   assert.match(report, /Replaying the same bytes from RAM/);
   assert.match(report, /Median paired difference/);
+  assert.match(report, /For the tested panels/);
+  if (process.env.NG_HDD_TEST_MAPPED)
+    assert.match(
+      report,
+      /[1-9]\d?\/48 jumps read directly into OpenGL buffers/,
+    );
   assert.match(report, /0 partial first frames/);
+  await plan.getByLabel("Target (ms)").fill("1");
+  const tightened = await plan.locator("[role=status]").textContent();
+  assert.match(tightened, /48 missed 1 ms/);
+  assert.match(tightened, /none of the tested band layouts meets the target/);
+  await plan.getByLabel("Target (ms)").fill("1000");
+  assert.match(await plan.locator("[role=status]").textContent(), /--grid/);
   await plan.getByRole("button", { name: /Use .* viewer budget/ }).click();
   assert(Number(await plan.getByLabel("Viewer budget (ms)").inputValue()) > 0);
   await page.keyboard.press("Escape");

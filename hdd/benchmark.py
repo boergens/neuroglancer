@@ -11,7 +11,7 @@ from contextlib import ExitStack, aclosing
 from .hardware import io_bytes
 from .layout import AXES
 from .reader import Reader
-from .render import MAX_TEXTURES, SectionRenderer
+from .render import MAX_TEXTURES, SectionRenderer, color_target
 from .sections import Camera, panels, visible_regions
 from .stress import peak_camera
 
@@ -214,11 +214,11 @@ async def benchmark(args):
             )
             stack.callback(ctx.release)
             gpu = ctx.info["GL_RENDERER"]
-            target = ctx.simple_framebuffer(args.screen, components=4)
+            target = color_target(ctx, args.screen)
             stack.callback(target.release)
-            output = ctx.simple_framebuffer(args.screen, components=4)
+            output = color_target(ctx, args.screen)
             stack.callback(output.release)
-            renderer = SectionRenderer(ctx, reader)
+            renderer = SectionRenderer(ctx, reader, mapped=args.mapped)
             stack.callback(renderer.release)
             if args.compare_ram:
                 replay = RamReplay(index)
@@ -240,6 +240,7 @@ async def benchmark(args):
             captured = {} if args.verify or args.compare_ram else None
             backing = [d.backing_ms for d in reader.disks]
             modeled = [d.modeled_ms for d in reader.disks]
+            service = [d.service_ms for d in reader.disks]
             if args.reads_only:
                 row = await read_frame(reader, camera, args.screen)
             else:
@@ -275,6 +276,11 @@ async def benchmark(args):
             row["max_modeled_ms"] = max(
                 d.modeled_ms - t for d, t in zip(reader.disks, modeled)
             )
+            row["service_ms"] = max(
+                d.service_ms - t for d, t in zip(reader.disks, service)
+            )
+            if not args.reads_only:
+                row["viewer_ms"] = row["ms"] - row["service_ms"]
             if args.alternate_ends:
                 row["max_file_step_percent"] = max_file_step(
                     index, camera, args.screen, heads
@@ -301,6 +307,8 @@ async def benchmark(args):
             "gpu": gpu,
             "engine": "linux-aio" if reader.batch else "threads",
             "batched_frames_including_first": reader.batch_count,
+            "mapped_requested": args.mapped,
+            "mapped_frames": sum(bool(r.get("mapped")) for r in rows),
             "size": layout.size,
             "voxel_nm": layout.voxel_nm,
             "screen": args.screen,
@@ -350,6 +358,9 @@ async def benchmark(args):
         ):
             if key in first:
                 report[key] = distribution(r[key] for r in rows)
+        report["service_ms"] = distribution(r["service_ms"] for r in rows)
+        if not args.reads_only:
+            report["viewer_ms"] = distribution(r["viewer_ms"] for r in rows)
         if args.compare_ram:
             report["ram_replay"] = {
                 "measurement": "CPU RAM ranges staged before each replay. Includes GPU upload, drawing, final copy and readout.",
@@ -361,7 +372,8 @@ async def benchmark(args):
             }
         if args.compare_resident:
             resident_times = [r["resident_ms"] for r in rows if "resident_ms" in r]
-            report["gpu_resident_redraw"] = {
+            key = "texture_pool_redraw" if args.mapped else "gpu_resident_redraw"
+            report[key] = {
                 "count": len(resident_times),
                 "skipped_over_texture_limit": len(rows) - len(resident_times),
                 "max_blocks": MAX_TEXTURES,
@@ -388,6 +400,8 @@ async def benchmark(args):
             raise SystemExit(
                 "Expected independent rotating devices, direct unsimulated reads, kernel I/O counters and no read errors."
             )
+        if args.mapped and requested and not report["mapped_frames"]:
+            raise SystemExit("No frames fit the mapped pool with one read per spindle.")
         if args.require_target and not requested:
             raise SystemExit("No reads were measured. Choose a visible zoom.")
         if args.require_target and report.get(

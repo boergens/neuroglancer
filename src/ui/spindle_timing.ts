@@ -1,6 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import type { Size } from "#src/sliceview/spindle_plan.js";
+import type {
+  Hardware,
+  PanelSize,
+  Plane,
+  Size,
+} from "#src/sliceview/spindle_plan.js";
+import {
+  blockOptions,
+  compareBlockOptions,
+} from "#src/sliceview/spindle_plan.js";
 import type { Viewer } from "#src/viewer.js";
 
 export interface Sample {
@@ -12,6 +21,7 @@ export interface Sample {
   mirrorWins?: number;
   readErrors?: number;
   ramMs?: number;
+  mapped?: boolean | null;
   guardReads?: number;
   splitReads?: number;
 }
@@ -28,6 +38,47 @@ interface Counters {
 export function percentile(samples: number[], fraction: number) {
   const values = samples.slice().sort((a, b) => a - b);
   return values[Math.ceil(fraction * values.length) - 1];
+}
+
+/** Recreate the tested OpenGL layout, even if the browser still shows
+ * different panels. The last panel gets any odd pixel on either axis.
+ */
+export function nativePanels(
+  [w, h]: [number, number],
+  views: Plane[],
+): PanelSize[] {
+  const panel = (plane: Plane, width: number, height: number) => ({
+    plane,
+    width,
+    height,
+    renderScaleTarget: 1,
+  });
+  if (views.length === 1) return [panel(views[0], w, h)];
+  const x = Math.floor(w / 2);
+  if (views.length === 2)
+    return [panel(views[0], x, h), panel(views[1], w - x, h)];
+  const y = Math.floor(h / 2);
+  return [panel("xy", x, y), panel("xz", w - x, y), panel("yz", w - x, h - y)];
+}
+
+/** Hold the observed viewer cost fixed while varying the disk layout. */
+export function measuredBandPlan(
+  size: Size,
+  panels: PanelSize[],
+  hardware: Hardware,
+  copies: number,
+  softwareMs: number,
+) {
+  return compareBlockOptions(
+    blockOptions(
+      size,
+      panels,
+      { ...hardware, softwareMs },
+      copies,
+      [256, 128],
+      true,
+    ),
+  )[0];
 }
 
 export function compareCounters(before: Counters, after: Counters) {

@@ -258,6 +258,11 @@ def main():
             help="Bypass the OS file cache with Linux O_DIRECT",
         )
         p.add_argument(
+            "--mapped",
+            action="store_true",
+            help="Read directly into OpenGL buffers with Linux AIO and GL_ARB_buffer_storage",
+        )
+        p.add_argument(
             "--simulate",
             choices=["none", *PROFILES, *(v + "-worst" for v in PROFILES)],
             default="none",
@@ -324,7 +329,7 @@ def main():
     bench.add_argument(
         "--compare-resident",
         action="store_true",
-        help="Also redraw from the GPU texture pool when the view fits, timed separately",
+        help="Also redraw from the texture pool when the view fits, timed separately",
     )
     bench.add_argument(
         "--require-target",
@@ -345,6 +350,15 @@ def main():
         help="Enable the local OpenGL section window from the HDD dialog",
     )
     args = parser.parse_args()
+    if getattr(args, "mapped", False):
+        if not args.direct:
+            parser.error("--mapped requires --direct")
+        if args.command == "serve" and not args.native:
+            parser.error("--mapped requires --native for interactive use")
+        if args.command == "benchmark" and (
+            args.reads_only or args.engine == "threads"
+        ):
+            parser.error("--mapped requires GPU rendering and Linux AIO")
 
     if args.command in ("audit", "guard"):
         from .guard import inspect, protect
@@ -390,6 +404,7 @@ def main():
                     args.native,
                     args.read_from,
                     args.stroke_percent,
+                    mapped=args.mapped,
                 )
             )
         except KeyboardInterrupt:

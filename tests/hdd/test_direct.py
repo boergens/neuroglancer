@@ -70,6 +70,33 @@ class DirectTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 await anext(self.reader.batch.read(regions))
 
+    async def test_external_buffers(self):
+        regions = list(visible_regions(self.reader.index, self.camera, 180, 100))
+        self.assertTrue(self.reader.can_batch(regions))
+        buffers = [d.buffer for d in self.reader.disks][::-1]
+        self.assertEqual(len(regions), len(buffers))
+        count = 0
+        async for r, view in self.reader.read_regions(regions, buffers=buffers):
+            self.assertIs(view.obj, buffers[regions.index(r)])
+            count += 1
+        self.assertEqual(count, len(regions))
+        for bad in (
+            buffers[:-1],
+            [buffers[0]] * len(regions),
+            [bytearray(1)] + buffers[1:],
+        ):
+            with self.assertRaises(ValueError):
+                await anext(self.reader.read_regions(regions, buffers=bad))
+        with memoryview(buffers[0])[1:] as unaligned:
+            with self.assertRaisesRegex(ValueError, "Unaligned"):
+                await anext(
+                    self.reader.batch.read(
+                        [regions[0]._replace(count=4096)], buffers=[unaligned]
+                    )
+                )
+        with self.assertRaisesRegex(ValueError, "direct batch"):
+            await anext(self.reader.read_regions([regions[0]] * 2, buffers=buffers))
+
     async def test_cancellation(self):
         regions = list(visible_regions(self.reader.index, self.camera, 128, 128))
         it = self.reader.read_regions(regions)

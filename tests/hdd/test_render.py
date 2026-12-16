@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Compare every output pixel with an independent NumPy reslice."""
 
+import errno
 import itertools
+import os
 import random
 import tempfile
 import unittest
@@ -198,6 +200,31 @@ class SectionTests(unittest.TestCase):
 
 @unittest.skipUnless(moderngl, "Install hdd/requirements-native.txt for GPU tests")
 class RenderTests(unittest.IsolatedAsyncioTestCase):
+    def mapped_reader(self, ctx, folder):
+        if not hasattr(os, "O_DIRECT") or (
+            ctx.version_code < 440 and "GL_ARB_buffer_storage" not in ctx.extensions
+        ):
+            self.skipTest("No direct or mapped OpenGL support")
+        try:
+            reader = Reader(folder, direct=True)
+        except OSError as exc:
+            if exc.errno in (errno.EINVAL, errno.EOPNOTSUPP):
+                self.skipTest("No direct reads on this filesystem")
+            raise
+        self.addCleanup(reader.close)
+        reader.enable_batches()
+        if not reader.batch:
+            self.skipTest("No Linux AIO support")
+        return reader
+
+    async def test_mapped_resize_and_fallback(self):
+        # Some cameras need multiple reads per spindle. Exercise transitions
+        # between texture sources and check every edge after each resize.
+        await self.check_render(("full", 64), (1, 2), mapped=True)
+
+    async def test_mapped_reuse(self):
+        await self.check_reuse(mapped=True)
+
     async def test_render(self):
         await self.check_render(96)
 
@@ -245,6 +272,9 @@ class RenderTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(ctx.error, "GL_NO_ERROR")
 
     async def test_reuse_during_navigation(self):
+        await self.check_reuse()
+
+    async def check_reuse(self, mapped=False):
         try:
             ctx = moderngl.create_standalone_context(backend="egl")
         except Exception as exc:
@@ -258,9 +288,12 @@ class RenderTests(unittest.IsolatedAsyncioTestCase):
             256, size=layout.size[::-1], dtype=np.uint8
         )
         pack(data, folder, layout)
-        reader = Reader(folder)
-        self.addCleanup(reader.close)
-        renderer = SectionRenderer(ctx, reader)
+        if mapped:
+            reader = self.mapped_reader(ctx, folder)
+        else:
+            reader = Reader(folder)
+            self.addCleanup(reader.close)
+        renderer = SectionRenderer(ctx, reader, mapped=mapped)
         self.addCleanup(renderer.release)
         target = ctx.simple_framebuffer((140, 100))
         self.addCleanup(target.release)
@@ -269,7 +302,8 @@ class RenderTests(unittest.IsolatedAsyncioTestCase):
         async def draw(x, z=2, zoom=1, reuse=True):
             camera = Camera((x, 85.5, z + 0.5), zoom, ("xy",))
             reads = sum(reader.stats()["reads"])
-            row = await renderer.frame(camera, target, reuse=reuse)
+            row = await renderer.frame(camera, target, reuse=reuse, finish=False)
+            self.assertEqual(row["mapped"], mapped)
             self.assertEqual(row["reads"], sum(reader.stats()["reads"]) - reads)
             rendered = np.frombuffer(target.read(components=4), dtype=np.uint8).reshape(
                 100, 140, 4
@@ -290,7 +324,7 @@ class RenderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await draw(356.5, z=3, zoom=2))["reused"], 0)
         self.assertEqual((await draw(356.5, z=3, zoom=2, reuse=False))["reused"], 0)
 
-    async def check_render(self, block, grid=(3, 2)):
+    async def check_render(self, block, grid=(3, 2), *, mapped=False):
         try:
             ctx = moderngl.create_standalone_context(backend="egl")
         except Exception as exc:
@@ -308,10 +342,14 @@ class RenderTests(unittest.IsolatedAsyncioTestCase):
         levels = [data]
         while max(levels[-1].shape) > layout.tile_size:
             levels.append(next_level(levels[-1]))
-        reader = Reader(folder)
-        self.addCleanup(reader.close)
-        renderer = SectionRenderer(ctx, reader)
+        if mapped:
+            reader = self.mapped_reader(ctx, folder)
+        else:
+            reader = Reader(folder)
+            self.addCleanup(reader.close)
+        renderer = SectionRenderer(ctx, reader, mapped=mapped)
         self.addCleanup(renderer.release)
+        modes = set()
         for width, height in [(212, 128), (213, 127)]:
             fb = ctx.simple_framebuffer((width, height))
             self.addCleanup(fb.release)
@@ -347,7 +385,8 @@ class RenderTests(unittest.IsolatedAsyncioTestCase):
                         # black columns on one side due to float32 rounding.
                         center = [96, 96, 10.5]
                     cam = Camera(center, zoom, views)
-                    await renderer.frame(cam, fb)
+                    row = await renderer.frame(cam, fb, reuse=True)
+                    modes.add(row["mapped"])
                     self.assertEqual(ctx.error, "GL_NO_ERROR")
                     result = np.frombuffer(
                         fb.read(components=4), dtype=np.uint8
@@ -357,3 +396,4 @@ class RenderTests(unittest.IsolatedAsyncioTestCase):
                         for j in range(3):
                             np.testing.assert_array_equal(result[:, :, j], expected)
                         self.assertTrue(np.all(result[:, :, 3] == 255))
+        self.assertEqual(modes, {False, True} if mapped else {False})

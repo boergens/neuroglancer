@@ -25,7 +25,12 @@ import { SliceViewVolumeRenderLayer } from "#src/sliceview/volume/renderlayer.js
 import { SpindleComparison } from "#src/ui/spindle_comparison.js";
 import { SectionJump } from "#src/ui/spindle_jump.js";
 import type { Sample } from "#src/ui/spindle_timing.js";
-import { percentile, runJumps } from "#src/ui/spindle_timing.js";
+import {
+  measuredBandPlan,
+  nativePanels,
+  percentile,
+  runJumps,
+} from "#src/ui/spindle_timing.js";
 import { DataType } from "#src/util/data_type.js";
 import { RefCounted } from "#src/util/disposable.js";
 import { mat4 } from "#src/util/geom.js";
@@ -223,6 +228,11 @@ export class SpindleWidget extends RefCounted {
   private report = document.createElement("div");
   private apply = document.createElement("button");
   private budget = 0;
+  private measurement?: {
+    samples: Sample[];
+    prefix: string;
+    panels: PanelSize[];
+  };
   private levels = 0;
   private comparison = new SpindleComparison();
   private userProfile = false;
@@ -386,6 +396,7 @@ export class SpindleWidget extends RefCounted {
         if (signature === this.signature) return;
         this.signature = signature;
         this.controller?.abort();
+        this.measurement = undefined;
         this.apply.hidden = true;
         this.report.textContent = "";
         this.data = data;
@@ -417,6 +428,8 @@ export class SpindleWidget extends RefCounted {
     const volume = this.data[0];
     if (!volume?.disk?.native || this.controller) return;
     const { disk } = volume;
+    this.measurement = undefined;
+    this.apply.hidden = true;
     const position = Array.from(viewer.position.value);
     if (
       position.length !== 3 ||
@@ -427,7 +440,6 @@ export class SpindleWidget extends RefCounted {
     }
     const controller = (this.controller = new AbortController());
     present.disabled = test.disabled = true;
-    this.apply.hidden = true;
     report.textContent =
       "Opening raw grayscale sections. Use J to jump, T to time 48 jumps, H for help and Esc to return.";
     try {
@@ -476,6 +488,7 @@ export class SpindleWidget extends RefCounted {
             (maxReads
               ? ", peak reads at 1.3635 voxels/px. "
               : ", mixed zooms. "),
+          nativePanels(screen, views),
         );
       } else {
         report.textContent = "";
@@ -502,6 +515,7 @@ export class SpindleWidget extends RefCounted {
     const progress = (n: number) =>
       (test.textContent = "Stop · " + n + " / 48");
     progress(0);
+    this.measurement = undefined;
     this.apply.hidden = true;
     report.textContent =
       "Measuring GPU completion. The original view will be restored.";
@@ -528,8 +542,14 @@ export class SpindleWidget extends RefCounted {
     }
   }
 
-  private reportSamples(samples: Sample[], prefix = "Browser. ") {
+  private reportSamples(
+    samples: Sample[],
+    prefix = "Browser. ",
+    panels = this.data[0].panels,
+  ) {
+    this.measurement = { samples, prefix, panels };
     const { report, apply } = this;
+    apply.hidden = true;
     const cold = samples.filter((s) => s.reads > 0);
     if (!cold.length) {
       report.textContent =
@@ -538,6 +558,12 @@ export class SpindleWidget extends RefCounted {
     }
     const latency = cold.map((s) => s.elapsed);
     const target = this.inputs.get("targetMs")!.valueAsNumber;
+    const hz = this.inputs.get("refreshHz")!.valueAsNumber;
+    if (!(target > 0 && hz > 0)) {
+      report.textContent =
+        "Enter a positive target and refresh rate to evaluate the recorded jumps.";
+      return;
+    }
     const partial = samples.filter((s) => s.partial).length;
     const peak = Math.max(...cold.map((s) => s.serial));
     const misses = cold.filter((s) => s.elapsed >= target).length;
@@ -563,7 +589,6 @@ export class SpindleWidget extends RefCounted {
       " per stripe. " +
       partial +
       " partial first frames. Excludes display refresh and scanout.";
-    const hz = this.inputs.get("refreshHz")!.valueAsNumber;
     const errors = samples.reduce((n, s) => n + (s.readErrors ?? 0), 0);
     const second = samples.reduce((n, s) => n + (s.mirrorWins ?? 0), 0);
     const reads = samples.reduce((n, s) => n + s.reads, 0);
@@ -576,7 +601,7 @@ export class SpindleWidget extends RefCounted {
           hz +
           " Hz interval gives " +
           late +
-          " modeled misses."
+          (late === 1 ? " modeled miss." : " modeled misses.")
         : "") +
       (this.data[0]?.disk?.copies === 2
         ? " The second copy served " + second + " of " + reads + " reads."
@@ -594,6 +619,14 @@ export class SpindleWidget extends RefCounted {
         " ms.";
     }
     const guarded = samples.reduce((n, s) => n + (s.guardReads ?? 0), 0);
+    if (samples.some((s) => s.mapped != null)) {
+      report.textContent +=
+        " " +
+        samples.filter((s) => s.mapped).length +
+        "/" +
+        samples.length +
+        " jumps read directly into OpenGL buffers.";
+    }
     const split = samples.reduce((n, s) => n + (s.splitReads ?? 0), 0);
     if (guarded || split) {
       report.textContent +=
@@ -611,13 +644,76 @@ export class SpindleWidget extends RefCounted {
       report.append(warning);
     }
     const overhead = cold.map((s) => s.elapsed - s.service);
-    if (cold.length >= 10 && overhead.every((x) => x >= 0)) {
+    if (
+      !errors &&
+      !partial &&
+      cold.length >= 10 &&
+      overhead.every((x) => x >= 0)
+    ) {
       this.budget = Math.ceil(percentile(overhead, 0.95) * 10) / 10;
+      if (!this.budget) return;
       apply.hidden = false;
       apply.textContent = "Use " + this.budget.toFixed(1) + " ms viewer budget";
       apply.title =
         "Use the measured 95th percentile of GPU completion time minus the busiest drive's service time";
+      const { size, disk } = this.data[0];
+      const note = document.createElement("p");
+      note.className = "calibration";
+      report.append(note);
+      try {
+        const option = measuredBandPlan(
+          size,
+          panels,
+          this.hardware(),
+          disk?.copies ?? 1,
+          this.budget,
+        );
+        note.textContent =
+          "For the tested panels at " +
+          this.budget.toFixed(1) +
+          " ms viewer p95, " +
+          (option?.onTime
+            ? "the smallest band layout found uses " +
+              option.spindles +
+              (option.spindles === 1 ? " spindle" : " spindles") +
+              " (" +
+              option.latencyMs.toFixed(1) +
+              " ms modeled)."
+            : "none of the tested band layouts meets the target.");
+        if (option?.onTime) {
+          const code = document.createElement("code");
+          code.textContent =
+            "--grid " +
+            option.grid.join("x") +
+            " --block " +
+            blockArgument(option.block) +
+            " --tile " +
+            option.tile +
+            " --views " +
+            panels.map((p) => p.plane).join(",") +
+            (disk?.copies === 2 ? "  (add --drives and --mirror-drives)" : "");
+          note.append(code);
+        } else {
+          note.classList.add("warning");
+        }
+        if (late > 0) {
+          const warning = document.createElement("strong");
+          warning.className = "warning";
+          warning.textContent =
+            " At least one jump missed the target with a modeled refresh. Recheck after any hardware or layout change.";
+          note.append(warning);
+        }
+      } catch (e) {
+        note.textContent = (e as Error).message;
+      }
     }
+  }
+
+  private hardware() {
+    const hw: Hardware = { ...fastDrives };
+    for (const [key, input] of this.inputs) hw[key] = input.valueAsNumber;
+    if (this.shortStroke.checked) hw.nearSeekMs = this.near.valueAsNumber;
+    return hw;
   }
 
   private render() {
@@ -630,9 +726,11 @@ export class SpindleWidget extends RefCounted {
       if (this.dialog.open) this.dialog.close();
       return;
     }
-    const hw: Hardware = { ...fastDrives };
-    for (const [key, input] of this.inputs) hw[key] = input.valueAsNumber;
-    if (this.shortStroke.checked) hw.nearSeekMs = this.near.valueAsNumber;
+    const hw = this.hardware();
+    if (this.measurement) {
+      const { samples, prefix, panels } = this.measurement;
+      this.reportSamples(samples, prefix, panels);
+    }
     output.replaceChildren();
     let count = 0;
     let warning = false;

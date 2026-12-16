@@ -201,6 +201,13 @@ try {
   if (screenshot) await page.screenshot({ path: screenshot });
   const use = plan.locator(".measure button").nth(1);
   if (await use.isVisible()) {
+    assert.match(report, /For the tested panels/);
+    await plan.getByLabel("Display Hz").fill("60");
+    assert.match(
+      await plan.locator('[role="status"]').textContent(),
+      /60 Hz interval/,
+    );
+    await plan.getByLabel("Display Hz").fill("240");
     const ms = Number((await use.textContent()).split(" ")[1]);
     await use.click();
     assert.equal(Number(await inputs.nth(6).inputValue()), ms);

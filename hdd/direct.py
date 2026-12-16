@@ -108,13 +108,18 @@ class DirectBatch:
             self.handle.value = 0
             os.close(self.fd)
 
-    async def read(self, regions, on_submit=None):
+    async def read(self, regions, on_submit=None, buffers=None):
         n = len(regions)
         if self.busy or not self.handle.value or not 0 < n <= self.capacity:
             raise RuntimeError("Invalid direct batch state")
+        if buffers is None:
+            buffers = [self.disks[r.block.disk].buffer for r in regions]
+        if len(buffers) != n:
+            raise ValueError("Expected a buffer per direct read")
         jobs, addresses, events = self.jobs, self.addresses, self.events
         delays = []
         seen = set()
+        ranges = []
         for i, region in enumerate(regions):
             disk = region.block.disk
             drive = self.disks[disk]
@@ -124,7 +129,7 @@ class DirectBatch:
                 disk in seen
                 or offset < ALIGNMENT
                 or offset + count > drive.size
-                or not 0 < count <= len(drive.buffer)
+                or not 0 < count <= min(len(drive.buffer), len(buffers[i]))
                 or offset % ALIGNMENT
                 or count % ALIGNMENT
             ):
@@ -133,11 +138,17 @@ class DirectBatch:
             job = jobs[i]
             job.key = 0
             job.fd, job.offset = drive.coverage.route(drive.fd, offset, count)
-            job.buffer = c.addressof(c.c_char.from_buffer(drive.buffer))
+            job.buffer = c.addressof(c.c_char.from_buffer(buffers[i]))
+            if job.buffer % ALIGNMENT:
+                raise ValueError("Unaligned direct read buffer")
+            ranges.append((job.buffer, job.buffer + count))
             job.count = count
             job.eventfd = self.fd
             delays.append(drive.modeled_time(offset, count))
 
+        ranges.sort()
+        if any(a[1] > b[0] for a, b in zip(ranges, ranges[1:])):
+            raise ValueError("Overlapping direct read buffers")
         loop = asyncio.get_running_loop()
         changed = asyncio.Event()
         loop.add_reader(self.fd, changed.set)
@@ -154,13 +165,15 @@ class DirectBatch:
             while remaining or ready:
                 now = time.perf_counter()
                 if ready and ready[0][0] <= now:
-                    _, i = heapq.heappop(ready)
+                    _, i, available = heapq.heappop(ready)
                     region = regions[i]
                     drive = self.disks[region.block.disk]
-                    drive.record(start, region.count)
+                    # A previous completion can cause a long GPU upload.
+                    # Avoid charging that time to drives that are already done.
+                    drive.record(start, region.count, available)
                     # The renderer consumes the view before requesting the next
                     # completion. No per-tile slicing or data copy is needed.
-                    with memoryview(drive.buffer)[: region.count] as view:
+                    with memoryview(buffers[i]).cast("B")[: region.count] as view:
                         yield region, view
                     continue
                 if not remaining:
@@ -183,14 +196,16 @@ class DirectBatch:
                 count = check(
                     self.lib.io_getevents(self.handle, 0, remaining, events, None)
                 )
+                observed = time.perf_counter()
                 for j in range(count):
                     event = events[j]
                     i = event.data
                     if check(event.result) != regions[i].count:
                         raise OSError("Short direct I/O completion")
                     drive = self.disks[regions[i].block.disk]
-                    drive.backing_ms += (time.perf_counter() - start) * 1000
-                    heapq.heappush(ready, (start + delays[i], i))
+                    drive.backing_ms += (observed - start) * 1000
+                    deadline = start + delays[i]
+                    heapq.heappush(ready, (deadline, i, max(observed, deadline)))
                 remaining -= count
         finally:
             loop.remove_reader(self.fd)
