@@ -29,6 +29,8 @@ const { values: args } = parseArgs({
     trace: { type: "boolean" },
     strict: { type: "boolean" },
     "mixed-edges": { type: "boolean" },
+    "gpu-mib": { type: "string" },
+    "memory-mib": { type: "string" },
     "target-ms": { type: "string", default: "30" },
     "refresh-hz": { type: "string" },
     "include-scanout": { type: "boolean" },
@@ -44,6 +46,16 @@ if (!args.url || new URL(args.url).hostname !== "127.0.0.1") {
   throw new Error("Pass --url http://127.0.0.1:PORT/ from python -m hdd serve");
 }
 const viewport = { width: +args.width, height: +args.height };
+function cacheLimit(name) {
+  if (args[name] === undefined) return undefined;
+  const bytes = Number(args[name]) * 2 ** 20;
+  if (!Number.isSafeInteger(bytes) || bytes <= 0) {
+    throw new Error("Choose a positive cache size for --" + name);
+  }
+  return bytes;
+}
+const gpuMemoryLimit = cacheLimit("gpu-mib");
+const systemMemoryLimit = cacheLimit("memory-mib");
 const targetMs = Number(args["target-ms"]);
 const refreshHz =
   args["refresh-hz"] === undefined ? undefined : Number(args["refresh-hz"]);
@@ -409,6 +421,8 @@ try {
       "/stock/",
     );
   if (args["no-prefetch"]) state.prefetch = false;
+  if (gpuMemoryLimit) state.gpuMemoryLimit = gpuMemoryLimit;
+  if (systemMemoryLimit) state.systemMemoryLimit = systemMemoryLimit;
   state.layout = args.layout;
   start.hash = "#!" + encodeURIComponent(JSON.stringify(state));
   await page.goto(start.href);
@@ -596,6 +610,8 @@ try {
   );
   const summary = {
     viewport,
+    gpuMemoryLimit,
+    systemMemoryLimit,
     targetMs,
     refreshHz,
     displayIntervals: refreshHz === undefined ? undefined : displayIntervals,

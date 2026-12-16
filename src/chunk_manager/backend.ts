@@ -954,8 +954,9 @@ export class ChunkQueueManager extends SharedObjectCounterpart {
 
   private processGPUPromotions_() {
     const queueManager = this;
+    const releases: any[] = [];
     function evictFromGPUMemory(chunk: Chunk) {
-      queueManager.freeChunkGPUMemory(chunk);
+      queueManager.freeChunkGPUMemory(chunk, releases);
       chunk.source!.chunkManager.queueManager.updateChunkState(
         chunk,
         ChunkState.SYSTEM_MEMORY,
@@ -993,6 +994,7 @@ export class ChunkQueueManager extends SharedObjectCounterpart {
       }
       this.updateChunkState(promotionCandidate, ChunkState.GPU_MEMORY);
     }
+    this.releaseBatch(releases);
     if (updates.length) {
       // One worker message and one visible-chunks notification per batch.
       this.rpc!.invoke(
@@ -1003,24 +1005,29 @@ export class ChunkQueueManager extends SharedObjectCounterpart {
     }
   }
 
-  freeChunkGPUMemory(chunk: Chunk) {
-    ++this.gpuMemoryGeneration;
-    this.rpc!.invoke("Chunk.update", {
-      id: chunk.key,
-      state: ChunkState.SYSTEM_MEMORY,
-      source: chunk.source!.rpcId,
-    });
+  private releaseBatch(releases: any[]) {
+    if (releases.length) {
+      this.rpc!.invoke("Chunk.releaseBatch", { queue: this.rpcId, releases });
+    }
   }
 
-  freeChunkSystemMemory(chunk: Chunk) {
+  private release(chunk: Chunk, state: ChunkState, releases: any[]) {
+    const source = chunk.source!;
+    const update = { id: chunk.key, state, source: source.rpcId };
+    if (source.lowLatency) releases.push(update);
+    else this.rpc!.invoke("Chunk.update", update);
+  }
+
+  private freeChunkGPUMemory(chunk: Chunk, releases: any[]) {
+    ++this.gpuMemoryGeneration;
+    this.release(chunk, ChunkState.SYSTEM_MEMORY, releases);
+  }
+
+  private freeChunkSystemMemory(chunk: Chunk, releases: any[]) {
     if (chunk.state === ChunkState.SYSTEM_MEMORY_WORKER) {
       chunk.freeSystemMemory();
     } else {
-      this.rpc!.invoke("Chunk.update", {
-        id: chunk.key,
-        state: ChunkState.EXPIRED,
-        source: chunk.source!.rpcId,
-      });
+      this.release(chunk, ChunkState.EXPIRED, releases);
     }
   }
 
@@ -1066,17 +1073,18 @@ export class ChunkQueueManager extends SharedObjectCounterpart {
   }
 
   private processQueuePromotions_() {
+    const releases: any[] = [];
     const evict = (chunk: Chunk) => {
       switch (chunk.state) {
         case ChunkState.DOWNLOADING:
           cancelChunkDownload(chunk);
           break;
         case ChunkState.GPU_MEMORY:
-          this.freeChunkGPUMemory(chunk);
+          this.freeChunkGPUMemory(chunk, releases);
         // fallthrough
         case ChunkState.SYSTEM_MEMORY_WORKER:
         case ChunkState.SYSTEM_MEMORY:
-          this.freeChunkSystemMemory(chunk);
+          this.freeChunkSystemMemory(chunk, releases);
           break;
       }
       // Note: After calling this, chunk may no longer be valid.
@@ -1146,6 +1154,7 @@ export class ChunkQueueManager extends SharedObjectCounterpart {
       this.computeEvictionQueue.candidates(),
       this.computeCapacity,
     );
+    this.releaseBatch(releases);
   }
 
   process() {

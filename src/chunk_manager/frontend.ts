@@ -228,7 +228,7 @@ export class ChunkQueueManager extends SharedObject {
     resolve({ value: data });
   }
 
-  applyChunkUpdate(update: any) {
+  applyChunkUpdate(update: any, uploads?: Map<ChunkSource, Chunk[]>) {
     let visibleChunksChanged = false;
     const { rpc } = this;
     const source = <ChunkSource>rpc!.get(update.source);
@@ -275,8 +275,14 @@ export class ChunkQueueManager extends SharedObject {
         if (newState !== oldState) {
           switch (newState) {
             case ChunkState.GPU_MEMORY:
-              // console.log("Copying to GPU", chunk);
-              chunk.copyToGPU(this.gl);
+              if (uploads && !source.chunkRequesters?.has(key)) {
+                let group = uploads.get(source);
+                if (!group) uploads.set(source, (group = []));
+                group.push(chunk);
+              } else {
+                // Explicit requesters below must see the upload immediately.
+                chunk.copyToGPU(this.gl);
+              }
               visibleChunksChanged = true;
               break;
             case ChunkState.SYSTEM_MEMORY:
@@ -357,13 +363,25 @@ registerRPC("Chunk.update", function (x) {
   updateChunk(this, x);
 });
 
+registerRPC("Chunk.releaseBatch", function (x) {
+  const queue = this.get(x.queue) as ChunkQueueManager | undefined;
+  if (!queue) return;
+  let changed = false;
+  for (const update of x.releases) {
+    if (queue.applyChunkUpdate(update)) changed = true;
+  }
+  if (changed) queue.visibleChunksChanged.dispatch();
+});
+
 registerRPC("Chunk.uploadBatch", function (x) {
   const queue = this.get(x.queue) as ChunkQueueManager | undefined;
   if (!queue) return;
   let changed = false;
+  const uploads = new Map<ChunkSource, Chunk[]>();
   for (const update of x.updates) {
-    if (queue.applyChunkUpdate(update)) changed = true;
+    if (queue.applyChunkUpdate(update, uploads)) changed = true;
   }
+  for (const [source, chunks] of uploads) source.copyChunksToGPU(chunks);
   if (changed) {
     queue.visibleChunksChanged.dispatch();
     queue.immediateRedrawRequested.dispatch(false);
@@ -529,6 +547,10 @@ export class ChunkSource extends SharedObject {
 
   addChunk(key: string, chunk: Chunk) {
     this.chunks.set(key, chunk);
+  }
+
+  copyChunksToGPU(chunks: Chunk[]) {
+    for (const chunk of chunks) chunk.copyToGPU(this.gl);
   }
 
   /**

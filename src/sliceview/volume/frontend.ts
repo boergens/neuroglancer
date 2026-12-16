@@ -174,6 +174,7 @@ ${getShaderType(
 export interface ChunkFormatHandler extends Disposable {
   chunkFormat: ChunkFormat;
   getChunk(source: SliceViewChunkSource, x: any): SliceViewChunk;
+  copyChunksToGPU?(gl: GL, chunks: VolumeChunk[]): void;
 }
 
 export class VolumeChunkSource
@@ -223,6 +224,12 @@ export class VolumeChunkSource
 
   get chunkFormat() {
     return this.chunkFormatHandler.chunkFormat;
+  }
+
+  copyChunksToGPU(chunks: VolumeChunk[]) {
+    const handler = this.chunkFormatHandler;
+    if (handler.copyChunksToGPU) handler.copyChunksToGPU(this.gl, chunks);
+    else super.copyChunksToGPU(chunks);
   }
 
   computeChunkIndices(voxelCoord: Float32Array): {

@@ -14,9 +14,15 @@
  * limitations under the License.
  */
 
-import { describe } from "vitest";
+import { describe, expect, it } from "vitest";
+import { ChunkState } from "#src/chunk_manager/base.js";
 import { chunkFormatTest } from "#src/sliceview/chunk_format_testing.js";
-import { ChunkFormat } from "#src/sliceview/uncompressed_chunk_format.js";
+import {
+  ChunkFormat,
+  UncompressedChunkFormatHandler,
+} from "#src/sliceview/uncompressed_chunk_format.js";
+import { makeVolumeChunkSpecification } from "#src/sliceview/volume/base.js";
+import type { VolumeChunkSource } from "#src/sliceview/volume/frontend.js";
 import type {
   TypedNumberArray,
   TypedNumberArrayConstructor,
@@ -24,6 +30,7 @@ import type {
 import { DataType } from "#src/util/data_type.js";
 import { prod4 } from "#src/util/geom.js";
 import { getRandomValues } from "#src/util/random.js";
+import { initializeWebGL } from "#src/webgl/context.js";
 
 function fillSequential(array: TypedNumberArray) {
   const length = array.length;
@@ -33,6 +40,99 @@ function fillSequential(array: TypedNumberArray) {
 }
 
 describe("sliceview/uncompressed_chunk_format", () => {
+  it.each([32, 128])(
+    "compacts a shared section texture with a %i pixel limit",
+    async (limit) => {
+      const gl = initializeWebGL(document.createElement("canvas"));
+      // Exercise both a 16 × 4 texture and a flattened 64 × 1 texture.
+      gl.maxTextureSize = limit;
+      const spec = makeVolumeChunkSpecification({
+        rank: 3,
+        chunkDataSize: Uint32Array.of(16, 1, 4),
+        upperVoxelBound: Float32Array.of(66, 1, 4),
+        dataType: DataType.UINT8,
+      });
+      const format = new UncompressedChunkFormatHandler(gl, spec);
+      const source = {
+        spec: { ...spec, singleScale: true },
+        chunkFormatHandler: format,
+        chunkFormat: format.chunkFormat,
+      } as unknown as VolumeChunkSource;
+      const fb = gl.createFramebuffer();
+      const tiles = Array.from({ length: 5 }, (_, i) =>
+        format.getChunk(source, {
+          chunkGridPosition: Float32Array.of(i, 0, 0),
+          chunkDataSize: i === 4 ? Uint32Array.of(2, 1, 4) : undefined,
+          data: new Uint8Array(i === 4 ? 8 : 64).fill(i + 1),
+        }),
+      );
+      const read = (i: number) => {
+        const tile = tiles[i];
+        expect(tile.state).toBe(ChunkState.GPU_MEMORY);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+        gl.framebufferTexture2D(
+          gl.FRAMEBUFFER,
+          gl.COLOR_ATTACHMENT0,
+          gl.TEXTURE_2D,
+          tile.texture,
+          0,
+        );
+        expect(gl.checkFramebufferStatus(gl.FRAMEBUFFER)).toBe(
+          gl.FRAMEBUFFER_COMPLETE,
+        );
+        const data = new Uint32Array(4);
+        const { textureShape, row } = tile.textureLayout!;
+        gl.readPixels(
+          textureShape[0] - 1,
+          row + textureShape[1] - 1,
+          1,
+          1,
+          gl.RGBA_INTEGER,
+          gl.UNSIGNED_INT,
+          data,
+        );
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        expect(gl.getError()).toBe(gl.NO_ERROR);
+        return data[0];
+      };
+      try {
+        format.copyChunksToGPU(gl, tiles);
+        const shared = tiles[0].texture;
+        expect(tiles[3].texture).toBe(shared);
+        expect(tiles[4].texture).not.toBe(shared);
+        expect(tiles.map((_, i) => read(i))).toEqual([1, 2, 3, 4, 5]);
+        tiles[0].freeGPUMemory(gl);
+        tiles[2].freeGPUMemory(gl);
+        await Promise.resolve();
+        expect(tiles[1].textureLayout!.row).toBe(0);
+        expect(tiles[3].textureLayout!.row).toBe(
+          format.textureLayout.textureShape[1],
+        );
+        expect(read(1)).toBe(2);
+        expect(read(3)).toBe(4);
+        (tiles[3].data as Uint8Array).fill(23);
+        tiles[3].updateFromCpuData(gl);
+        expect(read(1)).toBe(2);
+        expect(read(3)).toBe(23);
+        format.copyChunksToGPU(gl, [tiles[0], tiles[2]]);
+        expect(tiles[2].texture).not.toBe(shared);
+        expect(tiles[0].texture).toBe(tiles[2].texture);
+        tiles[3].freeGPUMemory(gl);
+        tiles[1].freeGPUMemory(gl);
+        await Promise.resolve();
+        expect(gl.isTexture(shared)).toBe(false);
+        expect(read(0)).toBe(1);
+        expect(read(2)).toBe(3);
+      } finally {
+        for (const tile of tiles)
+          if (tile.state === ChunkState.GPU_MEMORY) tile.freeGPUMemory(gl);
+        gl.deleteFramebuffer(fb);
+        format.dispose();
+        gl.getExtension("WEBGL_lose_context")?.loseContext();
+      }
+    },
+  );
+
   describe("data access", () => {
     for (const volumeSize of [
       Uint32Array.of(64, 64, 64, 1),

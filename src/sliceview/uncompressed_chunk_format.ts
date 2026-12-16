@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import { ChunkState } from "#src/chunk_manager/base.js";
 import {
   SingleTextureChunkFormat,
   SingleTextureVolumeChunk,
@@ -51,6 +52,7 @@ import {
 } from "#src/webgl/texture_access.js";
 
 class TextureLayout extends RefCounted {
+  row = 0;
   strides: Uint32Array;
   textureShape: Uint32Array;
   constructor(
@@ -217,7 +219,7 @@ ${shaderType} getDataValueAt(highp ivec3 p`;
         sum +=
           fixedChunkPosition[chunkDim] * strides[chunkDim * textureDims + i];
       }
-      stridesUniform[i] = sum;
+      stridesUniform[i] = sum + (i === 1 ? textureLayout.row : 0);
     }
     for (let i = 0; i < 3; ++i) {
       const chunkDim = chunkDisplaySubspaceDimensions[i];
@@ -283,12 +285,92 @@ interface Source extends VolumeChunkSource {
   chunkFormatHandler: UncompressedChunkFormatHandler;
 }
 
+// One WebGL allocation for a group of equal-sized 8-bit sections. Keep
+// separate CPU arrays, chunk keys and eviction decisions for the individual
+// tiles. A group never outlives its last tile.
+const MAX_BATCH_BYTES = 1 << 20;
+let staging = new Uint8Array(0);
+
+class TextureBatch {
+  private texture: WebGLTexture;
+  private pending = false;
+
+  constructor(
+    private gl: GL,
+    private tiles: Set<UncompressedVolumeChunk>,
+    private width: number,
+    private height: number,
+  ) {
+    this.texture = gl.createTexture();
+    for (const tile of tiles) {
+      tile.texture = this.texture;
+      tile.batch = this;
+      tile.textureLayout = new TextureLayout(gl, tile.chunkDataSize, 2);
+      tile.state = ChunkState.GPU_MEMORY;
+    }
+    this.upload();
+  }
+
+  upload() {
+    const { gl, tiles, width, height } = this;
+    this.pending = false;
+    const bytes = width * height * tiles.size;
+    if (staging.length < bytes) staging = new Uint8Array(MAX_BATCH_BYTES);
+    let row = 0;
+    for (const tile of tiles) {
+      tile.textureLayout!.row = row;
+      staging.set(tile.data as Uint8Array, row * width);
+      row += height;
+    }
+    gl.bindTexture(gl.TEXTURE_2D, this.texture);
+    setTwoDimensionalTextureData(
+      gl,
+      tiles.values().next().value!.chunkFormat,
+      staging.subarray(0, bytes),
+      width,
+      row,
+    );
+    gl.bindTexture(gl.TEXTURE_2D, null);
+  }
+
+  remove(tile: UncompressedVolumeChunk) {
+    this.tiles.delete(tile);
+    if (this.tiles.size === 0) {
+      this.pending = false;
+      this.gl.deleteTexture(this.texture);
+    } else if (!this.pending) {
+      // Evictions arrive in batches. Resize once, and only if tiles remain.
+      // A single retained tile must not pin the whole texture in GPU memory.
+      this.pending = true;
+      queueMicrotask(() => {
+        if (this.pending) this.upload();
+      });
+    }
+  }
+}
+
 export class UncompressedVolumeChunk extends SingleTextureVolumeChunk<
   TypedArray,
   TextureLayout
 > {
   declare CHUNK_FORMAT_TYPE: ChunkFormat;
   declare source: Source;
+  batch?: TextureBatch;
+
+  freeGPUMemory(gl: GL) {
+    if (!this.batch) return super.freeGPUMemory(gl);
+    this.batch.remove(this);
+    this.batch = undefined;
+    this.state = ChunkState.SYSTEM_MEMORY;
+    this.texture = null;
+    this.textureLayout!.dispose();
+    this.textureLayout = null;
+  }
+
+  updateFromCpuData(gl: GL) {
+    if (this.batch) this.batch.upload();
+    else super.updateFromCpuData(gl);
+  }
 
   setTextureData(gl: GL) {
     const { source } = this;
@@ -406,6 +488,36 @@ export class UncompressedChunkFormatHandler
       chunk.textureLayout = this.fillValueChunk.textureLayout;
     }
     return chunk;
+  }
+
+  copyChunksToGPU(gl: GL, chunks: UncompressedVolumeChunk[]) {
+    const { textureShape } = this.textureLayout;
+    const [w, h] = textureShape;
+    const limit = Math.min(
+      Math.floor(gl.maxTextureSize / h),
+      Math.floor(MAX_BATCH_BYTES / (w * h)),
+    );
+    let group = new Set<UncompressedVolumeChunk>();
+    for (const tile of chunks) {
+      if (
+        limit < 2 ||
+        textureShape.length !== 2 ||
+        !tile.source.spec.singleScale ||
+        tile.chunkDataSize !== tile.source.spec.chunkDataSize ||
+        !(tile.data instanceof Uint8Array) ||
+        tile.data.length !== w * h
+      ) {
+        tile.copyToGPU(gl);
+        continue;
+      }
+      group.add(tile);
+      if (group.size === limit) {
+        new TextureBatch(gl, group, w, h);
+        group = new Set();
+      }
+    }
+    if (group.size > 1) new TextureBatch(gl, group, w, h);
+    else for (const tile of group) tile.copyToGPU(gl);
   }
 }
 

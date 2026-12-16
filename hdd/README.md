@@ -788,6 +788,36 @@ An initial comparison used the first 40 identical random jumps in a 1920 × 1080
 
 The full 100-jump fork run had a 42.6 ms p95 and 57.4 ms maximum. The corresponding 100 cached revisits had a 3.5 ms median and 7.6 ms p95. **These measurements miss the 30 ms goal for some jumps.** They measure a software path with modeled drive delays. Physical HDD and screen timings remain unverified.
 
+#### Sending tiles to WebGL in groups
+
+The browser now combines equal-sized image tiles from the same upload into one WebGL texture, up to 1 MiB. Neuroglancer can still inspect and evict each tile separately. After a group of evictions, the remaining tiles occupy a smaller texture. Clipped edge tiles use the usual individual uploads.
+
+I compared this change with [the previous build](https://github.com/boergens/neuroglancer/commit/1b84742bfe8c55ef0eb26b2e2b221dbc349be475) on the same shared NVIDIA L4 host. The 1920 × 1080 Chromium viewer used local WebSockets, direct reads split between **two NVMe devices**, and simulated 15,000 RPM delays. XY used seven logical stripes for a 6144 × 4096 × 512 volume. Three sections used nine for a 2304³ volume. Both used full-width bands and 128-wide tiles. The times below cover jumps with reads through the WebGL pixel check, in milliseconds.
+
+| Layout and workload           | Jumps | Earlier p95 | New median | New p95 | New max | ≥30 ms before display | ≥30 ms with two 240 Hz intervals |
+| ----------------------------- | ----: | ----------: | ---------: | ------: | ------: | --------------------: | -------------------------------: |
+| XY at 1.3635 voxels/px        |   500 |        41.2 |       21.5 |    28.6 |    35.4 |                    20 |                              243 |
+| Three at 1.3635 voxels/px     |   500 |        30.5 |       20.2 |    28.2 |    38.4 |                    20 |                              159 |
+| XY across scale boundaries    |   176 |        32.2 |       15.0 |    25.7 |    45.0 |                     2 |                               30 |
+| Three across scale boundaries |   240 |        26.7 |       13.7 |    24.3 |    34.2 |                     3 |                               37 |
+
+The first two rows each combine two runs of the same 250 cameras in reversed test order. The 1.3635 zoom is just below the switch to the next coarser scale. The scale sweep uses both sides of each switch, with immediate revisits. The table excludes 304 cached XY jumps and 240 cached three-section jumps from the sweep.
+
+I also tested frequent evictions with a 6 MiB GPU cache and 9 MiB system cache, and rapid changes with three superseded requests before each timed jump. Across all four workloads the new browser completed 1,896 jumps with reads and 824 from cache. All 13,662,296 sampled pixels matched. No first frame was partial. **47 jumps missed 30 ms before display and 544 missed after adding two refresh intervals** to the read-backed times. Use the fullscreen path for more margin.
+
+To repeat one run of each workload, use `--layout xy` on the seven-stripe pack or `--layout 4panel` on the nine-stripe pack. Adjust the port to match the server.
+
+```bash
+test_viewer() {
+  node tests/hdd/benchmark.mjs --url http://127.0.0.1:8080/ --minimal --vulkan \
+    --layout xy --seed 518 --strict --verify --refresh-hz 240 --include-scanout "$@"
+}
+test_viewer --count 250 --zoom 1.3635
+test_viewer --count 240 --zoom sweep --warm
+test_viewer --count 140 --mixed-edges --gpu-mib 6 --memory-mib 9 --warm
+test_viewer --count 100 --zoom 1 --burst 3
+```
+
 Simulation uses a seeded head position, square-root seek curve, rotational phase, track-dependent speed and serialized reads per stripe. Actual backing reads overlap the simulated service interval. Slow reads can overrun it. `15k-worst` and `7200-worst` force full seeks, a full revolution and inner-track speed. The server never supplies simulated image bytes.
 
 The fast path loads the selected resolution directly, cancels unneeded requests and coalesces adjacent tiles. It holds the previous frame until the replacement is ready, with a 250 ms fallback to ordinary rendering if loading stalls. The planner applies to orthogonal sections of a single image. Rotations, multiple layers, other overlays and concurrent viewers can cost more. An oblique plane crossing many one-voxel slabs is particularly expensive.
