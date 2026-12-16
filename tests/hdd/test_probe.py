@@ -67,6 +67,20 @@ class ProbeTests(unittest.TestCase):
             probe_files(SimpleNamespace(**(options | changes)))
         return json.loads(buffer.getvalue())
 
+    def test_temporary_ranges(self):
+        root = self.files[0].parent
+        before = set(root.iterdir())
+        with contextlib.redirect_stderr(io.StringIO()):
+            result = self.probe(
+                files=[root, root], allocate_scratch=True, span_bytes=1048579
+            )
+        self.assertEqual(result["scratch"]["reserved_bytes"], 2097152)
+        self.assertEqual(result["scratch"]["written_bytes"], 8 * 2 * 4096)
+        self.assertEqual(result["requested_bytes"], 7 * 2 * 4096)
+        self.assertEqual(set(root.iterdir()), before)
+        with self.assertRaisesRegex(ValueError, "span-bytes"):
+            self.probe(files=[root], allocate_scratch=True)
+
     def test_read_only(self):
         times = [f.stat().st_mtime_ns for f in self.files]
         output = self.folder / "test.json"

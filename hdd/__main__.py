@@ -211,7 +211,7 @@ def main():
     )
     probe = sub.add_parser(
         "probe",
-        help="Measure direct reads on existing data files before packing (Linux)",
+        help="Measure direct reads on existing or temporary files before packing (Linux)",
     )
     probe.add_argument(
         "files",
@@ -344,8 +344,8 @@ def main():
     trial = sub.add_parser(
         "trial",
         parents=[bench],
-        help="Time a proposed layout on existing files before packing (Linux)",
-        description="Use existing files as raw bytes at the proposed stripe offsets. Reads only. No pack, image decoding, guards or simulated delays.",
+        help="Time a proposed layout on existing or temporary files before packing (Linux)",
+        description="Read existing files at the proposed stripe offsets or explicitly allocate temporary files. No pack, image decoding, guards or simulated delays.",
     )
     trial.add_argument(
         "files",
@@ -376,6 +376,12 @@ def main():
         help="Fail the trial on any unknown placement or non-consecutive file extents",
     )
     layout_options(trial)
+    for command in (trial, probe):
+        command.add_argument(
+            "--allocate-scratch",
+            action="store_true",
+            help="Supply directories instead of files. Reserve the full span of each stripe in a new temporary file and write all test ranges. For probe, specify --span-bytes.",
+        )
     trial.set_defaults(
         direct=True,
         simulate="none",

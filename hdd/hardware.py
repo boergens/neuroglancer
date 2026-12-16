@@ -6,7 +6,7 @@ import stat
 from pathlib import Path
 
 
-def check_data_file(fd, span, seen):
+def check_data_file(fd, span, seen, *, reservation=None):
     """Reject repeated, undersized or visibly sparse files before a load test."""
     info = os.fstat(fd)
     identity = info.st_dev, info.st_ino
@@ -15,7 +15,11 @@ def check_data_file(fd, span, seen):
     seen.add(identity)
     if info.st_size < span:
         raise ValueError(f"Need at least {span} bytes, found {info.st_size}")
-    if hasattr(os, "SEEK_HOLE"):
+    if reservation is not None:
+        # Only private, newly allocated files can leave untested pages
+        # unwritten. Check the identity and every planned window instead.
+        reservation.check(fd, span)
+    elif hasattr(os, "SEEK_HOLE"):
         try:
             hole = os.lseek(fd, 0, os.SEEK_HOLE)
         except OSError:

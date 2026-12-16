@@ -1011,7 +1011,7 @@ export class SpindleWidget extends RefCounted {
         command.textContent = probe.command;
         const help = document.createElement("small");
         help.textContent =
-          "Use a fully written regular file on Linux. The test reads from opposite ends of the planned file span. Check the complete array with a packed volume.";
+          "Use a fully written regular file on Linux. To test an empty drive, replace /path/to/existing-file with --allocate-scratch /mnt/disk01. This reserves the full span in a temporary file and writes the test ranges. Check the final pack separately.";
         details.append(summary, command, help);
         article.append(details);
       }

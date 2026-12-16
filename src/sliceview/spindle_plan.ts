@@ -497,13 +497,17 @@ export function arrayTrialCommand(
   copies: number,
   { spindles, maxBytes }: Pick<BlockOption, "spindles" | "maxBytes">,
   layoutArguments: string,
+  temporary = false,
 ) {
   const continuation = " \\\n  ";
   const { probe, nearSeekMs, targetMs, refreshHz, displayIntervals } = hardware;
   const drives = spindles / copies;
-  const files = (first: number) => diskPaths(first, drives) + "/existing.bin";
+  const files = (first: number) =>
+    diskPaths(first, drives) + (temporary ? "" : "/existing.bin");
   return [
-    "python -m hdd trial " + files(1),
+    "python -m hdd trial " +
+      (temporary ? "--allocate-scratch " : "") +
+      files(1),
     ...(copies === 2 ? ["--mirror-files " + files(drives + 1)] : []),
     "--size " + size.join("x") + " " + layoutArguments,
     ...(probe || nearSeekMs !== undefined

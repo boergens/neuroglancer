@@ -55,6 +55,8 @@ Choose **Use a measured HDD read time → Open drive test** to estimate from the
 
 To measure the planned layout before conversion, select **Test the array and GPU before packing**. Supply one existing, fully written file per drive at least as large as requested. The Linux trial reads the planned offsets and draws their contents offscreen using EGL. It leaves the files unchanged. Inspect `trial.json` in **latency.html**. Repeat after packing because the final files may have different placement or fragmentation.
 
+For [empty drives](hdd/README.md#test-empty-drives), choose **Use temporary files**. The generated command uses mounted directories, reserves the full planned space on each disk, writes only the ranges needed for the trial and cleans up afterward. Recent writes can remain in drive caches. Check the final pack separately.
+
 Open [the local guide](hdd/README.md) at **Size the array**. The earlier source-build steps are already done. Use the **HDD** dialog to compare layouts at your display resolution and drive speeds. A 30 ms result is a hardware target. The automated tests time GPU completion. Their display allowance is a model. The terminal benchmarks need both `--refresh-hz` and `--include-scanout` to count both intervals.
 
 To test real disks, run the following on Linux with EGL, changing the pack, screen and refresh rate to match your installation. Add `--mapped` if you use it in the local window. Open the resulting file in `latency.html`. This runs 1,000 jumps in each of four workloads. It returns a failure status if the OS cannot confirm independent HDDs and storage reads, or a jump misses the budget including the two display intervals.

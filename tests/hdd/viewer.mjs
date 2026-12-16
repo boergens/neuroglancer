@@ -227,6 +227,16 @@ try {
   assert(oneCopyReads > 0);
   await copies.selectOption("2");
   assert.match(await recipe(), /--mirror-files/);
+  await trial.getByRole("button", { name: "Use temporary files" }).click();
+  assert.match(await recipe(), /hdd trial --allocate-scratch \/mnt\/disk/);
+  assert.match(await recipe(), /--mirror-files \/mnt\/disk/);
+  assert.doesNotMatch(await recipe(), /existing\.bin/);
+  assert.match(
+    await trial.locator(".trial-help").textContent(),
+    /removes the temporary files/,
+  );
+  await trial.getByRole("button", { name: "Use existing files" }).click();
+  assert.match(await recipe(), /existing\.bin/);
   assert.equal(Number(await drives()), single * 2);
   assert.equal(Number(await reads()), oneCopyReads * 2);
   assert.match(

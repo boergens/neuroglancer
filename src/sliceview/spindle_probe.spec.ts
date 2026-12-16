@@ -7,7 +7,7 @@ import {
   fastDrives,
   spindlePlan,
 } from "#src/sliceview/spindle_plan.js";
-import { readDriveProbe } from "#src/sliceview/spindle_probe.js";
+import { probeSummary, readDriveProbe } from "#src/sliceview/spindle_probe.js";
 
 // Artificial two-drive fixture. Keep the summary rounded to make sure
 // decisions use the actual maximum, including a sub-millisecond tail.
@@ -48,6 +48,17 @@ const panels: PanelSize[] = (["xy", "xz", "yz"] as const).map((plane) => ({
 }));
 
 describe("measured disk sizing", () => {
+  it("identifies tests on newly prepared files", () => {
+    const data = fixture();
+    const probe = readDriveProbe({
+      ...data,
+      summary: { ...data.summary, scratch: { windows: 6 } },
+    });
+    expect(probeSummary(probe)).toContain(
+      "Drive caches may retain recent writes.",
+    );
+    expect(probeSummary(readDriveProbe(data))).not.toContain("Temporary test");
+  });
   it("checks raw rounds, shortest span and actual simultaneous drives", () => {
     const report = fixture();
     const probe = readDriveProbe(report);

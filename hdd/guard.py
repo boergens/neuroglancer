@@ -104,8 +104,22 @@ class Coverage:
     unless they still turn a discontiguous read into a contiguous one.
     """
 
-    def __init__(self, file, length, path, catalog, number, stack, *, direct=False):
-        self.mapping = locate(file.fileno(), length, header=ALIGNMENT)
+    def __init__(
+        self,
+        file,
+        length,
+        path,
+        catalog,
+        number,
+        stack,
+        *,
+        direct=False,
+        reservation=None,
+    ):
+        self.reservation = reservation
+        self.mapping = locate(
+            file.fileno(), length, header=ALIGNMENT, reserved=reservation is not None
+        )
         self.ranges = []
         self.starts = []
         self.guard_bytes = 0
@@ -149,6 +163,8 @@ class Coverage:
         return None
 
     def route(self, fd, offset, count):
+        if self.reservation is not None:
+            self.reservation.require(offset, count)
         if self.mapping and self.mapping.crosses(offset, count):
             at = self.lookup(offset, offset + count)
             if at is not None:

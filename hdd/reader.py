@@ -17,6 +17,7 @@ from .guard import Coverage, aggregate, default_read, load_catalog
 from .hardware import check_data_file, independent_rotating, topology
 from .layout import ALIGNMENT, Block, Index, Layout, Tile, align
 from .pack import check_file, load_manifest
+from .scratch import Reservation, identity
 
 
 @dataclass(frozen=True)
@@ -68,6 +69,13 @@ class Spindle:
             flags |= os.O_DIRECT
         self.fd = os.open(path, flags)
         resources.callback(os.close, self.fd)
+        if (
+            coverage.reservation
+            and identity(os.fstat(self.fd)) != coverage.reservation.file_id
+        ):
+            raise ValueError(
+                "Temporary test file changed before opening for direct reads"
+            )
         if direct:
             # Reuse a page-aligned buffer. The executor is serial per disk.
             self.buffer = resources.enter_context(mmap.mmap(-1, max_read))
@@ -234,11 +242,14 @@ class TrialFiles:
     layout: Layout
     files: tuple[Path, ...]
     mirrors: tuple[Path, ...] = ()
+    reservations: tuple[Reservation, ...] = ()
 
     def __post_init__(self):
         count = self.layout.disks
         if len(self.files) != count or (self.mirrors and len(self.mirrors) != count):
             raise ValueError(f"Provide {count} files per copy in grid order")
+        if self.reservations and len(self.reservations) != count + len(self.mirrors):
+            raise ValueError("Expected one temporary file per drive")
 
 
 class Reader:
@@ -292,13 +303,21 @@ class Reader:
         with ExitStack() as stack:
             for i, path in enumerate(paths):
                 disk = i % self.index.layout.disks
+                reservation = (
+                    folder.reservations[i]
+                    if manifest is None and folder.reservations
+                    else None
+                )
                 if manifest is None and not path.is_file():
                     raise ValueError(f"Trial input {i + 1} must be a regular file")
                 with path.open("rb") as f:
                     if manifest is None:
                         try:
                             info = check_data_file(
-                                f.fileno(), self.index.lengths[disk], seen
+                                f.fileno(),
+                                self.index.lengths[disk],
+                                seen,
+                                reservation=reservation,
                             )
                         except ValueError as e:
                             raise ValueError(f"Trial input {i + 1}. {e}") from e
@@ -317,6 +336,7 @@ class Reader:
                         number,
                         stack,
                         direct=direct,
+                        reservation=reservation,
                     )
                 physical.append(
                     Spindle(

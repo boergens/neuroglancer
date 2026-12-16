@@ -33,6 +33,7 @@ interface Summary {
   stroke_percent?: number;
   direct?: boolean;
   trial_files?: boolean;
+  scratch?: { reserved_bytes?: number; written_bytes?: number };
   address_test?: { filled_bytes?: number; volume_bytes?: number };
   copies?: number;
   physical_files?: number;
@@ -107,7 +108,11 @@ function hardware(s: Summary) {
   const stored = [
     direct ? "Direct I/O" : "Buffered or unknown I/O",
     s.address_test ? "Sparse address test, only scheduled ranges written" : "",
-    s.trial_files ? "Layout trial on existing files, no packed volume" : "",
+    s.scratch
+      ? "Temporary layout trial, no packed volume. Drive caches may retain recent writes"
+      : s.trial_files
+        ? "Layout trial on existing files, no packed volume"
+        : "",
     files
       ? files +
         (s.trial_files || s.address_test ? " test files" : " pack files")

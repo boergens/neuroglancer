@@ -234,7 +234,7 @@ node hdd/plan.mjs --size 10000x10000x10000 --panel 960x540 --views xy,xz,yz \
 
 ### Test a layout before packing
 
-On a Linux machine with the drives and an EGL GPU, you can measure the complete read and render workload **before converting the volume**. Open **HDD → Compare block sizes for a display**, select a row, then expand **Test this layout on existing files**. The offline calculator generates the same command under **Test the array and GPU before packing**. Both show how large each input file should be. The test uses one display.
+On a Linux machine with the drives and an EGL GPU, you can measure the complete read and render workload **before converting the volume**. Open **HDD → Compare block sizes for a display**, select a row, then expand **Test this layout before packing**. The offline calculator generates the same command under **Test the array and GPU before packing**. Both show how large each input file should be. The test uses one display.
 
 For the 1 TB XY example, supply seven existing, fully written regular files on seven drives. If each is at least 163,428,175,872 bytes, even the largest stripe will fit. Replace the paths below with your actual files in stripe order. Use stable files that nothing else is reading or writing. **The trial reads existing bytes at the exact offsets the proposed layout would use.** It skips the first 4 KiB reserved for the pack header. It neither changes nor decodes the files. The renderer treats the bytes as arbitrary grayscale texels, renders offscreen and checks pixel samples against the bytes read. No image data or filenames are saved in the timing report.
 
@@ -249,6 +249,30 @@ python -m hdd trial /mnt/disk{01..07}/existing.bin \
 This runs 1,000 jumps with direct I/O across four workloads. Add `--mapped` to test the mapped OpenGL path. For two copies, provide `--mirror-files` followed by a second set of files on separate drives. The trial races both reads and checks the winning bytes. The files may have unrelated contents. No pack, guard files, overview preload or simulated timings are used. Use **probe** instead to test a single drive or a subset of the array.
 
 For a limited-travel layout add `--require-contiguous --max-span-bytes N`, where N is the span used for planning. This checks Linux filesystem mappings, which cannot determine actual head travel. The trial rejects duplicate inputs, undersized files and detectable holes. The hardware and target checks run after writing **trial.json** and return a failure status on any miss or unconfirmed hardware. Open it in **latency.html** to inspect the results or in **Use measured viewer time** to update the estimate. The final pack may have different placement, fragmentation or read timing. [Repeat the benchmark on the real pack](#check-an-actual-array-in-one-run).
+
+#### Test empty drives
+
+If you have drives with free space but no large data files, choose **Use temporary files**. This changes the example command. It does not run it. The default command still reads existing files. Both `probe` and `trial` accept `--allocate-scratch`. With this flag, pass **mounted directories** in place of the existing files, including any mirror paths.
+
+**This option reserves real space and writes test data.** On Linux it checks available space, then uses [fallocate](https://man7.org/linux/man-pages/man2/fallocate.2.html) to reserve the entire planned file on each drive. It fills only the ranges the test will read, including warm-up. Each file has its own private temporary directory. The test verifies file identity and checks for holes in the requested ranges before timing direct reads. It includes the reserved but unwritten space when checking [extent placement](https://docs.kernel.org/filesystems/fiemap.html). A read outside the prepared ranges fails the trial. Files are removed on normal exit and handled errors. An interrupted machine or a killed process can leave `.neuroglancer-test-*` directories behind.
+
+For a 1 TB cube, the 24-drive three-panel example needs up to **143,048,265,728 bytes free per drive** and about 3.43 TB in total. Start with one candidate, then check the array. The following commands assume 15,000 RPM, limited travel, 12 ms for the viewer and two 240 Hz display intervals. On a new drive the first command reserves 143 GB but writes just over 164 MB for 1,000 test reads and one positioning read.
+
+```bash
+python -m hdd probe --allocate-scratch /mnt/disk01 \
+  --read-bytes 163840 --span-bytes 143048265728 --budget-ms 9.666 \
+  --require-hdd --require-contiguous --require-target --output drive-test.json
+
+python -m hdd trial --allocate-scratch /mnt/disk{01..24} \
+  --size 10000x10000x10000 --views xy,xz,yz --grid 1x8 --block fullx106 --tile 106 \
+  --screen 1920x1080 --refresh-hz 240 --include-scanout --target-ms 30 \
+  --suite --count 250 --mapped --verify --compare-ram --require-hdd \
+  --require-contiguous --max-span-bytes 143048265728 --require-target --output trial.json
+```
+
+With `--require-hdd`, temporary tests check for independent rotating drives before allocating. **A file's length does not establish its physical span.** On this test machine a 143 GB reservation on a busy nonrotating filesystem had 6,139 breaks and spanned 4.06 TB of filesystem addresses. The kernel confirmed all 163,840,000 requested bytes. This placement would fail the limited-travel check. Look at `placement` in the JSON and [audit the actual pack](#check-physical-placement-on-linux).
+
+Direct I/O bypasses the OS page cache. Drive and controller caches may still retain recent writes. Use the result to screen layouts. Test again on the final pack after other activity has displaced cached writes. The array trial measures rendering and reads through GPU completion. It cannot establish physical input-to-screen latency.
 
 ### Short-stroke estimates for high-capacity drives
 

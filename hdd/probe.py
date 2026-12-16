@@ -10,6 +10,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 
+from . import scratch
 from .benchmark import distribution
 from .hardware import check_data_file, independent_rotating, io_bytes, topology
 from .layout import ALIGNMENT, MAX_BAND_READ
@@ -33,6 +34,35 @@ def read_at(fd, buffer, offset):
     return (time.perf_counter() - start) * 1000
 
 
+def rounds(spans, length, requested):
+    limit = min(2 * (s // (10 * length)) - 1 for s in spans)
+    count = min(1000, limit) if requested is None else requested
+    if not 0 < count <= min(limit, 1_000_000):
+        raise ValueError(f"Use between 1 and {min(limit, 1_000_000)} unique rounds")
+    return count
+
+
+def temporary_probe(stack, args, rng):
+    length, span = args.read_bytes, args.span_bytes
+    if span is None or span < 20 * length:
+        raise ValueError("Use --span-bytes covering at least 20 read lengths")
+    span -= span % ALIGNMENT
+    count = rounds([span], length, args.count)
+    sites = [list(offsets(rng, span, length, count)) for _ in args.files]
+    ranges = [
+        [(0, length)] + [(pos, pos + length) for pos in offsets_] for offsets_ in sites
+    ]
+    files = scratch.prepare(
+        stack,
+        args.files,
+        [span] * len(args.files),
+        ranges,
+        seed=args.seed,
+        require_hdd=args.require_hdd,
+    )
+    return files, sites
+
+
 def probe_files(args):
     length = args.read_bytes
     if not hasattr(os, "O_DIRECT") or not hasattr(os, "preadv"):
@@ -48,29 +78,38 @@ def probe_files(args):
     locations = []
     seen = set()
     with ExitStack() as stack:
-        for path in args.files:
+        paths = args.files
+        reservations = ()
+        if getattr(args, "allocate_scratch", False):
+            reservations, sites = temporary_probe(stack, args, rng)
+            paths = [r.path for r in reservations]
+        for i, path in enumerate(paths):
             if not path.is_file():
                 raise ValueError("Supply regular data files, one per drive")
             fd = os.open(path, os.O_RDONLY | os.O_DIRECT)
             stack.callback(os.close, fd)
             file = os.fstat(fd)
-            span = args.span_bytes if args.span_bytes is not None else file.st_size
+            span = (
+                file.st_size
+                if reservations or args.span_bytes is None
+                else args.span_bytes
+            )
             if not 20 * length <= span <= file.st_size:
                 raise ValueError(
                     "Each file must cover the span and at least 20 read lengths"
                 )
             span -= span % ALIGNMENT
-            check_data_file(fd, span, seen)
+            check_data_file(
+                fd, span, seen, reservation=reservations[i] if reservations else None
+            )
             buffers.append(stack.enter_context(mmap.mmap(-1, length)))
             fds.append(fd)
             spans.append(span)
-            locations.append(locate(fd, span))
+            locations.append(locate(fd, span, reserved=bool(reservations)))
             devices.append(file.st_dev)
-        limit = min(2 * (s // (10 * length)) - 1 for s in spans)
-        count = min(1000, limit) if args.count is None else args.count
-        if not 0 < count <= min(limit, 1_000_000):
-            raise ValueError(f"Use between 1 and {min(limit, 1_000_000)} unique rounds")
-        sites = [offsets(rng, s, length, count) for s in spans]
+        count = rounds(spans, length, args.count)
+        if not reservations:
+            sites = [offsets(rng, s, length, count) for s in spans]
         pool = stack.enter_context(ThreadPoolExecutor(max_workers=len(fds)))
         # Initial reads fault in the buffers and start each file at the low end.
         list(pool.map(read_at, fds, buffers, [0] * len(fds)))
@@ -109,6 +148,11 @@ def probe_files(args):
         ],
         misses=sum(t >= args.budget_ms for t in elapsed),
     )
+    if reservations:
+        report["scratch"] = scratch.summary(reservations)
+        report["measurement"] += (
+            " Temporary files. Drive caches may retain recently written data."
+        )
     print(json.dumps(report, indent=2))
     if args.output:
         with args.output.open("x") as stream:

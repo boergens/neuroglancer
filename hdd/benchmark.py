@@ -9,8 +9,9 @@ from collections import Counter
 from contextlib import ExitStack, aclosing
 from itertools import chain
 
+from . import scratch
 from .hardware import io_bytes
-from .layout import AXES
+from .layout import ALIGNMENT, AXES, Index
 from .reader import Reader, TrialFiles
 from .render import MAX_TEXTURES, SectionRenderer, color_target
 from .sections import Camera, panels, sample_axis, visible_regions
@@ -86,6 +87,68 @@ def jump_cameras(index, views, args):
                 end = (1 if i % 2 else -1) if distant else 0
                 camera = peak_camera(index, camera, args.screen, rng, end)
             yield name, camera
+
+
+def initial_camera(layout, views):
+    return Camera.parse(
+        dict(views=views, position=[n // 2 + 0.5 for n in layout.size], zoom=1), layout
+    )
+
+
+def check_suite(index, args):
+    if args.suite and args.count < 2 * len(index.sizes):
+        raise ValueError(
+            f"Use --count {2 * len(index.sizes)} or higher to cover every scale change"
+        )
+
+
+def scheduled_ranges(index, args, *, max_reads=None, max_bytes=None):
+    """Include startup and the warm-up frame, but count only timed reads."""
+    views = index.layout.views
+    first = initial_camera(index.layout, views)
+    ranges = [[(0, min(2 * ALIGNMENT, length))] for length in index.lengths]
+    total = 0
+    cameras = chain([(None, first)], jump_cameras(index, views, args))
+    for i, (_, camera) in enumerate(cameras):
+        for j, r in enumerate(visible_regions(index, camera, *args.screen)):
+            if max_reads is not None and j >= max_reads:
+                raise ValueError("Planned peak read count exceeded")
+            start = r.block.offset + r.start
+            end = start + r.count
+            if (
+                r.count <= 0
+                or (max_bytes is not None and r.count > max_bytes)
+                or start < ALIGNMENT
+                or end > index.lengths[r.block.disk]
+            ):
+                raise ValueError("Planned file or read length exceeded")
+            ranges[r.block.disk].append((start, end))
+            if i:
+                total += r.count
+    return ranges, total
+
+
+def temporary_trial(stack, args):
+    files = args.folder
+    index = Index(files.layout)
+    check_suite(index, args)
+    if (
+        args.max_span_bytes is not None
+        and max(index.lengths) - ALIGNMENT > args.max_span_bytes
+    ):
+        raise ValueError("The largest stripe exceeds --max-span-bytes")
+    ranges, _ = scheduled_ranges(index, args)
+    reservations = scratch.prepare(
+        stack,
+        files.files + files.mirrors,
+        index.lengths,
+        ranges,
+        seed=args.seed,
+        require_hdd=args.require_hdd,
+    )
+    paths = tuple(r.path for r in reservations)
+    n = files.layout.disks
+    return TrialFiles(files.layout, paths[:n], paths[n:], reservations)
 
 
 def check_pixels(index, camera, target, capture):
@@ -251,8 +314,11 @@ async def benchmark(args):
         raise FileExistsError(args.output)
     started = time.perf_counter()
     with ExitStack() as stack:
+        folder = args.folder
+        if isinstance(folder, TrialFiles) and getattr(args, "allocate_scratch", False):
+            folder = temporary_trial(stack, args)
         reader = Reader(
-            args.folder,
+            folder,
             direct=args.direct,
             simulation=args.simulate,
             read_from=args.read_from,
@@ -262,20 +328,14 @@ async def benchmark(args):
         reader.enable_batches(args.engine)
         index = reader.index
         layout = index.layout
-        if args.suite and args.count < 2 * len(index.sizes):
-            raise ValueError(
-                f"Use --count {2 * len(index.sizes)} or higher to cover every scale change"
-            )
+        check_suite(index, args)
         overview = None
         if args.overview_mib:
             from .overview import Overview
 
             overview = Overview(reader, args.overview_mib << 20)
         views = tuple(args.views or layout.views)
-        camera = Camera.parse(
-            dict(views=views, position=[int(n / 2) + 0.5 for n in layout.size], zoom=1),
-            layout,
-        )
+        camera = initial_camera(layout, views)
         gpu = None
         if not args.reads_only:
             import moderngl
@@ -454,11 +514,18 @@ async def benchmark(args):
         ):
             if key in first:
                 report[key] = distribution(r[key] for r in rows)
-        if isinstance(args.folder, TrialFiles):
+        if isinstance(folder, TrialFiles):
             report["trial_files"] = True
+            if folder.reservations:
+                report["scratch"] = scratch.summary(folder.reservations)
             report["measurement"] = (
-                "Layout trial on existing files with unrelated content. "
-                "No packed volume or guard copies. " + report["measurement"]
+                (
+                    "Layout trial on temporary files. Drive caches may retain recently written data. "
+                    if folder.reservations
+                    else "Layout trial on existing files with unrelated content. "
+                )
+                + "No packed volume or guard copies. "
+                + report["measurement"]
             )
             report["stripe_bytes"] = index.lengths
         report["service_ms"] = distribution(r["service_ms"] for r in rows)
@@ -532,7 +599,7 @@ async def benchmark(args):
         if args.output:
             with args.output.open("x") as stream:
                 json.dump(dict(summary=report, results=rows), stream, indent=2)
-        if isinstance(args.folder, TrialFiles):
+        if isinstance(folder, TrialFiles):
             placement = reader.placement
             if args.require_contiguous and (
                 placement["unknown"] or placement["breaks"]

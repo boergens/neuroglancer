@@ -42,8 +42,26 @@ try {
     /--screen 1920x1080 --target-ms 30 --refresh-hz 240 --include-scanout/,
   );
   assert.match(command, /--require-hdd --require-target --output trial.json/);
+  const trial = page.locator("#array-trial");
+  await trial.locator("summary").click();
+  const scratch = trial.getByRole("button", { name: "Use temporary files" });
+  await scratch.click();
+  assert.match(
+    await arrayTest.textContent(),
+    /hdd trial --allocate-scratch \/mnt\/disk\{01\.\.09\}/,
+  );
+  assert.doesNotMatch(await arrayTest.textContent(), /existing\.bin/);
+  assert.match(
+    await trial.locator(".trial-help").textContent(),
+    /reserves up to .* bytes per drive/,
+  );
+  await trial.getByRole("button", { name: "Use existing files" }).click();
+  assert.equal(await arrayTest.textContent(), command);
+  await scratch.click();
+  await trial.locator("summary").click();
   await input("scanout").uncheck();
   await check("6", "27.10");
+  assert.doesNotMatch(await arrayTest.textContent(), /--allocate-scratch/);
   assert.doesNotMatch(await arrayTest.textContent(), /--include-scanout/);
   const drive = page.locator(".drive-probe");
   await drive.locator("summary").click();

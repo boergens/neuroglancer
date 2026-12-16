@@ -10,7 +10,6 @@ import type {
   Size,
 } from "../../src/sliceview/spindle_plan.js";
 import {
-  arrayTrialCommand,
   blockArgument,
   diskPaths,
   blockLabel,
@@ -26,6 +25,7 @@ import {
 } from "../../src/sliceview/spindle_plan.js";
 import { probeSummary } from "../../src/sliceview/spindle_probe.js";
 import { DriveProbeInput } from "../../src/ui/spindle_probe_input.js";
+import { configureTrial } from "../../src/ui/spindle_trial.js";
 
 const form = document.querySelector("form")!;
 const id = (key: string) => document.getElementById(key)!;
@@ -323,8 +323,8 @@ async function update() {
     // The native renderer targets one display. A three-monitor layout
     // cannot be reproduced by dividing one test window into quadrants.
     id("array-trial").hidden = layout === "full";
-    id("trial-size").textContent = maxBytes.toLocaleString("en-US");
-    id("array-command").textContent = arrayTrialCommand(
+    configureTrial(
+      id("array-trial"),
       size,
       [value("width"), value("height")],
       hardware,

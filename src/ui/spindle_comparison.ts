@@ -10,7 +10,6 @@ import type {
 import {
   BatchLimitError,
   ProbeLimitError,
-  arrayTrialCommand,
   blockArgument,
   blockLabel,
   compareBlockOptions,
@@ -18,6 +17,7 @@ import {
   spindlePlan,
   tileLabel,
 } from "#src/sliceview/spindle_plan.js";
+import { configureTrial } from "#src/ui/spindle_trial.js";
 
 interface Scenario {
   size: Size;
@@ -69,9 +69,11 @@ export class SpindleComparison {
       </table>
       <code></code>
       <details class="trial" hidden>
-        <summary>Test this layout on existing files</summary>
-        <p>Before packing, time direct reads and offscreen rendering on Linux with EGL. Supply one fully written file per drive, at least <b></b> bytes each. This test only reads these files.</p>
-        <pre></pre>
+        <summary>Test this layout before packing</summary>
+        <p>Time direct reads and offscreen rendering on Linux with EGL.</p>
+        <button type="button"></button>
+        <p class="trial-help"></p>
+        <pre class="trial-command"></pre>
         <p>Use Bash and adjust the paths. Add --mapped if used in the local window. Check trial.json in latency.html and test the final pack separately.</p>
       </details>`;
     [this.width, this.height, this.readLimit, this.driveLimit] = Array.from(
@@ -307,9 +309,8 @@ export class SpindleComparison {
             layoutArguments +
             (copies === 2 ? "  (add --drives and --mirror-drives)" : "");
           trial.hidden = width > 16384 || height > 16384;
-          trial.querySelector("b")!.textContent =
-            grid.maxBytes.toLocaleString("en-US");
-          trial.querySelector("pre")!.textContent = arrayTrialCommand(
+          configureTrial(
+            trial,
             size,
             [width, height],
             hardware,

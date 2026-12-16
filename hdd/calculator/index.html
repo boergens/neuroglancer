@@ -356,21 +356,22 @@
               <details id="probe">
                 <summary>Test a candidate drive before packing</summary>
                 <p>
-                  Supply a fully written regular file on Linux. This read-only
-                  test samples opposite ends of the planned file span. Check the
-                  complete array with a packed volume.
+                  Supply a fully written regular file on Linux. To test an empty
+                  drive, replace <code>/path/to/existing-file</code> with
+                  <code>--allocate-scratch /mnt/disk01</code>. This reserves the
+                  full span in a temporary file and writes the test ranges.
                 </p>
                 <pre><code id="probe-command"></code></pre>
               </details>
               <details id="array-trial">
                 <summary>Test the array and GPU before packing</summary>
                 <p>
-                  This Linux trial reads existing files at the proposed stripe
-                  offsets and renders those bytes offscreen. It never writes to
-                  the files. Use one fully written file per drive, at least
-                  <b id="trial-size"></b> bytes each. Replace the paths below.
+                  This Linux trial reads at the proposed stripe offsets and
+                  renders those bytes offscreen. Replace the paths below.
                 </p>
-                <pre><code id="array-command"></code></pre>
+                <button type="button"></button>
+                <p class="trial-help"></p>
+                <pre><code id="array-command" class="trial-command"></code></pre>
                 <p>
                   Use the intended renderer on a machine with EGL. Add
                   <code>--mapped</code> for direct reads into OpenGL buffers.

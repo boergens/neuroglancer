@@ -11,6 +11,7 @@ export interface DriveProbe {
   drives: number;
   count: number;
   contiguous: boolean;
+  temporary?: boolean;
 }
 
 export function readDriveProbe(report: unknown): DriveProbe {
@@ -19,6 +20,7 @@ export function readDriveProbe(report: unknown): DriveProbe {
       count: number;
       direct: boolean;
       simulation?: string;
+      scratch?: unknown;
       span_bytes: number[];
       read_bytes: number;
       requested_bytes: number;
@@ -95,6 +97,7 @@ export function readDriveProbe(report: unknown): DriveProbe {
     readBytes,
     spanBytes: spans.reduce((a, b) => Math.min(a, b)),
     contiguous: s.placement?.unknown === 0 && s.placement.breaks === 0,
+    ...(s.scratch ? { temporary: true } : {}),
   };
 }
 
@@ -113,6 +116,9 @@ export function probeSummary(probe: DriveProbe) {
     " bytes within " +
     spanBytes +
     " bytes per drive. Match the tested placement." +
-    (probe.contiguous ? "" : " The test did not confirm a contiguous span.")
+    (probe.contiguous ? "" : " The test did not confirm a contiguous span.") +
+    (probe.temporary
+      ? " Temporary test files were used. Drive caches may retain recent writes."
+      : "")
   );
 }

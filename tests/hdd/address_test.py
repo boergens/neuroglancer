@@ -16,17 +16,16 @@ import sys
 import tempfile
 from contextlib import ExitStack
 from dataclasses import asdict
-from itertools import chain
 from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 
-from hdd.benchmark import jump_cameras
+from hdd.benchmark import scheduled_ranges
 from hdd.layout import ALIGNMENT, FORMAT, Index, Layout
 from hdd.pack import header
 from hdd.reader import PROFILES
-from hdd.sections import Camera, visible_regions
+from hdd.scratch import merge
 
 
 def settings(plan):
@@ -84,40 +83,14 @@ def settings(plan):
 
 
 def requests(index, screen, count, seed, plan):
-    views = index.layout.views
     args = SimpleNamespace(count=count, seed=seed, suite=True, screen=screen)
-    first = Camera(tuple(int(n / 2) + 0.5 for n in index.layout.size), 1, views)
-    # Reader also does one startup read per file after the header.
-    ranges = [
-        [(0, 2 * ALIGNMENT if n > ALIGNMENT else ALIGNMENT)] for n in index.lengths
-    ]
-    total = 0
-    for workload, camera in chain([(None, first)], jump_cameras(index, views, args)):
-        regions = list(visible_regions(index, camera, *screen))
-        if len(regions) > plan["readCount"]:
-            raise ValueError("Planned peak read count exceeded")
-        for r in regions:
-            start = r.block.offset + r.start
-            end = start + r.count
-            if (
-                not 0 < r.count <= plan["maxReadBytes"]
-                or start < ALIGNMENT
-                or end > index.lengths[r.block.disk]
-            ):
-                raise ValueError("Planned file or read length exceeded")
-            ranges[r.block.disk].append((start, end))
-            if workload is not None:
-                total += r.count
-    return ranges, total
+    return scheduled_ranges(
+        index, args, max_reads=plan["readCount"], max_bytes=plan["maxReadBytes"]
+    )
 
 
 def materialize(path, manifest, disk, length, spans, rng):
-    merged = []
-    for start, end in sorted(spans):
-        if merged and start <= merged[-1][1]:
-            merged[-1][1] = max(end, merged[-1][1])
-        else:
-            merged.append([start, end])
+    merged = merge(spans, length)
     with path.open("x+b", buffering=0) as f:
         # Fail on filesystems without sparse support before extending to TB.
         f.truncate(1 << 20)

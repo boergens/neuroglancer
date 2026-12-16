@@ -74,9 +74,11 @@ export async function readTimings(file: File) {
         ? "Browser"
         : s.address_test
           ? "OpenGL sparse address test"
-          : s.trial_files
-            ? "OpenGL layout trial"
-            : "OpenGL",
+          : s.scratch
+            ? "OpenGL trial on temporary files"
+            : s.trial_files
+              ? "OpenGL layout trial"
+              : "OpenGL",
       screen.join(" × ") + " px",
       panels.length + (panels.length === 1 ? " panel" : " panels"),
       overhead.length.toLocaleString("en-US") + " jumps with reads",
