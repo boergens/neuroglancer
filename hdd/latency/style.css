@@ -195,6 +195,14 @@ pre {
 .scroll {
   overflow-x: auto;
 }
+#scales {
+  margin: 14px 0 22px;
+}
+summary {
+  color: var(--accent);
+  font-weight: 600;
+  cursor: pointer;
+}
 table {
   width: 100%;
   border-collapse: collapse;

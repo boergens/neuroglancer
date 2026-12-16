@@ -20,7 +20,13 @@ def distribution(values):
     values = sorted(values)
     return {
         key: round(values[math.ceil(frac * len(values)) - 1], 3)
-        for key, frac in (("median", 0.5), ("p95", 0.95), ("p99", 0.99), ("max", 1))
+        for key, frac in (
+            ("median", 0.5),
+            ("p95", 0.95),
+            ("p99", 0.99),
+            ("p999", 0.999),
+            ("max", 1),
+        )
     }
 
 

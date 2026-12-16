@@ -292,7 +292,13 @@ function navigate({ position, zoom, verify }) {
 function percentiles(values) {
   values.sort((a, b) => a - b);
   const at = (p) => +values[Math.ceil(p * values.length) - 1].toFixed(2);
-  return { p50: at(0.5), p95: at(0.95), p99: at(0.99), max: at(1) };
+  return {
+    p50: at(0.5),
+    p95: at(0.95),
+    p99: at(0.99),
+    p999: at(0.999),
+    max: at(1),
+  };
 }
 
 function summarize(rows) {

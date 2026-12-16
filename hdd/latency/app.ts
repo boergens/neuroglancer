@@ -199,7 +199,7 @@ function row(
     head.append(button);
   }
   tr.insertCell().textContent = n(values.length);
-  for (const p of [0.5, 0.95, 0.99, 1])
+  for (const p of [0.5, 0.95, 0.99, 0.999, 1])
     tr.insertCell().textContent = ms(percentile(values, p) + cost);
   const missed = late(values, cost, goal);
   const cell = tr.insertCell();
@@ -252,6 +252,17 @@ function render() {
   for (const item of series(current))
     row(body, item.label, item.values, goal, cost);
   plot(current, goal, cost);
+  const levels = (id("by-level") as HTMLTableElement).tBodies[0];
+  levels.replaceChildren();
+  id("scales").hidden = !current.levels;
+  for (const [level, values] of current.levels ?? [])
+    row(
+      levels,
+      String(level) + " · " + n(2 ** level) + "× spacing",
+      values,
+      goal,
+      cost,
+    );
   const all = (id("all") as HTMLTableElement).tBodies[0];
   all.replaceChildren();
   id("comparison").hidden = runs.length < 2;

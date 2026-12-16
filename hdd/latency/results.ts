@@ -5,6 +5,7 @@ export interface Run {
   disk: number[];
   reference: number[];
   comparison: string;
+  levels?: [number, number[]][];
   storage: string;
   setup: string;
   method: string;
@@ -60,6 +61,7 @@ interface Topology {
 
 interface Row {
   reads: number;
+  level?: number;
   fence?: number;
   ms?: number;
   ram_ms?: number;
@@ -150,6 +152,10 @@ export function readRun(name: string, input: unknown): Run {
   const disk: number[] = [],
     reference: number[] = [],
     deltas: number[] = [];
+  // Browser cache hits are a separate timing population. Only group the
+  // jumps requiring reads, and omit the breakdown for older partial logs.
+  const levels = new Map<number, number[]>();
+  let complete = true;
   for (const row of results) {
     const ms = browser ? row.fence : row.ms;
     if (!valid(ms) || !Number.isSafeInteger(row.reads) || row.reads < 0)
@@ -159,6 +165,18 @@ export function readRun(name: string, input: unknown): Run {
       continue;
     }
     disk.push(ms);
+    const level = row.level;
+    if (
+      level === undefined ||
+      !Number.isInteger(level) ||
+      level < 0 ||
+      level > 24
+    ) {
+      complete = false;
+    } else {
+      if (!levels.has(level)) levels.set(level, []);
+      levels.get(level)!.push(ms);
+    }
     if (!browser && valid(row.ram_ms)) {
       reference.push(row.ram_ms);
       deltas.push(ms - row.ram_ms);
@@ -178,6 +196,7 @@ export function readRun(name: string, input: unknown): Run {
     s.tile ? s.tile + "-wide tiles" : "",
     s.alternate_ends ? "Alternating ends" : s.max_reads ? "Peak reads" : "",
     s.zoom === "mixed" ? "Mixed zooms" : s.zoom ? s.zoom + " voxels/px" : "",
+    complete && levels.size === 1 ? "Level " + levels.keys().next().value : "",
     s.mapped_requested
       ? s.mapped_frames + "/" + s.count + " mapped frames"
       : "",
@@ -201,6 +220,12 @@ export function readRun(name: string, input: unknown): Run {
     name: name.replace(/\.json$/i, ""),
     disk: sort(disk),
     reference: sort(reference),
+    levels:
+      complete && levels.size > 1
+        ? [...levels]
+            .sort(([a], [b]) => a - b)
+            .map(([k, values]) => [k, sort(values)])
+        : undefined,
     comparison: browser ? "Browser cache" : "CPU RAM",
     difference: deltas.length ? percentile(sort(deltas), 0.5) : undefined,
     setup,

@@ -304,6 +304,8 @@ python -m hdd benchmark /data/volume-hdd --direct --require-hdd --require-target
 
 Open **latency.html** from the portable zip. Choose **Add measurements** and select one or more JSON files from the native GPU or browser benchmarks. Change the deadline or display allowance to recompute percentiles and misses for the recorded jumps. A browser cache hit is distinct from a paired CPU RAM replay. **Save report** creates an offline copy containing filenames, setup descriptions and timings. It omits image data, paths and jump coordinates. Review filenames and hardware descriptions before sharing.
 
+Expand **Jumps by pyramid level** on a mixed-scale run to see slow jumps at each resolution. Level 0 is the original image. Each coarser level covers twice the distance per voxel. This breakdown includes only jumps requiring reads. The p99.9 column uses nearest rank and equals the maximum for fewer than 1,000 observations. Review the number of misses and the maximum as well.
+
 To build the tool separately, run `python3 hdd/bundle.py --latency-only latency.html` after `npm ci`. Run `node tests/hdd/latency.mjs latency.html` with Playwright Chromium installed to exercise import, comparison, saving and reopening.
 
 ### How much margin do extra drives give?
@@ -485,6 +487,38 @@ run_wide --mapped --simulate 15k-worst --max-reads --zoom 1.3635
 The browser test on the guarded seven-file pack covered 120 mixed jumps and 120 revisits. Of 92 jumps requiring reads, GPU completion took 22.1 ms median, 44.2 ms p95 and 49.8 ms maximum. **25 of 92** missed 30 ms before refresh. The other 148 frames used cached data and took 6.3 ms median and 13.2 ms p95. There were no partial first frames. The test checked 946,094 pixels. It used `--layout xy --mixed-edges --warm --count 120 --verify --strict --refresh-hz 240`.
 
 In a separate browser test with `--burst 30 --count 40` in place of `--warm --count 120`, each timed jump followed 30 rapid changes of position. The final image passed the checks every time. GPU completion took 35.5 ms p95 and 10 jumps missed 30 ms. Up to three reads ran on one stripe, including superseded positions. The planner assumes an idle array at the start of a jump. A seek that has already started can still delay a newer request.
+
+**Nine drives with three simultaneous sections.** A 3,456³ synthetic image produced a 141,542,313,984-byte pack covering six levels across XY, XZ and YZ. Conversion took 5 minutes 47 seconds with 728 MiB peak resident memory. An independent check matched 71,544,192 bytes from 2,304 tiles. Guard copies at 295 filesystem breaks used another 348 MB. The pack was larger than RAM, though the original single-orientation image would have fit.
+
+Each row represents 1,000 verified direct-I/O jumps to three 960 × 540 panels on the same GPU. All nine files were on one NVMe device with simulated 15,000 RPM delays. The peak test always charges a full seek and rotation. The last column adds one 240 Hz interval. Times are in ms.
+
+| Path     | Workload         | Median |   p95 | Maximum | CPU RAM p95 | ≥30 ms | ≥30 ms with 240 Hz |
+| -------- | ---------------- | -----: | ----: | ------: | ----------: | -----: | -----------------: |
+| Standard | Mixed            |  13.00 | 16.87 |   40.55 |        6.44 |      1 |                  2 |
+| Standard | Alternating ends |  14.95 | 18.99 |   28.04 |        7.14 |      0 |                  1 |
+| Standard | Peak             |  19.48 | 23.66 |   34.88 |        7.41 |      2 |                 19 |
+| Mapped   | Mixed            |  14.40 | 20.02 |   35.64 |        7.51 |      2 |                  3 |
+| Mapped   | Alternating ends |  16.29 | 20.86 |   29.84 |        8.08 |      0 |                  7 |
+| Mapped   | Peak             |  19.83 | 26.90 |   54.01 |        8.48 |     16 |                 72 |
+
+Here standard uploads gave lower p95 times for all three workloads. The mixed run took 9.85 ms more than the CPU RAM replay at the median of paired differences. Both paths used at most one read per stripe on every jump. Combined, kernel counters matched all 23,673,225,216 requested bytes and none of the reads crossed a known allocation break. All 7,290,000 pixel checks across the primary frames, RAM replays and texture redraws passed.
+
+```sh
+python -m hdd demo build/tri --size 3456x3456x3456 --grid 1x3 --block fullx384 --tile 128
+PYTHONPATH=. python tests/hdd/verify_demo.py build/tri --count 128 --direct
+python -m hdd guard build/tri --read-bytes 593920 --verify
+run_three_views() {
+  python -m hdd benchmark build/tri --direct --engine aio --verify --count 1000 \
+    --seed 518 --refresh-hz 240 --compare-ram --compare-resident "$@"
+}
+for path_option in '' --mapped; do
+  run_three_views $path_option --simulate 15k
+  run_three_views $path_option --simulate 15k --alternate-ends --zoom 1.3635
+  run_three_views $path_option --simulate 15k-worst --max-reads --zoom 1.3635
+done
+```
+
+The guarded browser test used `--layout 4panel --mixed-edges --warm --count 120 --verify --strict --refresh-hz 240`. Among 100 jumps with reads, the median was 19.5 ms, p95 was 35.3 ms and 21 missed 30 ms before refresh. Another 140 frames used cached data, with 6.0 ms median and 10.4 ms p95. All 240 frames were complete on first display and all 742,276 sampled pixels matched.
 
 **Fifteen drives with square blocks.**
 
