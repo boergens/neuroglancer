@@ -61,9 +61,36 @@ Adding drives alone may have little effect on the worst case. On jump 5,736 with
 
 To repeat these two trials, use the example below with `--drive-limit 24` or `--drive-limit 12` for XY in the planning command. Keep `--near-seek-ms 0.6` and set `--count 2500 --seed 20017` in the test command.
 
+## What can a smaller 7,200 RPM array do?
+
+If you have 12 or 24 bays for a **1 TB** image, a **35 ms** target is worth testing. With 12 drives for XY and 24 for three panels, 89 and 9 jumps respectively missed 30 ms per 1,000. Both layouts came in under 35 ms throughout these runs. This depends on keeping the entire file within the first 1% of each drive's usable capacity or a similarly narrow dedicated region. It also assumes the drives never have to seek back from outside that region. With full head travel, all jumps in both tests missed even 35 ms.
+
+For a **125 TB** image, the 24-drive XY and 72-drive three-panel layouts had two misses each at 40 ms and none at 45 ms. Those are 18 TB drives. Their much larger files make the seeks longer. Each three-panel jump needs at most 39 of the 72 drives to read.
+
+I used **Available drives** to find the fastest layout fitting each enclosure, allowing 12 ms for the viewer, 1 ms minimum seek, 18 ms full seek, 108 MB/s per drive and 8 GB/s for the controller. The last two rows omit the short-seek option. The model column uses those settings. The remaining times use actual rendering on the shared GPU with simulated worst-case drive delays. All times are in milliseconds and include two 240 Hz intervals. The last three columns count jumps reaching each deadline or longer, out of 1,000 per row.
+
+| Raw TB | View  | Drives |  Travel | Model |   p99 | Slowest |  ≥30 |  ≥35 | ≥45 |
+| -----: | ----- | -----: | ------: | ----: | ----: | ------: | ---: | ---: | --: |
+|      1 | XY    |      8 |   0.80% | 36.64 | 32.78 |   37.78 |  224 |    1 |   0 |
+|      1 | Three |     12 |   1.59% | 35.03 | 32.01 |   34.58 |   97 |    0 |   0 |
+|      1 | XY    |     12 |   0.54% | 34.36 | 31.43 |   33.55 |   89 |    0 |   0 |
+|      1 | Three |     24 |   0.80% | 32.70 | 29.70 |   32.53 |    9 |    0 |   0 |
+|      8 | XY    |     12 |   4.24% | 36.62 | 33.01 |   37.72 |  247 |    2 |   0 |
+|      8 | Three |     24 |   6.36% | 35.47 | 32.59 |   36.29 |  148 |    1 |   0 |
+|    125 | XY    |     12 |  66.15% | 46.94 | 44.60 |   52.57 | 1000 |  939 |   8 |
+|    125 | Three |     36 |  66.19% | 44.45 | 41.66 |   45.09 | 1000 |  903 |   1 |
+|    125 | XY    |     24 |  33.09% | 41.15 | 38.90 |   42.94 |  960 |  222 |   0 |
+|    125 | Three |     72 |  33.11% | 40.32 | 37.93 |   41.10 |  972 |  158 |   0 |
+|      1 | XY    |     12 | 100.00% | 50.12 | 47.07 |   50.49 | 1000 | 1000 |  92 |
+|      1 | Three |     24 | 100.00% | 48.18 | 45.00 |   48.39 | 1000 | 1000 |  11 |
+
+Each row uses the same [sparse method](#what-was-measured). Across 12,000 jumps, all 9,720,000 sampled pixels passed. The renderer requested 34,375,581,696 bytes. The kernel reported 34,375,589,888 bytes, an additional 4 KiB in each 125 TB three-panel run. The counter covers the whole process. The two counts agreed exactly in the other ten runs. Median GPU utilization ranged from 84% to 88%.
+
+To repeat the 24-drive, 1 TB, three-panel test, use the commands in the next section with `--profile 7200 --near-seek-ms 1 --drive-limit 24` in place of `--profile 15k --near-seek-ms 0.6`. Keep the 30 ms deadline, use seed 30658 and count 250. In **latency.html**, change the deadline to 35 or 45 ms to compare the same jumps. To model full travel omit `--near-seek-ms`.
+
 ## Reproduce a row
 
-In Neuroglancer open **HDD → Compare block sizes for a display**. In the portable package open **spindles.html**. Change the viewer time and refresh rate, include scanout and choose **Estimate short stroking** for any travel under 100%. For 15,000 RPM set the short seek time to 0.6 ms. Use 1 ms for 7,200 RPM. The two 125 TB rows cap physical reads per jump at 15 and 21 respectively. The other rows use no read limit.
+In Neuroglancer open **HDD → Compare block sizes for a display**. In the portable package open **spindles.html**. Change the viewer time and refresh rate, include scanout and choose **Estimate short stroking** for any travel under 100%. For 15,000 RPM set the short seek time to 0.6 ms. Use 1 ms for 7,200 RPM. In the first table, the two 125 TB rows cap physical reads per jump at 15 and 21 respectively. The other rows use no read limit.
 
 For example, to reproduce the first three-panel row with the [Linux address test](README.md#test-the-addresses-of-a-large-volume), use a shell in the project root and substitute writable scratch directories.
 
