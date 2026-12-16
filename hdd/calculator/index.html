@@ -164,6 +164,26 @@
                   value="7"
               /></label>
             </div>
+            <details id="timings">
+              <summary>Use measured viewer time</summary>
+              <small
+                >Choose a GPU benchmark JSON from the local renderer or browser.
+                Test the same display and panels. Only viewer time
+                changes.</small
+              >
+              <input type="file" id="trial" accept=".json" hidden />
+              <button type="button" id="choose-trial">Read jump timings</button>
+              <small id="trial-status" role="status" hidden></small>
+              <div id="budgets" hidden>
+                <button type="button" id="max"></button>
+                <button type="button" id="p95"></button>
+                <small
+                  >Each jump subtracts the busiest drive's service time from GPU
+                  completion time. The slowest observed jump can change on
+                  another run.</small
+                >
+              </div>
+            </details>
             <label class="toggle"
               ><input type="checkbox" name="mirror" /> Read two copies in
               parallel</label
@@ -191,7 +211,7 @@
                 used.</small
               >
             </div>
-            <details>
+            <details id="disk-settings">
               <summary>Disk and controller settings</summary>
               <div class="pair" id="hardware">
                 <label

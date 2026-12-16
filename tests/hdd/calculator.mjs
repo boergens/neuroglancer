@@ -141,6 +141,69 @@ try {
   await check("6", "27.80");
   if (capture)
     await page.screenshot({ path: capture + ".png", fullPage: true });
+  await page.locator("#timings summary").click();
+  const timings = async (data, text) => {
+    await page.locator("#trial").setInputFiles({
+      name: "jumps.json",
+      mimeType: "application/json",
+      buffer: Buffer.from(JSON.stringify(data)),
+    });
+    await page.locator("#trial-status").filter({ hasText: text }).waitFor();
+  };
+  const summary = {
+    gpu: "GPU",
+    screen: [1920, 1080],
+    views: ["xy", "xz", "yz"],
+    count: 20,
+    read_errors: 0,
+  };
+  const results = Array.from({ length: 20 }, (_, i) => ({
+    reads: 3,
+    ms: i ? 18 : 21.01,
+    service_ms: i ? 11 : 1,
+  }));
+  await timings({ summary, results }, "OpenGL");
+  await check("6", "27.80");
+  await page.getByRole("button", { name: "Use max 20.1 ms" }).click();
+  await result.waitFor();
+  assert.equal(await page.locator("#count").textContent(), "Out of reach");
+  await page.getByRole("button", { name: "Use p95 7.0 ms" }).click();
+  await check("6", "27.80");
+  await timings({ summary: { ...summary, count: 30 }, results }, "Incomplete");
+  assert(await page.locator("#budgets").isHidden());
+  const browserTrial = {
+    summary: {
+      gpu: "WebGL",
+      viewport: { width: 1280, height: 720 },
+      panels: [[1200, 680]],
+      disk: { count: 20, partialFirstFrames: 0 },
+      io: { readErrors: 0 },
+      errors: [],
+    },
+    results: [
+      { reads: 0, fence: 42, service: 0 },
+      ...results.map((r) => ({
+        reads: r.reads,
+        fence: r.ms,
+        service: r.service_ms,
+      })),
+    ],
+  };
+  await timings(browserTrial, "Browser");
+  assert.equal(await page.locator("#max").textContent(), "Use max 20.1 ms");
+  assert.equal(await input("width").inputValue(), "1920");
+  assert.equal(await input("layout").inputValue(), "three");
+  browserTrial.summary.disk.partialFirstFrames = 2;
+  await timings(browserTrial, "partial frames");
+  assert(await page.locator("#budgets").isHidden());
+  await timings(
+    { summary, results: results.map((r) => ({ ...r, service_ms: -1 })) },
+    "Invalid GPU",
+  );
+  await check("6", "27.80");
+  await page.getByRole("button", { name: "Reset example" }).click();
+  assert(await page.locator("#trial-status").isHidden());
+  await check("6", "27.80");
   await page.locator("#probe summary").click();
   assert.match(
     await page.locator("#probe-command").textContent(),
@@ -181,7 +244,7 @@ try {
   assert(await result.isHidden());
   await page.getByRole("button", { name: "Reset example" }).click();
   await check("6", "27.80");
-  await page.locator("form summary").click();
+  await page.locator("#disk-settings summary").click();
   await input("tile").selectOption("256");
   await check("6", "28.74");
   await input("driveTB").fill("0.000001");

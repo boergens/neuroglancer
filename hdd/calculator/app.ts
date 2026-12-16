@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { readVolumeHeader } from "./metadata.js";
+import { readTimings } from "./timing.js";
 import type {
   BlockOption,
   Hardware,
@@ -326,9 +327,47 @@ picker.onchange = async () => {
       " Settings unchanged.";
   }
 };
+const trial = id("trial") as HTMLInputElement;
+const trialStatus = id("trial-status");
+const budgets = id("budgets");
+let trialGeneration = 0;
+id("choose-trial").onclick = () => trial.click();
+trial.onchange = async () => {
+  const file = trial.files?.[0];
+  if (!file) return;
+  trial.value = "";
+  const current = ++trialGeneration;
+  budgets.hidden = true;
+  trialStatus.hidden = false;
+  trialStatus.classList.remove("error");
+  trialStatus.textContent = "Reading timings…";
+  try {
+    const timing = await readTimings(file);
+    if (current !== trialGeneration) return;
+    trialStatus.textContent = file.name + " · " + timing.description;
+    for (const metric of ["max", "p95"] as const) {
+      const button = id(metric);
+      const ms = timing[metric].toFixed(1);
+      button.textContent =
+        (metric === "max" ? "Use max " : "Use p95 ") + ms + " ms";
+      button.onclick = () => {
+        field("softwareMs").value = ms;
+        void update();
+      };
+    }
+    budgets.hidden = false;
+  } catch (error) {
+    if (current !== trialGeneration) return;
+    trialStatus.classList.add("error");
+    trialStatus.textContent =
+      (error instanceof SyntaxError || !(error instanceof Error)
+        ? "Expected a benchmark JSON file."
+        : error.message) + " Settings unchanged.";
+  }
+};
 form.onsubmit = (event) => event.preventDefault();
 form.oninput = (event) => {
-  if (event.target === picker) return;
+  if (event.target === picker || event.target === trial) return;
   const name = (event.target as HTMLInputElement).name;
   if (axes.includes(name) || name === "voxelNm")
     clearSource(name === "voxelNm");
@@ -339,7 +378,7 @@ form.oninput = (event) => {
       for (const key of diskFields) field(key).value = String(settings[key]);
       field("nearSeekMs").value = settings === fastDrives ? "0.6" : "1";
       field("shortStroke").checked = false;
-    } else form.querySelector("details")!.open = true;
+    } else (id("disk-settings") as HTMLDetailsElement).open = true;
   } else if (diskFields.some((k) => k === name)) {
     field("profile").value = "custom";
   }
@@ -348,6 +387,9 @@ form.oninput = (event) => {
 // The browser restores default input values after dispatching the reset event.
 form.onreset = () => {
   clearSource();
+  ++trialGeneration;
+  trialStatus.hidden = budgets.hidden = true;
+  (id("timings") as HTMLDetailsElement).open = false;
   requestAnimationFrame(() => void update());
 };
 copy.onclick = async () => {

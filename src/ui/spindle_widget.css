@@ -238,6 +238,15 @@
 .neuroglancer-spindle-plan .calibration code {
   margin-block: 6px;
 }
+.neuroglancer-spindle-plan .calibration-actions:not([hidden]) {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  column-gap: 8px;
+}
+.neuroglancer-spindle-plan .calibration-actions select {
+  margin-bottom: 6px;
+}
 .neuroglancer-spindle-plan .stroke {
   display: flex;
   gap: 12px;

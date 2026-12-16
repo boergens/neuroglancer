@@ -10,6 +10,7 @@ import {
   largestStripeBytes,
   pyramid,
   spindlePlan,
+  viewerBudgets,
 } from "#src/sliceview/spindle_plan.js";
 
 const size: Size = [10000, 10000, 10000];
@@ -19,6 +20,15 @@ function panel(plane: Plane, width = 1920, height = 1080): PanelSize {
 const three = (["xy", "xz", "yz"] as Plane[]).map((p) => panel(p, 960, 540));
 
 describe("independent spindle planning", () => {
+  it("sizes the viewer budget from complete per-jump overhead samples", () => {
+    const costs = [8.21, ...Array(19).fill(3.22)];
+    expect(viewerBudgets(costs)).toEqual({ max: 8.3, p95: 3.3 });
+    expect(costs[0]).toBe(8.21);
+    expect(viewerBudgets(costs.slice(0, 9))).toBeUndefined();
+    for (const invalid of [NaN, Infinity, -1])
+      expect(viewerBudgets([...costs, invalid])).toBeUndefined();
+  });
+
   it("can limit head motion to the occupied fraction of a dedicated drive", () => {
     const hardware = { ...capacityDrives, nearSeekMs: 1 };
     const xy = compareBlockOptions(blockOptions(size, [panel("xy")], hardware));

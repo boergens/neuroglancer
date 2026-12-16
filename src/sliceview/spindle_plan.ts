@@ -57,6 +57,21 @@ export interface Hardware {
   targetMs: number;
 }
 
+/** Use the same conservative rounding for live timings and saved trials.
+ * Subtract service time per frame before taking the order statistics.
+ */
+export function viewerBudgets(overheads: number[]) {
+  if (
+    overheads.length < 10 ||
+    !overheads.every((x) => Number.isFinite(x) && x >= 0)
+  )
+    return undefined;
+  const times = overheads.slice().sort((a, b) => a - b);
+  const round = (value: number) => Math.ceil(value * 10) / 10;
+  const p95 = round(times[Math.ceil(0.95 * times.length) - 1]);
+  return p95 > 0 ? { max: round(times[times.length - 1]), p95 } : undefined;
+}
+
 export const fastDrives: Hardware = {
   rpm: 15000,
   seekMs: 7,

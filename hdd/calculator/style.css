@@ -181,14 +181,18 @@ button {
 button:hover {
   background: #214748;
 }
-#load {
+#load,
+#timings,
+#timings button {
   margin-top: 12px;
 }
-#source {
+#source,
+#trial-status {
   color: var(--accent);
   overflow-wrap: anywhere;
 }
-#source.error {
+#source.error,
+#trial-status.error {
   color: var(--warn);
 }
 small[hidden] {

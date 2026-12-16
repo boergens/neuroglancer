@@ -225,7 +225,7 @@ function render() {
   const missed = late(current.disk, cost, goal);
   const total = current.disk.length;
   id("on-time").textContent =
-    n(total - missed) + " of " + n(total) + " jumps under " + goal + " ms";
+    n(total - missed) + " of " + n(total) + " jumps under " + goal + "\u00a0ms";
   id("missed").textContent =
     n(missed) + " missed · " + ((100 * missed) / total).toFixed(2) + "%";
   const storage = document.createElement("b");

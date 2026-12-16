@@ -20,6 +20,7 @@ import {
   panelAxes,
   pyramid,
   spindlePlan,
+  viewerBudgets,
 } from "#src/sliceview/spindle_plan.js";
 import { SliceViewVolumeRenderLayer } from "#src/sliceview/volume/renderlayer.js";
 import { SpindleComparison } from "#src/ui/spindle_comparison.js";
@@ -226,6 +227,8 @@ export class SpindleWidget extends RefCounted {
   private test = document.createElement("button");
   private present = document.createElement("button");
   private report = document.createElement("div");
+  private calibration = document.createElement("div");
+  private statistic = document.createElement("select");
   private apply = document.createElement("button");
   private budget = 0;
   private measurement?: {
@@ -260,7 +263,8 @@ export class SpindleWidget extends RefCounted {
     dialog.querySelector("section")!.append(output);
     dialog.querySelector("footer")!.before(this.comparison.element);
     output.setAttribute("aria-live", "polite");
-    const { benchmark, test, report, apply, present } = this;
+    const { benchmark, test, report, apply, present, calibration, statistic } =
+      this;
     benchmark.className = "measure";
     test.type = apply.type = present.type = "button";
     present.hidden = true;
@@ -269,10 +273,16 @@ export class SpindleWidget extends RefCounted {
     test.textContent = "Time 48 jumps";
     test.title =
       "Temporarily visit random positions and zooms, then restore this view";
-    apply.hidden = true;
+    calibration.className = "calibration-actions";
+    calibration.hidden = true;
+    statistic.add(new Option("Slowest measured", "max"));
+    statistic.add(new Option("95th percentile", "p95"));
+    statistic.setAttribute("aria-label", "Measured viewer time");
+    calibration.append(statistic, apply);
+    this.registerEventListener(statistic, "change", () => this.render());
     benchmark.hidden = true;
     report.setAttribute("role", "status");
-    benchmark.append(test, apply, present, report);
+    benchmark.append(test, present, calibration, report);
     this.registerEventListener(
       present,
       "click",
@@ -397,7 +407,7 @@ export class SpindleWidget extends RefCounted {
         this.signature = signature;
         this.controller?.abort();
         this.measurement = undefined;
-        this.apply.hidden = true;
+        this.calibration.hidden = true;
         this.report.textContent = "";
         this.data = data;
         const volume = data.length === 1 ? data[0] : undefined;
@@ -429,7 +439,7 @@ export class SpindleWidget extends RefCounted {
     if (!volume?.disk?.native || this.controller) return;
     const { disk } = volume;
     this.measurement = undefined;
-    this.apply.hidden = true;
+    this.calibration.hidden = true;
     const position = Array.from(viewer.position.value);
     if (
       position.length !== 3 ||
@@ -518,7 +528,7 @@ export class SpindleWidget extends RefCounted {
       (test.textContent = "Stop · " + n + " / 48");
     progress(0);
     this.measurement = undefined;
-    this.apply.hidden = true;
+    this.calibration.hidden = true;
     report.textContent =
       "Measuring GPU completion. The original view will be restored.";
     try {
@@ -550,8 +560,8 @@ export class SpindleWidget extends RefCounted {
     panels = this.data[0].panels,
   ) {
     this.measurement = { samples, prefix, panels };
-    const { report, apply } = this;
-    apply.hidden = true;
+    const { report, apply, calibration, statistic } = this;
+    calibration.hidden = true;
     const cold = samples.filter((s) => s.reads > 0);
     if (!cold.length) {
       report.textContent =
@@ -634,30 +644,34 @@ export class SpindleWidget extends RefCounted {
       report.textContent +=
         " " +
         guarded +
-        " reads used guard files. " +
+        (guarded === 1
+          ? " read used a guard file. "
+          : " reads used guard files. ") +
         split +
-        " crossed known filesystem breaks.";
+        (split === 1
+          ? " crossed a known filesystem break."
+          : " crossed known filesystem breaks.");
     }
     if (errors) {
       const warning = document.createElement("strong");
       warning.className = "warning";
       warning.textContent =
-        " " + errors + " failed disk reads. Check the server log.";
+        " " +
+        errors +
+        (errors === 1 ? " failed disk read." : " failed disk reads.") +
+        " Check the server log.";
       report.append(warning);
     }
-    const overhead = cold.map((s) => s.elapsed - s.service);
-    if (
-      !errors &&
-      !partial &&
-      cold.length >= 10 &&
-      overhead.every((x) => x >= 0)
-    ) {
-      this.budget = Math.ceil(percentile(overhead, 0.95) * 10) / 10;
-      if (!this.budget) return;
-      apply.hidden = false;
+    const budgets = viewerBudgets(cold.map((s) => s.elapsed - s.service));
+    if (!errors && !partial && budgets) {
+      const slowest = statistic.value === "max";
+      this.budget = slowest ? budgets.max : budgets.p95;
+      calibration.hidden = false;
       apply.textContent = "Use " + this.budget.toFixed(1) + " ms viewer budget";
       apply.title =
-        "Use the measured 95th percentile of GPU completion time minus the busiest drive's service time";
+        "Use the measured " +
+        (slowest ? "maximum" : "95th percentile") +
+        " of GPU completion time minus the busiest drive's service time";
       const { size, disk } = this.data[0];
       const note = document.createElement("p");
       note.className = "calibration";
@@ -673,7 +687,7 @@ export class SpindleWidget extends RefCounted {
         note.textContent =
           "For the tested panels at " +
           this.budget.toFixed(1) +
-          " ms viewer p95, " +
+          (slowest ? " ms maximum viewer time, " : " ms viewer p95, ") +
           (option?.onTime
             ? "the smallest band layout found uses " +
               option.spindles +

@@ -97,7 +97,7 @@ try {
     /python -m hdd probe .*--read-bytes \d+ --span-bytes \d+ --budget-ms 18\.833 --require-hdd --require-target/,
   );
   await probe.locator("summary").click();
-  const profile = plan.locator("select").first();
+  const profile = plan.getByLabel("Drive profile");
   const inputs = plan.locator("input");
   await plan.getByRole("button", { name: "Measure browser Hz" }).click();
   await page.waitForFunction(
@@ -199,9 +199,16 @@ try {
     assert.match(report, /The second copy served \d+ of \d+ reads/);
   assert.deepEqual(await camera(), original);
   if (screenshot) await page.screenshot({ path: screenshot });
-  const use = plan.locator(".measure button").nth(1);
+  const use = plan.locator(".calibration-actions button");
   if (await use.isVisible()) {
-    assert.match(report, /For the tested panels/);
+    assert.match(report, /For the tested panels .* maximum viewer time/);
+    const metric = plan.getByLabel("Measured viewer time");
+    const max = Number((await use.textContent()).split(" ")[1]);
+    await metric.selectOption("p95");
+    assert.match(
+      await plan.locator('[role="status"]').textContent(),
+      /ms viewer p95/,
+    );
     await plan.getByLabel("Display Hz").fill("60");
     assert.match(
       await plan.locator('[role="status"]').textContent(),
@@ -209,8 +216,12 @@ try {
     );
     await plan.getByLabel("Display Hz").fill("240");
     const ms = Number((await use.textContent()).split(" ")[1]);
+    assert(ms > 0 && ms <= max);
     await use.click();
     assert.equal(Number(await inputs.nth(6).inputValue()), ms);
+    await metric.selectOption("max");
+    await use.click();
+    assert.equal(Number(await inputs.nth(6).inputValue()), max);
   }
   await page.keyboard.press("Escape");
   assert.equal(await plan.isVisible(), false);

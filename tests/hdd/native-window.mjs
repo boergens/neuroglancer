@@ -182,7 +182,7 @@ while True:
   assert.match(report, /missed 28 ms/);
   assert.match(report, /Replaying the same bytes from RAM/);
   assert.match(report, /Median paired difference/);
-  assert.match(report, /For the tested panels/);
+  assert.match(report, /For the tested panels .* maximum viewer time/);
   if (process.env.NG_HDD_TEST_MAPPED)
     assert.match(
       report,
@@ -195,8 +195,30 @@ while True:
   assert.match(tightened, /none of the tested band layouts meets the target/);
   await plan.getByLabel("Target (ms)").fill("1000");
   assert.match(await plan.locator("[role=status]").textContent(), /--grid/);
-  await plan.getByRole("button", { name: /Use .* viewer budget/ }).click();
-  assert(Number(await plan.getByLabel("Viewer budget (ms)").inputValue()) > 0);
+  const apply = plan.getByRole("button", { name: /Use .* viewer budget/ });
+  const budget = plan.getByLabel("Viewer budget (ms)");
+  await apply.click();
+  const max = Number(await budget.inputValue());
+  assert(max > 0);
+  const metric = plan.getByLabel("Measured viewer time");
+  await metric.selectOption("p95");
+  assert.match(
+    await plan.locator("[role=status]").textContent(),
+    /ms viewer p95/,
+  );
+  assert.equal(Number(await budget.inputValue()), max);
+  await apply.click();
+  assert(
+    Number(await budget.inputValue()) > 0 &&
+      Number(await budget.inputValue()) <= max,
+  );
+  await metric.selectOption("max");
+  assert.match(
+    await plan.locator("[role=status]").textContent(),
+    /maximum viewer time/,
+  );
+  await apply.click();
+  assert.equal(Number(await budget.inputValue()), max);
   await page.keyboard.press("Escape");
   assert.equal(await plan.isVisible(), false);
   assert.deepEqual(errors, []);
