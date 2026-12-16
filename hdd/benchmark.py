@@ -232,6 +232,11 @@ async def benchmark(args):
         reader.enable_batches(args.engine)
         index = reader.index
         layout = index.layout
+        overview = None
+        if args.overview_mib:
+            from .overview import Overview
+
+            overview = Overview(reader, args.overview_mib << 20)
         rng = random.Random(args.seed)
         views = tuple(args.views or layout.views)
         camera = Camera.parse(
@@ -255,6 +260,9 @@ async def benchmark(args):
             stack.callback(output.release)
             renderer = SectionRenderer(ctx, reader, mapped=args.mapped)
             stack.callback(renderer.release)
+            if overview and overview.size:
+                cached = SectionRenderer(ctx, overview)
+                stack.callback(cached.release)
             if args.compare_ram:
                 replay = RamReplay(index)
                 ram_renderer = SectionRenderer(ctx, replay)
@@ -303,6 +311,17 @@ async def benchmark(args):
                     row["resident_ms"] = resident["ms"]
                     if args.verify:
                         row["resident_verified_pixels"] = check_pixels(
+                            index, camera, target, captured
+                        )
+                # Always time real reads first. Only replay a whole preloaded
+                # level. Compare its pixels against the original disk reads.
+                if overview and row["level"] >= overview.first:
+                    replayed = await timed_frame(
+                        cached, camera, target, output, overlay
+                    )
+                    row["overview_ms"] = replayed["ms"]
+                    if args.verify:
+                        row["overview_verified_pixels"] = check_pixels(
                             index, camera, target, captured
                         )
             row["max_backing_ms"] = max(
@@ -396,6 +415,22 @@ async def benchmark(args):
         report["service_ms"] = distribution(r["service_ms"] for r in rows)
         if not args.reads_only:
             report["viewer_ms"] = distribution(r["viewer_ms"] for r in rows)
+        if overview:
+            matched = [r for r in rows if "overview_ms" in r]
+            report["overview"] = {
+                "budget_mib": args.overview_mib,
+                "levels": list(range(overview.first, len(index.sizes))),
+                "bytes": overview.size,
+                "preload_ms": round(overview.load_ms, 3),
+                "count": len(matched),
+                "disk_ms": distribution(r["ms"] for r in matched) if matched else None,
+                "elapsed_ms": distribution(r["overview_ms"] for r in matched)
+                if matched
+                else None,
+                "verified_pixels": sum(
+                    r.get("overview_verified_pixels", 0) for r in matched
+                ),
+            }
         if args.compare_ram:
             report["ram_replay"] = {
                 "measurement": "CPU RAM ranges staged before each replay. Includes GPU upload, drawing, final copy and readout.",

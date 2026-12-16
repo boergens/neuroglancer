@@ -96,6 +96,7 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(info[FORMAT]["grid"], [2, 1])
         self.assertEqual(info[FORMAT]["diskBytes"], self.reader.index.lengths)
         self.assertEqual(info[FORMAT]["simulation"], "15k-worst")
+        self.assertNotIn("overview", info[FORMAT])
         self.assertNotIn("files", info[FORMAT])
         stock = self.base.replace("/volume/", "/stock/")
         self.assertNotIn(
@@ -138,10 +139,18 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
             return result
 
         self.assertEqual((await request(self.base + "present", camera)).code, 404)
-        server, base = listen(self.reader, self.root / "viewer", native="window")
+        server, base = listen(
+            self.reader, self.root / "viewer", native="window", overview_mib=32
+        )
         self.addAsyncCleanup(server.close_all_connections)
         self.addCleanup(server.stop)
         url = base + "volume/" + self.reader.dataset_id + "/present"
+        info = json.loads(
+            (await self.http.fetch(url.removesuffix("present") + "info")).body
+        )
+        self.assertEqual(info[FORMAT]["overview"]["budgetMiB"], 32)
+        self.assertEqual(info[FORMAT]["overview"]["first"], 1)
+        self.assertGreater(info[FORMAT]["overview"]["bytes"], 0)
         with patch("hdd.server.asyncio.create_subprocess_exec") as launch:
             launch.return_value.returncode = 0
             launch.return_value.communicate = AsyncMock(
@@ -161,7 +170,14 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.code, 400)
             launch.assert_not_awaited()
             response = await request(
-                url, {**camera, "folder": "unexpected", "fullscreen": True}, base[:-1]
+                url,
+                {
+                    **camera,
+                    "folder": "unexpected",
+                    "fullscreen": True,
+                    "overview_mib": 8000,
+                },
+                base[:-1],
             )
             self.assertEqual(response.code, 200)
             self.assertEqual(camera, json.loads(response.body))
@@ -169,6 +185,7 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
             options = json.loads(launch.return_value.communicate.await_args.args[0])
             self.assertEqual(options["camera"], camera)
             self.assertEqual(options["folder"], str(self.root.resolve()))
+            self.assertEqual(options["overview_mib"], 32)
             self.assertFalse(options["fullscreen"])
             self.assertEqual(options["target_ms"], 30)
             timing = dict(screen=[1920, 1080], views=["xy"], samples=[])

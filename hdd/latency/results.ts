@@ -6,6 +6,7 @@ export interface Run {
   reference: number[];
   comparison: string;
   levels?: [number, number[]][];
+  overview?: { disk: number[]; ram: number[] };
   storage: string;
   setup: string;
   method: string;
@@ -50,6 +51,7 @@ interface Summary {
   max_reads?: boolean;
   alternate_ends?: boolean;
   viewer_ms?: { p95: number };
+  overview?: { count: number; bytes: number; levels: number[] };
 }
 
 interface Topology {
@@ -65,6 +67,7 @@ interface Row {
   fence?: number;
   ms?: number;
   ram_ms?: number;
+  overview_ms?: number;
 }
 
 function valid(time: unknown): time is number {
@@ -155,6 +158,7 @@ export function readRun(name: string, input: unknown): Run {
   // Browser cache hits are a separate timing population. Only group the
   // jumps requiring reads, and omit the breakdown for older partial logs.
   const levels = new Map<number, number[]>();
+  const overview = { disk: [] as number[], ram: [] as number[] };
   let complete = true;
   for (const row of results) {
     const ms = browser ? row.fence : row.ms;
@@ -181,10 +185,17 @@ export function readRun(name: string, input: unknown): Run {
       reference.push(row.ram_ms);
       deltas.push(ms - row.ram_ms);
     }
+    if (!browser && row.overview_ms !== undefined) {
+      if (!valid(row.overview_ms)) throw new Error("Invalid overview time.");
+      overview.disk.push(ms);
+      overview.ram.push(row.overview_ms);
+    }
   }
   if (!disk.length) throw new Error("No jumps requiring reads in this file.");
   if (!browser && reference.length && reference.length !== disk.length)
     throw new Error("Incomplete CPU RAM comparison.");
+  if (overview.disk.length !== (s.overview?.count ?? 0))
+    throw new Error("Incomplete overview comparison.");
   const block = Array.isArray(s.block) ? s.block.join(" × ") : s.block;
   const setup = [
     browser ? (s.stock ? "Upstream browser" : "Browser") : "OpenGL",
@@ -206,6 +217,9 @@ export function readRun(name: string, input: unknown): Run {
     s.mapped_requested
       ? s.mapped_frames + "/" + s.count + " mapped frames"
       : "",
+    s.overview && valid(s.overview.bytes)
+      ? "Overview cache " + (s.overview.bytes / 1048576).toFixed(1) + " MiB"
+      : "",
     valid(s.viewer_ms?.p95)
       ? "Viewer p95 " + s.viewer_ms.p95.toFixed(2) + " ms"
       : "",
@@ -221,11 +235,17 @@ export function readRun(name: string, input: unknown): Run {
         : "") +
       (s.mapped_requested
         ? " Mapped frames sample the read buffers directly."
+        : "") +
+      (overview.ram.length
+        ? " The two overview rows compare the same jumps at preloaded levels, first with disk reads and then from the overview cache."
         : "");
   return {
     name: name.replace(/\.json$/i, ""),
     disk: sort(disk),
     reference: sort(reference),
+    overview: overview.ram.length
+      ? { disk: sort(overview.disk), ram: sort(overview.ram) }
+      : undefined,
     levels:
       complete && levels.size > 1
         ? [...levels]

@@ -251,6 +251,10 @@ function render() {
   body.replaceChildren();
   for (const item of series(current))
     row(body, item.label, item.values, goal, cost);
+  if (current.overview) {
+    row(body, "Overview · disk", current.overview.disk, goal, cost);
+    row(body, "Overview · RAM", current.overview.ram, goal, cost);
+  }
   plot(current, goal, cost);
   const levels = (id("by-level") as HTMLTableElement).tBodies[0];
   levels.replaceChildren();

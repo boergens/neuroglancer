@@ -57,6 +57,11 @@ class LiveJumps:
                 f"With reads   Median {stats['median']:.1f}   p95 {stats['p95']:.1f}   Max {stats['max']:.1f}",
                 f"{misses} missed {target_ms:g} ms",
             ]
+        if total > len(samples):
+            reused = distribution(ms for ms, reads in self.samples if not reads)
+            lines.append(
+                f"Reused   Median {reused['median']:.1f}   p95 {reused['p95']:.1f}   Max {reused['max']:.1f}"
+            )
         lines += [
             "A swap can return before physical display.",
             "Check the recorded markers for visible latency.",

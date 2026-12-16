@@ -50,11 +50,13 @@ try {
         block: ["full", 256],
         grid: [1, 7],
         tile: 128,
+        overview: { count: 2, bytes: 1048576, levels: [1, 2] },
       },
       [16, 25, 26, 30].map((ms, i) => ({
         reads: 7,
         level: [1, 0, 0, 2][i],
         ms,
+        overview_ms: i === 0 ? 1 : i === 3 ? 3.5 : undefined,
         ram_ms: i + 2,
         position: [987654321, 1, 0],
       })),
@@ -79,6 +81,19 @@ try {
   );
   assert.match(await page.locator("#on-time").textContent(), /3 of 4/);
   assert.match(await page.locator("#difference").textContent(), /\+22.00 ms/);
+  const timingRows = page.locator("#percentiles tbody tr");
+  assert.equal(await timingRows.count(), 4);
+  assert.deepEqual(await timingRows.last().locator("th,td").allTextContents(), [
+    "Overview · RAM",
+    "2",
+    "1.00",
+    "3.50",
+    "3.50",
+    "3.50",
+    "3.50",
+    "0",
+  ]);
+  assert.equal(await timingRows.nth(2).locator("td").last().textContent(), "1");
   assert.equal(await page.locator("#plot path").count(), 2);
   await page.locator("#scales summary").click();
   const levels = page.locator("#by-level tbody tr");
@@ -100,6 +115,7 @@ try {
   await page.locator("#target").fill("40");
   assert.match(await page.locator("#on-time").textContent(), /4 of 4/);
   await page.getByRole("button", { name: "Browser", exact: true }).click();
+  assert.equal(await timingRows.count(), 2);
   assert(await page.locator("#scales").isHidden());
   assert.match(await page.locator("#on-time").textContent(), /1 of 2/);
   assert.match(await page.locator("#legend").textContent(), /Browser cache/);
@@ -118,6 +134,7 @@ try {
   assert.equal(await page.locator("#display").inputValue(), "240");
   assert.match(await page.locator("#on-time").textContent(), /1 of 2/);
   await page.locator("#run").selectOption("0");
+  assert.equal(await timingRows.count(), 4);
   assert.equal(await levels.count(), 3);
   assert.equal(await levels.last().locator("td").last().textContent(), "0");
   assert.equal(

@@ -258,6 +258,12 @@ def main():
             help="Bypass the OS file cache with Linux O_DIRECT",
         )
         p.add_argument(
+            "--overview-mib",
+            type=int,
+            default=0,
+            help="Preload whole coarse levels up to this many MiB for the native window. Benchmarks time those replays separately.",
+        )
+        p.add_argument(
             "--mapped",
             action="store_true",
             help="Read directly into OpenGL buffers with Linux AIO and GL_ARB_buffer_storage",
@@ -352,6 +358,13 @@ def main():
         help="Enable the local OpenGL section window from the HDD dialog",
     )
     args = parser.parse_args()
+    if getattr(args, "overview_mib", 0):
+        if args.overview_mib < 0:
+            parser.error("--overview-mib must be nonnegative")
+        if args.command == "serve" and not args.native:
+            parser.error("--overview-mib requires --native for interactive use")
+        if args.command == "benchmark" and args.reads_only:
+            parser.error("--overview-mib requires GPU rendering")
     if getattr(args, "mapped", False):
         if not args.direct:
             parser.error("--mapped requires --direct")
@@ -407,6 +420,7 @@ def main():
                     args.read_from,
                     args.stroke_percent,
                     mapped=args.mapped,
+                    overview_mib=args.overview_mib,
                 )
             )
         except KeyboardInterrupt:

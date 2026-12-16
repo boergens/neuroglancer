@@ -1012,6 +1012,21 @@ export class SpindleWidget extends RefCounted {
           topology?.nonRotating
         );
         line("p", details).className = problem ? "warning" : "";
+        const cache = disk.overview;
+        if (cache) {
+          line(
+            "p",
+            cache.bytes
+              ? "The local window preloads " +
+                  bytes(cache.bytes) +
+                  " of overview data into RAM at " +
+                  (2 ** cache.first).toLocaleString("en-US") +
+                  "× voxel spacing and coarser. The drive count and timing tests still cover uncached jumps."
+              : "No complete overview level fits the " +
+                  cache.budgetMiB +
+                  " MiB RAM budget.",
+          );
+        }
         const placementRisk = showPlacement(article, disk, plan);
         advisory ||= problem || placementRisk;
       } else {

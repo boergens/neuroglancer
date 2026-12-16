@@ -64,6 +64,7 @@ try {
       "15k",
       "--native",
       mode,
+      ...(sweep ? ["--overview-mib", "32"] : []),
       ...(process.env.NG_HDD_TEST_DIRECT ? ["--direct"] : []),
       ...(process.env.NG_HDD_TEST_MAPPED ? ["--mapped"] : []),
     ],
@@ -91,6 +92,11 @@ try {
   );
   const plan = page.locator(".neuroglancer-spindle-plan");
   await page.locator(".neuroglancer-spindles").click();
+  if (sweep)
+    assert.match(
+      await plan.locator("article").textContent(),
+      /into RAM at 2× voxel spacing/,
+    );
   await plan.getByLabel("Target (ms)").fill("28");
   await plan
     .getByRole("button", { name: /Open (fullscreen|local window)/ })
@@ -134,7 +140,11 @@ while True:
   marker(0);
   x("key", "alt+j");
   marker(255);
-  x("key", "alt+j");
+  if (sweep) {
+    x("key", "j");
+    x("type", "123 105 41 4");
+    x("key", "Return");
+  } else x("key", "alt+j");
   marker(0);
   x("key", "l");
   x("search", "--sync", "--name", "2 live jumps");

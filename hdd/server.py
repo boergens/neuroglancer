@@ -90,6 +90,16 @@ class Info(LocalOnly, tornado.web.RequestHandler):
                 "native": self.settings["native"],
                 "diskBytes": self.reader.index.lengths,
             }
+            if self.settings["overview_mib"]:
+                from .overview import overview_levels
+
+                budget = self.settings["overview_mib"]
+                first, size = overview_levels(self.reader.index, budget << 20)
+                info[FORMAT]["overview"] = {
+                    "budgetMiB": budget,
+                    "first": first,
+                    "bytes": size,
+                }
         self.set_header("Cache-Control", "no-store")
         self.write(info)
 
@@ -137,6 +147,7 @@ class NativeWindow(LocalOnly, tornado.web.RequestHandler):
             folder=self.settings["pack_folder"],
             direct=self.reader.direct,
             mapped=self.settings["mapped"],
+            overview_mib=self.settings["overview_mib"],
             read_from=self.reader.read_from,
             simulation=self.reader.simulation,
             stroke_percent=self.reader.stroke_percent,
@@ -299,7 +310,15 @@ class Tiles(LocalOnly, tornado.websocket.WebSocketHandler):
             task.cancel()
 
 
-def listen(reader: Reader, viewer_dir: Path, port=0, *, native=None, mapped=False):
+def listen(
+    reader: Reader,
+    viewer_dir: Path,
+    port=0,
+    *,
+    native=None,
+    mapped=False,
+    overview_mib=0,
+):
     if not (viewer_dir / "index.html").is_file():
         raise FileNotFoundError("Viewer missing. Run npm run build first.")
     sockets = tornado.netutil.bind_sockets(port, address="127.0.0.1")
@@ -323,6 +342,7 @@ def listen(reader: Reader, viewer_dir: Path, port=0, *, native=None, mapped=Fals
         local_host=host,
         native=native,
         mapped=mapped,
+        overview_mib=overview_mib,
         pack_folder=str(reader.folder),
         websocket_max_message_size=256 << 10,
         log_function=lambda handler: None,
@@ -342,6 +362,7 @@ async def serve(
     read_from=None,
     stroke_percent=None,
     mapped=False,
+    overview_mib=0,
 ):
     if native:
         from importlib.util import find_spec
@@ -370,7 +391,14 @@ async def serve(
                 f"Modeling {reader.simulation_label} HDDs with a minimum service time per real read.",
                 file=sys.stderr,
             )
-        server, url = listen(reader, viewer_dir, port, native=native, mapped=mapped)
+        server, url = listen(
+            reader,
+            viewer_dir,
+            port,
+            native=native,
+            mapped=mapped,
+            overview_mib=overview_mib,
+        )
         print(url, flush=True)
         try:
             await asyncio.Event().wait()

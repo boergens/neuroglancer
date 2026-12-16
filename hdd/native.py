@@ -440,7 +440,9 @@ async def time_jumps(nav, renderer, overlay, size, target_ms):
     )
 
 
-async def present(reader, camera, fullscreen, target_ms=30, *, mapped=False):
+async def present(
+    reader, camera, fullscreen, target_ms=30, *, mapped=False, overview=None
+):
     if not glfw.init():
         raise RuntimeError("GLFW could not access a local desktop")
     with ExitStack() as stack:
@@ -474,6 +476,10 @@ async def present(reader, camera, fullscreen, target_ms=30, *, mapped=False):
         )
         section = SectionRenderer(ctx, reader, mapped=mapped)
         stack.callback(section.release)
+        cached = None
+        if overview and overview.size:
+            cached = SectionRenderer(ctx, overview)
+            stack.callback(cached.release)
         overlay = Overlay(ctx, max(1, min(2, h / 1200)))
         stack.callback(overlay.release)
         nav = Navigation(window, reader.index, camera, target_ms)
@@ -500,10 +506,15 @@ async def present(reader, camera, fullscreen, target_ms=30, *, mapped=False):
                 row = None
                 if rendered != nav.camera:
                     rendered = nav.camera
+                    renderer = (
+                        cached
+                        if cached and rendered.level(reader.index) >= overview.first
+                        else section
+                    )
                     # Do not swap a partial image. Poll occasionally while
                     # waiting on slow media so closing the window stays responsive.
                     task = asyncio.create_task(
-                        section.frame(rendered, image, finish=False, reuse=True)
+                        renderer.frame(rendered, image, finish=False, reuse=True)
                     )
                     while not task.done():
                         await asyncio.wait([task], timeout=0.03)
@@ -514,6 +525,10 @@ async def present(reader, camera, fullscreen, target_ms=30, *, mapped=False):
                                 await asyncio.gather(task, return_exceptions=True)
                                 return rendered, nav.timing
                     row = task.result()
+                    if renderer is cached:
+                        # Live timing counts actual disk reads. The T tests
+                        # always use the disk renderer, even for these levels.
+                        row["reads"] = 0
                     if rendered != nav.camera or size != glfw.get_framebuffer_size(
                         window
                     ):
@@ -556,6 +571,18 @@ def main():
     try:
         reader.enable_batches("aio" if config.get("mapped") else "auto")
         camera = Camera.parse(config["camera"], reader.index.layout)
+        overview = None
+        if config.get("overview_mib"):
+            from .overview import Overview
+
+            overview = Overview(reader, config["overview_mib"] << 20)
+            print(
+                "Preloaded overview levels",
+                list(range(overview.first, len(reader.index.sizes))),
+                f"({overview.size:,} bytes in {overview.load_ms:.1f} ms)",
+                file=sys.stderr,
+                flush=True,
+            )
         final, timing = asyncio.run(
             present(
                 reader,
@@ -563,6 +590,7 @@ def main():
                 config["fullscreen"],
                 config.get("target_ms", 30),
                 mapped=config.get("mapped", False),
+                overview=overview,
             )
         )
         result = asdict(final)

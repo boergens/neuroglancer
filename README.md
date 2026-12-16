@@ -6,7 +6,7 @@ Click **Jump** or press **J** to enter X Y Z and an optional zoom in voxels per 
 
 **How many drives?** For a 10,000³ image (1 TB raw) at 1920 × 1080 and 240 Hz, the planner estimates at least four 15,000 RPM drives for one XY view or six for three orthogonal panels. I would test **seven or nine** respectively for more time to absorb slow reads. [Check the assumptions and packing options](hdd/README.md#how-many-spindles) for your screen and volume. A 1 mm cube at 20 nm already needs 125 TB before packing.
 
-**How fast was it?** In [two 10,000-jump runs](hdd/README.md#larger-than-ram) on separate packs larger than host RAM, the local renderer completed every mixed jump below 30 ms on the GPU. The XY p95 was 17.78 ms and the three-panel p95 was 17.27 ms. Adding one modeled 240 Hz interval gave zero and two misses respectively. Both tests used real direct reads from NVMe with simulated 15,000 RPM delays. Peak workloads and earlier runs show additional misses. Press **T** and **Shift+T** in the local window to time mixed jumps and peak reads. The **HDD** dialog uses your measured viewer cost to estimate spindles for the tested layout. Use **L** for [physical screen timing](hdd/README.md#time-live-jumps-on-a-real-screen).
+**How fast was it?** In [two 10,000-jump runs](hdd/README.md#larger-than-ram) on separate packs larger than host RAM, the local renderer completed every mixed jump below 30 ms on the GPU. The XY p95 was 17.78 ms and the three-panel p95 was 17.27 ms. Adding one modeled 240 Hz interval gave zero and two misses respectively. Both tests used real direct reads from NVMe with simulated 15,000 RPM delays. A [third run on two NVMe devices](hdd/README.md#nine-stripes-on-two-storage-devices) missed 30 ms on 2 of 10,000 three-panel jumps before refresh. Peak workloads and earlier runs show additional misses. Press **T** and **Shift+T** in the local window to time mixed jumps and peak reads. The **HDD** dialog uses your measured viewer cost to estimate spindles for the tested layout. Use **L** for [physical screen timing](hdd/README.md#time-live-jumps-on-a-real-screen).
 
 Try the planner with Node 24, even before installing dependencies.
 
@@ -26,7 +26,7 @@ python -m hdd demo build/demo --grid 1x3 --block fullx384 --tile 128
 python -m hdd serve build/demo --native
 ```
 
-For browser-only use, install `hdd/requirements.txt` and omit `--native`. The local server binds to loopback. Linux users can add `--direct` to bypass the OS file cache when supported.
+For browser-only use, install `hdd/requirements.txt` and omit `--native`. The local server binds to loopback. Linux users can add `--direct` to bypass the OS file cache when supported and `--mapped` to read directly into supported OpenGL buffers. Add `--overview-mib 512` to [preload whole coarse levels](hdd/README.md#keep-overview-levels-in-ram) in the local window.
 
 After `npm ci`, run `python3 hdd/bundle.py --calculator-only spindles.html` to build an offline calculator. Open the HTML file directly to compare block layouts, change the drive assumptions and copy the pack command.
 

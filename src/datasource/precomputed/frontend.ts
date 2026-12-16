@@ -808,6 +808,14 @@ async function getVolumeDataSource(
       diskBytes: parseArray(disk.diskBytes, verifyPositiveInt),
       statsUrl: url + "stats",
       native: disk.native == null ? undefined : verifyString(disk.native),
+      overview: verifyOptionalObjectProperty(disk, "overview", (raw) => {
+        const o = verifyObject(raw);
+        return {
+          budgetMiB: verifyPositiveInt(o.budgetMiB),
+          first: verifyPositiveInt(o.first),
+          bytes: verifyInt(o.bytes),
+        };
+      }),
       simulation: verifyString(disk.simulation),
       io: verifyString(disk.io),
       devices: verifyPositiveInt(disk.devices),

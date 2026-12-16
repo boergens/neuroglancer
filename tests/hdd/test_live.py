@@ -44,6 +44,7 @@ class LiveJumpTests(unittest.TestCase):
         text = " ".join(test.report(30))
         self.assertIn("1 with reads, 1 reused, 2 skipped", text)
         self.assertIn("Median 31.0", text)
+        self.assertIn("Reused   Median 4.0", text)
         self.assertIn("1 missed 30 ms", text)
         self.assertIn("0 missed 32 ms", " ".join(test.report(32)))
 

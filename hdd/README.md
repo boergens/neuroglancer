@@ -54,6 +54,14 @@ For the microscopy example, install `tensorstore` in the same environment, run `
 
 The local window samples the selected scale at pixel centers. If an extremely thin section projects between two pixels, the renderer keeps a one-pixel sample at the camera along that axis. This prevents the entire image disappearing when zooming far out. Use a closer zoom to judge thickness.
 
+### Keep overview levels in RAM
+
+With spare RAM, add `--overview-mib 4096` to `python -m hdd serve PACK --native`. At window startup the native renderer reads the coarsest scales into memory, stopping before the next complete level would exceed 4 GiB. Every position and view at those levels then uses its exact packed bytes without a disk seek. The cache is off by default and always leaves level 0 on disk. The browser's tile cache operates separately.
+
+**HDD** shows the planned memory use and finest cached spacing. The server terminal reports the actual preload. The budget covers the packed image bytes for all orientations, including padding. Leave memory for the OS, viewer, GPU buffers and other work. Swapping can erase the benefit. A mirrored pack needs one copy in RAM. The preload retries on the mirror if the primary read fails.
+
+For example, in the 10,000³ three-view layout with 384-high bands and 128-wide tiles, 4 GiB permits 845 MB of whole levels starting at 320 nm. A budget of 8 GiB permits 6.74 GB starting at 160 nm. The starting level depends on volume size, tile shape and number of orientations.
+
 ## Size the array
 
 The portable zip includes **spindles.html**. Open it in a browser to size an array before importing a dataset. To build just this file from the repository, run `npm ci` then `python3 hdd/bundle.py --calculator-only spindles.html`. It uses the same planner as Neuroglancer, works offline and needs no local server. Click a drive count to see the matching packer command. Test the controls with `node tests/hdd/calculator.mjs spindles.html` after installing Playwright Chromium.
@@ -268,7 +276,7 @@ In the local OpenGL window, press **L**. Use **J** then **Enter**, **R**, **Alt+
 
 Record the input device and screen together, or synchronize a light sensor with the input. Measure to each corner's first luminance change and include the slower one when checking the entire screen. For a 1,000 fps recording, each frame between the input and a marker change corresponds to about 1 ms. This measures the apparatus as well as the program. Repeat on the intended storage, GPU and display with the normal refresh settings.
 
-Press **L** again for software timings from the triggering input callback to the return from [buffer swap](https://www.glfw.org/docs/latest/window_guide.html#buffer_swap). The window requests a swap interval of one. The driver can queue a frame before it is visible, and callback timing excludes any earlier delay delivering the input. This mode adds no GPU wait. Its statistics cover the last 10,000 completed jumps and separate those with reads from those served entirely by the texture pool. The skipped count covers requests superseded before a new image was submitted. These timings are separate from the offscreen GPU benchmark.
+Press **L** again for software timings from the triggering input callback to the return from [buffer swap](https://www.glfw.org/docs/latest/window_guide.html#buffer_swap). The window requests a swap interval of one. The driver can queue a frame before it is visible, and callback timing excludes any earlier delay delivering the input. This mode adds no GPU wait. Its statistics cover the last 10,000 completed jumps and separate those with reads from those served entirely by the texture pool or overview cache. The skipped count covers requests superseded before a new image was submitted. These timings are separate from the offscreen GPU benchmark.
 
 ### Fullscreen renderer benchmark
 
@@ -300,6 +308,8 @@ node tests/hdd/benchmark.mjs --url http://127.0.0.1:8080/ --layout 4panel \
 The second command needs the local server running on the indicated port. In the browser `--mixed-edges` includes fixed positions near volume boundaries. When combined with `--zoom sweep`, it keeps the prescribed scale changes. The current mixed-edges test cycles all levels on random positions as well. Older mixed-edges results below used the jump index for the level, which could skip some levels in an even-length pyramid.
 
 For distant jumps, use `--alternate-ends --zoom 1.3635`. This also maximizes block count. It alternates between the first and last tenths of the span of eligible positions along each axis. The output reports the largest gap on any stripe between the previous read's end and the next read's start, as a percentage of file length. This measures logical access distance. The filesystem and drive firmware determine actual head motion.
+
+To compare actual overview cache hits, add `--overview-mib 512` to a benchmark. Each primary jump still reads storage, as do the **T**, **Shift+T** and **Ctrl+T** tests. For every covered level the benchmark also times the same image using just the overview cache. The `overview` summary lists the matched count and timings for both sources. `--verify` compares the replay against the bytes read from disk. The two overview rows in **latency.html** use only this matched subset. The main chart and `--require-target` use the original storage timings.
 
 Add `--compare-ram` to stage a copy of each frame’s packed ranges in CPU RAM, outside the timer. The replay runs the same camera lookup, GPU uploads, drawing, readout and final synchronization without storage calls. `ram_replay.disk_minus_ram_ms` is the distribution of paired differences. Individual samples can be negative because GPU scheduling varies. Only one frame needs to fit in memory for this comparison.
 
@@ -576,7 +586,40 @@ done
 
 The guarded browser test used `--layout 4panel --mixed-edges --warm --count 120 --verify --strict --refresh-hz 240`. Among 100 jumps with reads, the median was 19.5 ms, p95 was 35.3 ms and 21 missed 30 ms before refresh. Another 140 frames used cached data, with 6.0 ms median and 10.4 ms p95. All 240 frames were complete on first display and all 742,276 sampled pixels matched.
 
-**Fifteen drives with square blocks.**
+#### Nine stripes on two storage devices
+
+I repacked the same 3,456³ volume and spread its nine files across two NVMe devices. File numbers 0, 4 and 8 used one device, with the other six on the second device. This took 255 seconds and 738 MiB of peak memory. An independent sample of 2,304 tiles matched all 71,544,192 bytes. Covering the 2,281 filesystem breaks used 2.69 GB of extra space. The following 1920 × 1080 tests use the updated renderer, including the mapped buffer fence. Both the placement and the host load can differ from the earlier tests.
+
+Each row below uses simulated 15,000 RPM service times. Peak and scale-change tests charge the full modeled seek and rotation for every read. The sweep tests cover both sides of the five transitions between six levels. Times in ms include GPU completion. The last column adds one 240 Hz interval.
+
+| Upload   | Workload           |  Jumps | Median |   p95 |   Max | RAM p95 | ≥30 ms | ≥30 ms with 240 Hz |
+| -------- | ------------------ | -----: | -----: | ----: | ----: | ------: | -----: | -----------------: |
+| Mapped   | Mixed              | 10,000 |  13.16 | 17.05 | 37.73 |       — |      2 |                  2 |
+| Mapped   | Mixed with replays |  1,000 |  13.13 | 17.04 | 20.47 |    7.16 |      0 |                  0 |
+| Mapped   | Alternating ends   |  1,000 |  15.06 | 18.60 | 22.53 |    7.19 |      0 |                  0 |
+| Mapped   | Peak               |  1,000 |  17.86 | 21.30 | 28.08 |    7.18 |      0 |                  2 |
+| Standard | Peak               |  1,000 |  19.16 | 23.36 | 29.40 |    7.26 |      0 |                  9 |
+| Mapped   | Scale changes      |  1,200 |  15.68 | 20.10 | 23.86 |    6.78 |      0 |                  0 |
+| Standard | Scale changes      |  1,200 |  16.45 | 21.46 | 29.60 |    7.13 |      0 |                  1 |
+
+In the 10,000-jump run p99 was 19.07 ms and p99.9 was 21.54 ms. Two full-resolution jumps missed the target before refresh. The slowest spent 21.09 ms getting through I/O submission. The other took 15.43 ms between draw submission and GPU completion. The 1,000-jump mixed comparison measured a 10.15 ms median paired difference over CPU RAM. Across the seven runs every stripe handled at most one read per jump. Kernel counters matched 39,737,708,544 bytes, with 663 guarded reads and zero reported splits or read errors. All 11,826,000 pixel checks passed.
+
+Use the previous three-view commands with the new drive paths. For the long run use the seed and count in [Larger than RAM](#larger-than-ram) with `--mapped`. For a scale-change run change the peak arguments to `--zoom sweep --count 1200`. Two additional measurements used the following commands.
+
+```sh
+python -m hdd benchmark build/tri --direct --engine aio --mapped --verify --seed 518 \
+  --simulate 15k-worst --max-reads --zoom sweep --count 1200 --refresh-hz 240 \
+  --overview-mib 512 --output build/overview-sweep.json
+python -m hdd benchmark build/tri --direct --engine aio --mapped --verify --seed 518 \
+  --simulate 15k --zoom 4 --count 1000 --refresh-hz 240 \
+  --overview-mib 4096 --output build/overview-80nm.json
+```
+
+**Measured overview cache.** With a 512 MiB limit, levels 3–5 used 285 MB of the 142 GB pack. This covered 600 of the 1,200 scale-change jumps. GPU completion for those same 600 images took 14.43 ms median and 18.33 ms p95 from the simulated disks, versus 2.12 ms median and 6.28 ms p95 from RAM. With a 4 GiB limit, levels 2–5 used 2.23 GB. All 1,000 random jumps at 80 nm spacing then fit in the cache. Their median fell from 9.25 to 2.42 ms and p95 fell from 13.35 to 5.55 ms. All 648,000 replay pixel checks passed. The two NVMe preloads took 63 ms and 1.19 s respectively. A disk array will have different startup costs.
+
+**Browser scale changes.** Adding `--zoom sweep` to the previous browser test covered all six levels. Every first frame was complete, all 697,934 sampled pixels matched and the expected resolution was selected in all three views. The 90 frames with reads took 22.4 ms median, 50.4 ms p95 and 71.8 ms maximum. Of those, 24 missed 30 ms and 35 missed with one 240 Hz interval. The other 150 frames came from cache and took 6.0 ms median and 10.1 ms p95.
+
+#### Fifteen drives with square blocks
 
 This test used a **12,288 × 9,216 × 1,280** synthetic uint8 image (145 GB raw, 166 GB packed, 7 scales) on a machine with 121 GiB of RAM. The streaming packer took 15 minutes 12 seconds and peaked at 998 MiB resident. All 15 logical stripes were on **one local NVMe** with Linux direct I/O. The same 1920 × 1080 XY renderer ran on an NVIDIA L4. Each measured jump finished a complete frame, including a GPU synchronization. Values are milliseconds.
 
