@@ -329,6 +329,22 @@
                 </p>
                 <pre><code id="probe-command"></code></pre>
               </details>
+              <details id="array-trial">
+                <summary>Test the array and GPU before packing</summary>
+                <p>
+                  This Linux trial reads existing files at the proposed stripe
+                  offsets and renders those bytes offscreen. It never writes to
+                  the files. Use one fully written file per drive, at least
+                  <b id="trial-size"></b> bytes each. Replace the paths below.
+                </p>
+                <pre><code id="array-command"></code></pre>
+                <p>
+                  Use the intended renderer on a machine with EGL. Add
+                  <code>--mapped</code> for direct reads into OpenGL buffers.
+                  Open trial.json in latency.html to check the results. Repeat
+                  on the final pack because file placement can change.
+                </p>
+              </details>
             </article>
           </div>
           <aside>

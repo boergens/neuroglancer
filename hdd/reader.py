@@ -14,8 +14,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .guard import Coverage, aggregate, default_read, load_catalog
-from .hardware import independent_rotating, topology
-from .layout import ALIGNMENT, Block, Tile, align
+from .hardware import check_data_file, independent_rotating, topology
+from .layout import ALIGNMENT, Block, Index, Layout, Tile, align
 from .pack import check_file, load_manifest
 
 
@@ -227,21 +227,32 @@ def byte_span(tiles: list[Tile]) -> tuple[int, int]:
     return start, end - start
 
 
+@dataclass(frozen=True)
+class TrialFiles:
+    """Explicit local inputs for a read-only benchmark before conversion."""
+
+    layout: Layout
+    files: tuple[Path, ...]
+    mirrors: tuple[Path, ...] = ()
+
+    def __post_init__(self):
+        count = self.layout.disks
+        if len(self.files) != count or (self.mirrors and len(self.mirrors) != count):
+            raise ValueError(f"Provide {count} files per copy in grid order")
+
+
 class Reader:
     def __init__(
         self,
-        folder: Path,
+        folder: Path | TrialFiles,
         direct=False,
         simulation="none",
         read_from=None,
         stroke_percent=None,
     ):
-        manifest, self.index = load_manifest(folder)
-        self.folder = folder.resolve()
         self.batch = None
         self.batch_count = 0
         self.threaded_mirrors = set()
-        self.dataset_id = manifest["id"]
         if simulation != "none" and simulation.removesuffix("-worst") not in PROFILES:
             raise ValueError("Unknown drive profile")
         self.simulation = simulation
@@ -257,21 +268,44 @@ class Reader:
         self.read_from = read_from
         if read_from not in (None, "primary", "mirror"):
             raise ValueError("Expected primary or mirror")
-        if read_from == "mirror" and not manifest.get("mirrors"):
-            raise ValueError("This pack has no mirror files")
-        paths = [] if read_from == "mirror" else manifest["files"]
-        if read_from != "primary":
-            paths = paths + manifest.get("mirrors", [])
+        if isinstance(folder, TrialFiles):
+            if not direct or simulation != "none" or read_from is not None:
+                raise ValueError("Array trials require unsimulated direct reads")
+            self.index = Index(folder.layout)
+            self.folder = self.dataset_id = None
+            manifest = catalog = None
+            paths = folder.files + folder.mirrors
+        else:
+            manifest, self.index = load_manifest(folder)
+            self.folder = folder.resolve()
+            self.dataset_id = manifest["id"]
+            if read_from == "mirror" and not manifest.get("mirrors"):
+                raise ValueError("This pack has no mirror files")
+            names = [] if read_from == "mirror" else manifest["files"]
+            if read_from != "primary":
+                names = names + manifest.get("mirrors", [])
+            paths = [folder / name for name in names]
+            catalog = load_catalog(folder, manifest)
         physical = []
         devices = []
-        catalog = load_catalog(folder, manifest)
+        seen = set()
         with ExitStack() as stack:
-            for i, name in enumerate(paths):
+            for i, path in enumerate(paths):
                 disk = i % self.index.layout.disks
-                path = folder / name
+                if manifest is None and not path.is_file():
+                    raise ValueError(f"Trial input {i + 1} must be a regular file")
                 with path.open("rb") as f:
-                    check_file(f, manifest, self.index, disk)
-                    devices.append(os.fstat(f.fileno()).st_dev)
+                    if manifest is None:
+                        try:
+                            info = check_data_file(
+                                f.fileno(), self.index.lengths[disk], seen
+                            )
+                        except ValueError as e:
+                            raise ValueError(f"Trial input {i + 1}. {e}") from e
+                    else:
+                        check_file(f, manifest, self.index, disk)
+                        info = os.fstat(f.fileno())
+                    devices.append(info.st_dev)
                     number = i + (
                         self.index.layout.disks if read_from == "mirror" else 0
                     )
@@ -297,6 +331,8 @@ class Reader:
                         coverage,
                     )
                 )
+                if not os.path.samestat(info, os.fstat(physical[-1].fd)):
+                    raise OSError("File changed while opening the array")
             self.placement = aggregate(
                 [d.coverage for d in physical],
                 catalog["read_bytes"] if catalog else default_read(self.index),

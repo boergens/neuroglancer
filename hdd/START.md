@@ -49,6 +49,8 @@ Open `latency.html` to inspect saved jump times. For example, record `python -m 
 
 Choose **Use a measured HDD read time → Open drive test** to estimate from the saved `drive-test.json`. This uses the slowest measured round within the tested read size and file span. **Use drive profile** restores the manual settings. Check the full array on the actual computer before relying on the result.
 
+To measure the planned layout before conversion, select **Test the array and GPU before packing**. Supply one existing, fully written file per drive at least as large as requested. The Linux trial reads the planned offsets and draws their contents offscreen using EGL. It leaves the files unchanged. Inspect `trial.json` in **latency.html**. Repeat after packing because the final files may have different placement or fragmentation.
+
 Open [the local guide](hdd/README.md) at **Size the array**. The earlier source-build steps are already done. Use the **HDD** dialog to compare layouts at your display resolution and drive speeds. A 30 ms result is a hardware target. The automated tests time GPU completion. Their display allowance is a model. The terminal benchmarks need both `--refresh-hz` and `--include-scanout` to count both intervals.
 
 To test real disks, run the following on Linux with EGL, changing the pack, screen and refresh rate to match your installation. Add `--mapped` if you use it in the local window. Open the resulting file in `latency.html`. This runs 1,000 jumps in each of four workloads. It returns a failure status if the OS cannot confirm independent HDDs and storage reads, or a jump misses the budget including the two display intervals.

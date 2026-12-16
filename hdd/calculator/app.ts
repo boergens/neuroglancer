@@ -10,7 +10,9 @@ import type {
   Size,
 } from "../../src/sliceview/spindle_plan.js";
 import {
+  arrayTrialCommand,
   blockArgument,
+  diskPaths,
   blockLabel,
   capacityDrives,
   compareBlockOptions,
@@ -51,16 +53,6 @@ function capacity(bytes: number) {
   const k = Math.min(6, Math.floor(Math.log10(bytes) / 3));
   const label = ["B", "KB", "MB", "GB", "TB", "PB", "EB"][k];
   return Number((bytes / 1000 ** k).toPrecision(4)) + " " + label;
-}
-
-function diskPaths(first: number, count: number) {
-  const num = (n: number) => String(n).padStart(2, "0");
-  return (
-    "/mnt/disk" +
-    (count === 1
-      ? num(first)
-      : "{" + num(first) + ".." + num(first + count - 1) + "}")
-  );
 }
 
 let generation = 0;
@@ -290,10 +282,8 @@ async function update() {
       .querySelectorAll("b")
       .forEach((b, i) => (b.textContent = storage[i]));
     const drives = spindles / copies;
-    code.textContent =
-      "python -m hdd pack " +
-      input +
-      " volume-hdd --voxel-nm " +
+    const packOptions =
+      "--voxel-nm " +
       voxelNm +
       " --views " +
       views.join(",") +
@@ -303,11 +293,28 @@ async function update() {
       " --block " +
       blockArgument(block) +
       " --tile " +
-      tile +
+      tile;
+    code.textContent =
+      "python -m hdd pack " +
+      input +
+      " volume-hdd " +
+      packOptions +
       continuation +
       "--drives " +
       diskPaths(1, drives) +
       (copies === 2 ? " --mirror-drives " + diskPaths(drives + 1, drives) : "");
+    // The native renderer targets one display. A three-monitor layout
+    // cannot be reproduced by dividing one test window into quadrants.
+    id("array-trial").hidden = layout === "full";
+    id("trial-size").textContent = maxBytes.toLocaleString("en-US");
+    id("array-command").textContent = arrayTrialCommand(
+      size,
+      [value("width"), value("height")],
+      hardware,
+      copies,
+      item,
+      packOptions,
+    );
     copy.textContent = "Copy command";
   }
   for (const item of choices) {

@@ -191,7 +191,7 @@ try {
   assert.match(await plan.locator("article").textContent(), /positive/i);
   await inputs.nth(0).fill("30");
   const comparison = plan.locator(".comparison");
-  const summary = comparison.locator("summary");
+  const summary = comparison.locator(":scope > summary");
   await summary.click();
   await comparison.locator("input").nth(0).fill("1920");
   await comparison.locator("input").nth(1).fill("1080");
@@ -214,9 +214,16 @@ try {
   );
   const copies = comparison.getByLabel("Copies per stripe");
   await copies.selectOption("1");
+  const trial = comparison.locator(".trial");
+  await trial.locator("summary").click();
+  const recipe = () => trial.locator("pre").textContent();
+  assert.match(await recipe(), /python -m hdd trial .*existing\.bin/);
+  assert.match(await recipe(), /--screen 1920x1080/);
+  assert.doesNotMatch(await recipe(), /--mirror-files/);
   const drives = () => comparison.locator("tr.chosen td").nth(3).textContent();
   const single = Number(await drives());
   await copies.selectOption("2");
+  assert.match(await recipe(), /--mirror-files/);
   assert.equal(Number(await drives()), single * 2);
   assert.match(
     await comparison.locator("code").textContent(),

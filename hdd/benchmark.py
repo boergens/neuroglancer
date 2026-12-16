@@ -11,7 +11,7 @@ from itertools import chain
 
 from .hardware import io_bytes
 from .layout import AXES
-from .reader import Reader
+from .reader import Reader, TrialFiles
 from .render import MAX_TEXTURES, SectionRenderer, color_target
 from .sections import Camera, panels, sample_axis, visible_regions
 from .stress import peak_camera
@@ -450,6 +450,13 @@ async def benchmark(args):
         ):
             if key in first:
                 report[key] = distribution(r[key] for r in rows)
+        if isinstance(args.folder, TrialFiles):
+            report["trial_files"] = True
+            report["measurement"] = (
+                "Layout trial on existing files with unrelated content. "
+                "No packed volume or guard copies. " + report["measurement"]
+            )
+            report["stripe_bytes"] = index.lengths
         report["service_ms"] = distribution(r["service_ms"] for r in rows)
         if not args.reads_only:
             report["viewer_ms"] = distribution(r["viewer_ms"] for r in rows)
@@ -519,6 +526,16 @@ async def benchmark(args):
         if args.output:
             with args.output.open("x") as stream:
                 json.dump(dict(summary=report, results=rows), stream, indent=2)
+        if isinstance(args.folder, TrialFiles):
+            placement = reader.placement
+            if args.require_contiguous and (
+                placement["unknown"] or placement["breaks"]
+            ):
+                raise SystemExit("Expected consecutive filesystem blocks on each drive")
+            if args.max_span_bytes is not None and (
+                placement["unknown"] or placement["maxSpanBytes"] > args.max_span_bytes
+            ):
+                raise SystemExit("The filesystem span is unknown or too wide")
         if args.require_hdd and not (
             reader.independent_hdds
             and report["storage_io_accounted"]

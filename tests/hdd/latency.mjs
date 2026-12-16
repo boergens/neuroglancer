@@ -191,6 +191,8 @@ try {
         target_ms: 20,
         refresh_hz: 240,
         display_intervals: 2,
+        trial_files: true,
+        physical_files: 7,
       },
       [{ reads: 1, ms: 13 }],
     );
@@ -208,6 +210,12 @@ try {
       .setInputFiles(browserRun ? [web, native] : [native, web]);
     await page.locator("#results").waitFor();
     await page.locator("#run").selectOption("1");
+    if (browserRun) {
+      assert.match(
+        await page.locator("#conditions").textContent(),
+        /Layout trial on existing files, no packed volume .* 7 test files/,
+      );
+    }
     assert.equal(
       await page.locator("#target").inputValue(),
       browserRun ? "25" : "20",

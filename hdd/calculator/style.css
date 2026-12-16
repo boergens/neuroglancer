@@ -337,7 +337,8 @@ td button {
   margin-top: 22px;
 }
 #budget,
-#probe {
+#probe,
+#array-trial {
   margin: 14px 0 0;
 }
 pre {

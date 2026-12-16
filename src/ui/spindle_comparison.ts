@@ -10,6 +10,7 @@ import type {
 import {
   BatchLimitError,
   ProbeLimitError,
+  arrayTrialCommand,
   blockArgument,
   blockLabel,
   compareBlockOptions,
@@ -58,7 +59,13 @@ export class SpindleComparison {
         <thead><tr><th>Block</th><th>Tile</th><th>Grid/view</th><th>Spindles</th><th>Modeled time</th></tr></thead>
         <tbody></tbody>
       </table>
-      <code></code>`;
+      <code></code>
+      <details class="trial" hidden>
+        <summary>Test this layout on existing files</summary>
+        <p>Before packing, time direct reads and offscreen rendering on Linux with EGL. Supply one fully written file per drive, at least <b></b> bytes each. This test only reads these files.</p>
+        <pre></pre>
+        <p>Use Bash and adjust the paths. Add --mapped if used in the local window. Check trial.json in latency.html and test the final pack separately.</p>
+      </details>`;
     [this.width, this.height] = Array.from(el.querySelectorAll("input"));
     const useScreen = () => {
       this.width.value = String(Math.round(screen.width * devicePixelRatio));
@@ -91,6 +98,8 @@ export class SpindleComparison {
     const table = element.querySelector("table")!;
     const body = element.querySelector("tbody")!;
     const code = element.querySelector("code")!;
+    const trial = element.querySelector<HTMLDetailsElement>(".trial")!;
+    trial.hidden = true;
     const width = this.width.valueAsNumber;
     const height = this.height.valueAsNumber;
     body.replaceChildren();
@@ -227,7 +236,7 @@ export class SpindleComparison {
         const choose = () => {
           for (const row of body.rows)
             row.classList.toggle("chosen", row === tr);
-          code.textContent =
+          const layoutArguments =
             "--views " +
             planes +
             " --grid " +
@@ -235,8 +244,21 @@ export class SpindleComparison {
             " --block " +
             blockArgument(block) +
             " --tile " +
-            browserTile +
+            browserTile;
+          code.textContent =
+            layoutArguments +
             (copies === 2 ? "  (add --drives and --mirror-drives)" : "");
+          trial.hidden = width > 16384 || height > 16384;
+          trial.querySelector("b")!.textContent =
+            grid.maxBytes.toLocaleString("en-US");
+          trial.querySelector("pre")!.textContent = arrayTrialCommand(
+            size,
+            [width, height],
+            hardware,
+            copies,
+            grid,
+            layoutArguments,
+          );
         };
         button.onclick = choose;
         tr.insertCell().append(button);

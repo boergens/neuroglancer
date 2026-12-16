@@ -451,6 +451,53 @@ export function spindlePlan(
   };
 }
 
+export function diskPaths(first: number, count: number) {
+  const num = (n: number) => String(n).padStart(2, "0");
+  return (
+    "/mnt/disk" +
+    (count === 1
+      ? num(first)
+      : "{" + num(first) + ".." + num(first + count - 1) + "}")
+  );
+}
+
+/** Match the selected renderer, layout and deadline using existing files.
+ * All paths are placeholders. No local filenames or server URLs enter the shell command.
+ */
+export function arrayTrialCommand(
+  size: Size,
+  screen: [number, number],
+  hardware: Hardware,
+  copies: number,
+  { spindles, maxBytes }: Pick<BlockOption, "spindles" | "maxBytes">,
+  layoutArguments: string,
+) {
+  const continuation = " \\\n  ";
+  const { probe, nearSeekMs, targetMs, refreshHz, displayIntervals } = hardware;
+  const drives = spindles / copies;
+  const files = (first: number) => diskPaths(first, drives) + "/existing.bin";
+  return [
+    "python -m hdd trial " + files(1),
+    ...(copies === 2 ? ["--mirror-files " + files(drives + 1)] : []),
+    "--size " + size.join("x") + " " + layoutArguments,
+    ...(probe || nearSeekMs !== undefined
+      ? [
+          "--require-contiguous --max-span-bytes " +
+            (probe?.spanBytes ?? maxBytes),
+        ]
+      : []),
+    "--screen " +
+      screen.join("x") +
+      " --target-ms " +
+      targetMs +
+      " --refresh-hz " +
+      refreshHz +
+      (displayIntervals === 2 ? " --include-scanout" : ""),
+    "--suite --count 250 --verify --compare-ram",
+    "--require-hdd --require-target --output trial.json",
+  ].join(continuation);
+}
+
 /** Translate the timing model into a read-only test on a candidate drive. */
 export function driveTest(
   plan: ReturnType<typeof spindlePlan>,

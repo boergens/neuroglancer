@@ -6,13 +6,12 @@ import math
 import mmap
 import os
 import random
-import stat
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 
 from .benchmark import distribution
-from .hardware import independent_rotating, io_bytes, topology
+from .hardware import check_data_file, independent_rotating, io_bytes, topology
 from .layout import ALIGNMENT, MAX_BAND_READ
 from .placement import locate, summarize
 
@@ -55,24 +54,13 @@ def probe_files(args):
             fd = os.open(path, os.O_RDONLY | os.O_DIRECT)
             stack.callback(os.close, fd)
             file = os.fstat(fd)
-            if not stat.S_ISREG(file.st_mode) or (file.st_dev, file.st_ino) in seen:
-                raise ValueError("Use distinct regular files")
-            seen.add((file.st_dev, file.st_ino))
             span = args.span_bytes if args.span_bytes is not None else file.st_size
             if not 20 * length <= span <= file.st_size:
                 raise ValueError(
                     "Each file must cover the span and at least 20 read lengths"
                 )
             span -= span % ALIGNMENT
-            if hasattr(os, "SEEK_HOLE"):
-                try:
-                    hole = os.lseek(fd, 0, os.SEEK_HOLE)
-                except OSError:
-                    hole = None
-                if hole is not None and hole < span:
-                    raise ValueError(
-                        "Use fully written files without holes in the tested span"
-                    )
+            check_data_file(fd, span, seen)
             buffers.append(stack.enter_context(mmap.mmap(-1, length)))
             fds.append(fd)
             spans.append(span)

@@ -32,6 +32,7 @@ interface Summary {
   simulation?: string;
   stroke_percent?: number;
   direct?: boolean;
+  trial_files?: boolean;
   copies?: number;
   physical_files?: number;
   stripes?: number;
@@ -104,7 +105,8 @@ function hardware(s: Summary) {
   const t = s.io?.topology ?? s.topology;
   const stored = [
     direct ? "Direct I/O" : "Buffered or unknown I/O",
-    files ? files + " pack files" : "",
+    s.trial_files ? "Layout trial on existing files, no packed volume" : "",
+    files ? files + (s.trial_files ? " test files" : " pack files") : "",
     t
       ? t.rotating +
         " rotating and " +

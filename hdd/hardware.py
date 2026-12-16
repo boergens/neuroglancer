@@ -2,7 +2,29 @@
 """Best-effort Linux storage topology. Never expose system paths to the page."""
 
 import os
+import stat
 from pathlib import Path
+
+
+def check_data_file(fd, span, seen):
+    """Reject repeated, undersized or visibly sparse files before a load test."""
+    info = os.fstat(fd)
+    identity = info.st_dev, info.st_ino
+    if not stat.S_ISREG(info.st_mode) or identity in seen:
+        raise ValueError("Use distinct regular files")
+    seen.add(identity)
+    if info.st_size < span:
+        raise ValueError(f"Need at least {span} bytes, found {info.st_size}")
+    if hasattr(os, "SEEK_HOLE"):
+        try:
+            hole = os.lseek(fd, 0, os.SEEK_HOLE)
+        except OSError:
+            # Some filesystems do not support SEEK_HOLE. Read counters still
+            # have to confirm storage I/O for the hardware check to pass.
+            hole = None
+        if hole is not None and hole < span:
+            raise ValueError("Use fully written files without holes in the tested span")
+    return info
 
 
 def _leaves(device, parents):

@@ -29,8 +29,22 @@ try {
   };
   await check("9", "28.85");
   assert(await input("scanout").isChecked());
+  const arrayTest = page.locator("#array-command");
+  const command = await arrayTest.textContent();
+  assert.match(command, /hdd trial \/mnt\/disk\{01\.\.09\}\/existing\.bin/);
+  assert.match(
+    command,
+    /--size 10000x10000x10000 --voxel-nm 20 --views xy,xz,yz/,
+  );
+  assert.match(command, /--grid 1x3 --block fullx370 --tile 74/);
+  assert.match(
+    command,
+    /--screen 1920x1080 --target-ms 30 --refresh-hz 240 --include-scanout/,
+  );
+  assert.match(command, /--require-hdd --require-target --output trial.json/);
   await input("scanout").uncheck();
   await check("6", "27.10");
+  assert.doesNotMatch(await arrayTest.textContent(), /--include-scanout/);
   const drive = page.locator(".drive-probe");
   await drive.locator("summary").click();
   const loadProbe = async (options, pattern) => {
@@ -39,6 +53,10 @@ try {
   };
   await loadProbe({}, /12\.000 ms/);
   await check("9", "23.69");
+  assert.match(
+    await arrayTest.textContent(),
+    /--require-contiguous --max-span-bytes \d+/,
+  );
   assert(await input("profile").isDisabled());
   assert.match(await page.locator("#budget").textContent(), /9 active drives/);
   await loadProbe({ span: 120e9 }, /120000000000/);
@@ -207,6 +225,10 @@ try {
     service_ms: i ? 11 : 1,
   }));
   await timings({ summary, results }, "OpenGL");
+  await timings(
+    { summary: { ...summary, trial_files: true }, results },
+    "OpenGL layout trial",
+  );
   await check("6", "27.10");
   await page.getByRole("button", { name: "Use max 20.1 ms" }).click();
   await result.waitFor();
@@ -264,7 +286,11 @@ try {
     await page.locator("#pack-command").textContent(),
     /--mirror-drives .*07\.\.12/,
   );
+  assert.match(await arrayTest.textContent(), /--mirror-files .*07\.\.12/);
   await input("mirror").uncheck();
+  await input("layout").selectOption("full");
+  await result.waitFor();
+  assert(await page.locator("#array-trial").isHidden());
   await input("layout").selectOption("xy");
   await check("4", "28.54");
   await input("profile").selectOption("capacity");
@@ -276,6 +302,10 @@ try {
   assert.match(await page.locator("#budget").textContent(), /2\.952 ms/);
   await input("scanout").check();
   await check("11", "29.75");
+  assert.match(
+    await arrayTest.textContent(),
+    /--require-contiguous --max-span-bytes \d+/,
+  );
   assert.match(
     await page.locator("#pack-command").textContent(),
     /--grid 1x11 --block fullx148 --tile 74/,

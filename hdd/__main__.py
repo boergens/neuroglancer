@@ -11,7 +11,7 @@ import numpy as np
 
 from .layout import AXES, Index, Layout
 from .pack import pack
-from .reader import PROFILES
+from .reader import PROFILES, TrialFiles
 from .server import serve
 
 
@@ -93,6 +93,44 @@ def open_source(args, stack):
     )
 
 
+def layout_options(p):
+    p.add_argument(
+        "--grid",
+        type=dimensions,
+        help="Spindles per view. Defaults to 4x3 for blocks or 1x7 for bands",
+    )
+    p.add_argument(
+        "--block",
+        type=block_size,
+        default=1024,
+        help="Block dimensions (768 or 1536x768) or a full-width band (fullx512)",
+    )
+    p.add_argument(
+        "--tile",
+        type=int,
+        default=256,
+        help="Tile width in voxels. Height equals band height for full-width bands, otherwise width",
+    )
+    p.add_argument("--views", type=lambda v: tuple(v.split(",")), default=tuple(AXES))
+    p.add_argument("--voxel-nm", type=float, default=20)
+
+
+def make_layout(args, size):
+    return Layout(
+        size,
+        args.grid
+        or (
+            (1, 7)
+            if isinstance(args.block, tuple) and args.block[:1] == ("full",)
+            else (4, 3)
+        ),
+        args.block,
+        args.tile,
+        args.views,
+        args.voxel_nm,
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(prog="python -m hdd")
     sub = parser.add_subparsers(required=True, dest="command")
@@ -131,32 +169,9 @@ def main():
                 action="store_true",
                 help="Resume an interrupted pack of the same data",
             )
-        p.add_argument(
-            "--grid",
-            type=dimensions,
-            help="Spindles per view. Defaults to 4x3 for blocks or 1x7 for bands",
-        )
-        p.add_argument(
-            "--block",
-            type=block_size,
-            default=1024,
-            help="Block dimensions (768 or 1536x768) or a full-width band (fullx512)",
-        )
-        p.add_argument(
-            "--tile",
-            type=int,
-            default=256,
-            help="Tile width in voxels. Height equals band height for full-width bands, otherwise width",
-        )
-        p.add_argument(
-            "--views", type=lambda v: tuple(v.split(",")), default=tuple(AXES)
-        )
-        p.add_argument("--voxel-nm", type=float, default=20)
+        layout_options(p)
     server = sub.add_parser(
         "serve", help="Open a pack in the local Neuroglancer viewer"
-    )
-    bench = sub.add_parser(
-        "benchmark", help="Time random jumps on the disks and native GPU renderer"
     )
     audit = sub.add_parser(
         "audit", help="Inspect placement of existing pack and guard files on Linux"
@@ -245,44 +260,14 @@ def main():
     probe.add_argument(
         "--output", type=Path, help="Write timing samples to a new JSON file"
     )
+    # A pre-conversion trial and a packed benchmark run the same workloads.
+    bench = argparse.ArgumentParser(add_help=False)
     for p in (server, bench):
-        p.add_argument("folder", type=Path)
-        p.add_argument(
-            "--read-from",
-            choices=("primary", "mirror"),
-            help="Read just one copy of a mirrored pack (default races both)",
-        )
-        p.add_argument(
-            "--direct",
-            action="store_true",
-            help="Bypass the OS file cache with Linux O_DIRECT",
-        )
-        p.add_argument(
-            "--overview-mib",
-            type=int,
-            default=0,
-            help="Preload whole coarse levels up to this many MiB for the native window. Benchmarks time those replays separately.",
-        )
         p.add_argument(
             "--mapped",
             action="store_true",
             help="Read directly into OpenGL buffers with Linux AIO and GL_ARB_buffer_storage",
         )
-        p.add_argument(
-            "--simulate",
-            choices=["none", *PROFILES, *(v + "-worst" for v in PROFILES)],
-            default="none",
-        )
-        p.add_argument(
-            "--stroke-percent",
-            type=float,
-            help="For simulation only. Restrict seeks to this percentage of full travel, on the slow end of the disk",
-        )
-    bench.add_argument(
-        "--views",
-        type=lambda v: tuple(v.split(",")),
-        help="Defaults to all packed views",
-    )
     bench.add_argument(
         "--screen", type=dimensions, default=(1920, 1080), help="Total display size WxH"
     )
@@ -356,6 +341,86 @@ def main():
         action="store_true",
         help="Exit with failure if any jump misses the target",
     )
+    trial = sub.add_parser(
+        "trial",
+        parents=[bench],
+        help="Time a proposed layout on existing files before packing (Linux)",
+        description="Use existing files as raw bytes at the proposed stripe offsets. Reads only. No pack, image decoding, guards or simulated delays.",
+    )
+    trial.add_argument(
+        "files",
+        nargs="+",
+        type=Path,
+        help="One fully written regular file per stripe in grid order",
+    )
+    trial.add_argument(
+        "--mirror-files",
+        nargs="+",
+        type=Path,
+        help="Optional second set of files on independent drives",
+    )
+    trial.add_argument(
+        "--size",
+        type=dimensions,
+        required=True,
+        help="Volume to model in voxels, XxYxZ",
+    )
+    trial.add_argument(
+        "--max-span-bytes",
+        type=int,
+        help="Require a known filesystem address span within this limit for each stripe",
+    )
+    trial.add_argument(
+        "--require-contiguous",
+        action="store_true",
+        help="Fail the trial on any unknown placement or non-consecutive file extents",
+    )
+    layout_options(trial)
+    trial.set_defaults(
+        direct=True,
+        simulate="none",
+        read_from=None,
+        stroke_percent=None,
+        overview_mib=0,
+    )
+    bench = sub.add_parser(
+        "benchmark",
+        parents=[bench],
+        help="Time random jumps on the disks and native GPU renderer",
+    )
+    bench.add_argument(
+        "--views",
+        type=lambda v: tuple(v.split(",")),
+        help="Defaults to all packed views",
+    )
+    for p in (server, bench):
+        p.add_argument("folder", type=Path)
+        p.add_argument(
+            "--read-from",
+            choices=("primary", "mirror"),
+            help="Read just one copy of a mirrored pack (default races both)",
+        )
+        p.add_argument(
+            "--direct",
+            action="store_true",
+            help="Bypass the OS file cache with Linux O_DIRECT",
+        )
+        p.add_argument(
+            "--overview-mib",
+            type=int,
+            default=0,
+            help="Preload whole coarse levels up to this many MiB for the native window. Benchmarks time those replays separately.",
+        )
+        p.add_argument(
+            "--simulate",
+            choices=["none", *PROFILES, *(v + "-worst" for v in PROFILES)],
+            default="none",
+        )
+        p.add_argument(
+            "--stroke-percent",
+            type=float,
+            help="For simulation only. Restrict seeks to this percentage of full travel, on the slow end of the disk",
+        )
     server.add_argument(
         "--viewer",
         type=Path,
@@ -388,7 +453,7 @@ def main():
             parser.error("--mapped requires --direct")
         if args.command == "serve" and not args.native:
             parser.error("--mapped requires --native for interactive use")
-        if args.command == "benchmark" and (
+        if args.command in ("benchmark", "trial") and (
             args.reads_only or args.engine == "threads"
         ):
             parser.error("--mapped requires GPU rendering and Linux AIO")
@@ -420,8 +485,15 @@ def main():
 
         probe_files(args)
         return
-    if args.command == "benchmark":
+    if args.command in ("benchmark", "trial"):
         from .benchmark import benchmark
+
+        if args.command == "trial":
+            args.folder = TrialFiles(
+                make_layout(args, args.size),
+                tuple(args.files),
+                tuple(args.mirror_files or ()),
+            )
 
         asyncio.run(benchmark(args))
         return
@@ -450,19 +522,7 @@ def main():
             if args.command == "pack"
             else TestPattern(args.size)
         )
-        layout = Layout(
-            tuple(source.shape[::-1]),
-            args.grid
-            or (
-                (1, 7)
-                if isinstance(args.block, tuple) and args.block[:1] == ("full",)
-                else (4, 3)
-            ),
-            args.block,
-            args.tile,
-            args.views,
-            args.voxel_nm,
-        )
+        layout = make_layout(args, tuple(source.shape[::-1]))
         index = Index(layout)
         copies = 2 if getattr(args, "mirror_drives", None) else 1
         print(

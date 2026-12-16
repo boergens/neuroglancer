@@ -59,7 +59,7 @@ export async function readTimings(file: File) {
   return {
     ...budgets,
     description: [
-      browser ? "Browser" : "OpenGL",
+      browser ? "Browser" : s.trial_files ? "OpenGL layout trial" : "OpenGL",
       screen.join(" × ") + " px",
       panels.length + (panels.length === 1 ? " panel" : " panels"),
       overhead.length.toLocaleString("en-US") + " jumps with reads",
