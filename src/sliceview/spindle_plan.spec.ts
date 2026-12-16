@@ -63,6 +63,21 @@ describe("independent spindle planning", () => {
     ).toBe(false);
   });
 
+  it("bounds a read by the requested band of tile rows even with partial blocks", () => {
+    const larger = spindlePlan(size, three, 1408, 128, fastDrives);
+    expect(larger.recommended).toMatchObject({
+      grid: [2, 2],
+      spindles: 12,
+      onTime: true,
+      rounds: 1,
+    });
+    expect(larger.maxReadBytes).toBe(1408 * 7 * 128 + 4096);
+    expect(larger.recommended?.latencyMs).toBeCloseTo(28.19, 2);
+    const full = spindlePlan(size, [panel("xy")], 1408, 128, fastDrives);
+    expect(full.maxReadBytes).toBe(1408 ** 2);
+    expect(full.bestTime.onTime).toBe(false);
+  });
+
   it("searches grids by capacity, maximum stripe length and permitted queue depth", () => {
     const big = spindlePlan(
       [50000, 50000, 50000],

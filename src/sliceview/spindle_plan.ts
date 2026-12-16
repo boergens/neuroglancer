@@ -157,8 +157,14 @@ export function spindlePlan(
       Math.min(Math.ceil(n / step), 1 + Math.ceil((pixels * ratio) / step));
     const x = count(size[u], width, side);
     const y = count(size[v], height, side);
-    const tiles = count(size[u], width, tile) * count(size[v], height, tile);
-    const bytes = align(Math.min(side, size[u]) * Math.min(side, size[v]));
+    const tileRows = count(size[v], height, tile);
+    const tiles = count(size[u], width, tile) * tileRows;
+    // A coalesced read lies inside both the physical block and the band
+    // of requested tile rows, including all intervening columns. Even at
+    // a clipped right edge its first byte rounds back by at most 4095.
+    const w = Math.min(side, size[u]);
+    const h = Math.min(side, size[v]);
+    const bytes = Math.min(align(w * h), align(w * tileRows * tile + 4095));
     return { x, y, bytes, tiles };
   });
   // Mirror Layout.batch_limit in hdd/layout.py. Splitting a block between
@@ -173,6 +179,7 @@ export function spindlePlan(
     );
   }
   const blockCount = loads.reduce((s, p) => s + p.x * p.y, 0);
+  const maxReadBytes = Math.max(...loads.map((p) => p.bytes));
   const readBytes = loads.reduce((s, p) => s + p.x * p.y * p.bytes, 0);
   const controllerMs = readBytes / (hw.controllerGB * 1e6);
   const packedBytes = views.reduce(
@@ -194,7 +201,7 @@ export function spindlePlan(
     );
     const transferMs = Math.max(
       controllerMs,
-      (rounds * Math.max(...loads.map((p) => p.bytes))) / (hw.rateMB * 1000),
+      (rounds * maxReadBytes) / (hw.rateMB * 1000),
     );
     const latencyMs = positioningMs * rounds + transferMs + fixedMs;
     return {
@@ -250,6 +257,7 @@ export function spindlePlan(
     capacityFloor: Math.ceil(packedBytes / (hw.driveTB * 1e12)),
     views,
     blockCount,
+    maxReadBytes,
     readBytes,
     packedBytes,
     fixedMs,

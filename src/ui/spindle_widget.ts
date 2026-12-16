@@ -166,7 +166,9 @@ export class SpindleWidget extends RefCounted {
     dialog.innerHTML = `
       <header><h2>Spindle estimate</h2><button type="button" aria-label="Close">×</button></header>
       <section></section>
-      <div class="profile"><strong>Drive assumptions</strong></div>
+      <div class="profile"><strong>Drive assumptions</strong>
+        <button type="button" title="Estimate the browser's refresh interval from animation frames. A compositor or power-saving mode can cap this rate." class="refresh">Measure browser Hz</button>
+      </div>
       <div class="settings"></div>
       <footer>Estimates cover random jumps at all zooms for isotropic 8-bit images in the current orthogonal panels. Each spindle serves one independent queue. The budget includes one refresh interval. OS scheduling, retries and display scanout can add delay.</footer>`;
     dialog.querySelector("section")!.append(output);
@@ -229,6 +231,34 @@ export class SpindleWidget extends RefCounted {
       const hw = profile.value === "fast" ? fastDrives : capacityDrives;
       for (const [k, input] of this.inputs) input.value = String(hw[k]);
       this.render();
+    });
+    const refresh = dialog.querySelector<HTMLButtonElement>(".refresh")!;
+    let frame = 0;
+    const stopRefresh = () => {
+      cancelAnimationFrame(frame);
+      refresh.disabled = false;
+      refresh.textContent = "Measure browser Hz";
+    };
+    this.registerDisposer(stopRefresh);
+    this.registerEventListener(dialog, "close", stopRefresh);
+    this.registerEventListener(refresh, "click", () => {
+      const intervals: number[] = [];
+      let before: number | undefined;
+      refresh.disabled = true;
+      refresh.textContent = "Sampling…";
+      const sample = (now: number) => {
+        if (before !== undefined && now > before) intervals.push(now - before);
+        before = now;
+        if (intervals.length < 32) {
+          frame = requestAnimationFrame(sample);
+          return;
+        }
+        const input = this.inputs.get("refreshHz")!;
+        input.value = String(Math.round(1000 / percentile(intervals, 0.5)));
+        input.dispatchEvent(new Event("input"));
+        stopRefresh();
+      };
+      frame = requestAnimationFrame(sample);
     });
     this.registerEventListener(dialog.querySelector("button")!, "click", () =>
       dialog.close(),
@@ -560,6 +590,16 @@ export class SpindleWidget extends RefCounted {
           " packed, " +
           bytes(rec.maxBytes) +
           " on the fullest drive.",
+      );
+      line(
+        "small",
+        "Up to " +
+          plan.blockCount +
+          " reads per jump, " +
+          bytes(plan.maxReadBytes) +
+          " per read. Space alone requires at least " +
+          plan.capacityFloor +
+          (plan.capacityFloor === 1 ? " drive." : " drives."),
       );
       const costs = [
         ["Seek + rotation", plan.positioningMs * rec.rounds],

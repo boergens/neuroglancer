@@ -135,6 +135,15 @@ function main() {
         hardware.targetMs +
         " ms target",
     );
+    console.log(
+      "Up to " +
+        plan.blockCount +
+        " reads per jump, " +
+        (plan.maxReadBytes / 1e6).toFixed(3) +
+        " MB per read. Capacity alone needs at least " +
+        plan.capacityFloor +
+        " drive(s).",
+    );
     if (!rec.onTime)
       console.log(
         "Target out of reach. This grid fits the data and allows all seeks in parallel.",

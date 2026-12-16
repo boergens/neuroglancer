@@ -44,6 +44,13 @@ try {
   console.log(await plan.locator("article").textContent());
   const profile = plan.locator("select");
   const inputs = plan.locator("input");
+  await plan.getByRole("button", { name: "Measure browser Hz" }).click();
+  await page.waitForFunction(
+    () =>
+      !document.querySelector(".neuroglancer-spindle-plan .refresh").disabled,
+  );
+  assert.equal(await profile.inputValue(), "custom");
+  assert(Number(await plan.getByLabel("Display Hz").inputValue()) > 0);
   await profile.selectOption("capacity");
   assert.match(await plan.locator("h3").textContent(), /Target out of reach/);
   await profile.selectOption("fast");
@@ -56,6 +63,11 @@ try {
   await summary.click();
   await comparison.locator("input").nth(0).fill("1920");
   await comparison.locator("input").nth(1).fill("1080");
+  await comparison.getByRole("button", { name: "1408²" }).click();
+  assert.match(
+    await comparison.locator("code").textContent(),
+    /--block 1408 --tile 128/,
+  );
   await comparison.getByRole("button", { name: "768²" }).click();
   assert.match(await comparison.locator("code").textContent(), /--block 768 /);
   await comparison.locator("input").nth(1).fill("-1");

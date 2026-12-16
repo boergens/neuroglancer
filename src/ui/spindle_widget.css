@@ -42,6 +42,20 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.neuroglancer-spindle-plan .refresh {
+  background: none;
+  color: #a3e7e1;
+  font: inherit;
+  border: none;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.neuroglancer-spindle-plan .refresh:disabled {
+  cursor: wait;
 }
 .neuroglancer-spindle-plan h2 {
   font-size: 19px;

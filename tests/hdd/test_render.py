@@ -120,6 +120,20 @@ class SectionTests(unittest.TestCase):
                 ]
                 self.assertEqual(sorted(reads), list(range(count)))
 
+    def test_bound_for_clipped_tile_rows(self):
+        rng = random.Random(44)
+        for block, tile in [(1536, 256), (1408, 128), (1344, 64), (480, 96)]:
+            index = Index(Layout((10000, 9103, 7979), (2, 2), block, tile))
+            bounds = index.bounds(960, 540)
+            for i in range(100):
+                at = tuple(rng.randrange(n) + 0.5 for n in index.layout.size)
+                zoom = (1.3635, 0.97, 2.72, 5.45, 32, 55)[i % 6]
+                camera = Camera(at, zoom, tuple(AXES))
+                for r in visible_regions(index, camera, 1920, 1080):
+                    self.assertLessEqual(r.count, bounds["max_bytes_per_read"])
+        index = Index(Layout((10000,) * 3, (2, 2), 1408, 128))
+        self.assertEqual(index.bounds(960, 540)["max_bytes_per_read"], 1265664)
+
 
 @unittest.skipUnless(moderngl, "Install hdd/requirements-native.txt for GPU tests")
 class RenderTests(unittest.IsolatedAsyncioTestCase):

@@ -225,16 +225,24 @@ class Index:
         height = ceil(panel_height * 1.5 / 1.1)
         nx, ny = self.layout.grid
         loads = []
+        tile = self.layout.tile_size
         for view in self.layout.views:
             u, v, _ = AXES[view]
             w, h = self.layout.size[u], self.layout.size[v]
             x = min(ceil(w / side), ceil(width / side) + 1)
             y = min(ceil(h / side), ceil(height / side) + 1)
+            tile_rows = min(ceil(h / tile), ceil(height / tile) + 1)
+            block_width = min(side, w)
+            # Mirror the aligned tile-row span bound used in spindle_plan.ts.
+            max_read = min(
+                align(block_width * min(side, h)),
+                align(block_width * tile_rows * tile + ALIGNMENT - 1),
+            )
             loads.append(
                 (
                     x * y,
                     ceil(x / nx) * ceil(y / ny),
-                    align(min(side, w) * min(side, h)),
+                    max_read,
                 )
             )
         return {

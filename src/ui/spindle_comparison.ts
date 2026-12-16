@@ -30,7 +30,7 @@ export class SpindleComparison {
       </div>
       <small></small>
       <table>
-        <thead><tr><th>Block</th><th>Grid per view</th><th>Spindles</th><th>Modeled time</th></tr></thead>
+        <thead><tr><th>Block</th><th>Tile</th><th>Grid/view</th><th>Spindles</th><th>Modeled time</th></tr></thead>
         <tbody></tbody>
       </table>
       <code></code>`;
@@ -85,20 +85,39 @@ export class SpindleComparison {
       h +
       " px per panel, default resolution. Select a block for its packer options.";
     try {
-      for (const block of [...new Set([side, 1024, 768, 512, 256])].sort(
-        (a, b) => b - a,
+      // Taller blocks with smaller tiles can serve a short viewport in a
+      // single band of rows. Each option is an independent repacking plan.
+      const choices = new Map<number, number>([
+        [1536, 256],
+        [1408, 128],
+        [1344, 64],
+        [1024, 256],
+        [768, 256],
+        [512, 256],
+        [256, 256],
+      ]);
+      choices.set(side, tile);
+      for (const [block, browserTile] of [...choices].sort(
+        ([a], [b]) => b - a,
       )) {
-        if (block % tile !== 0) continue;
-        const grid = spindlePlan(
-          size,
-          targets,
-          block,
-          tile,
-          hardware,
-        ).recommended;
+        let grid;
+        try {
+          grid = spindlePlan(
+            size,
+            targets,
+            block,
+            browserTile,
+            hardware,
+          ).recommended;
+        } catch (error) {
+          // A small tile may exceed the batch limit on a high-DPI screen.
+          if (browserTile < tile) continue;
+          throw error;
+        }
         const tr = body.insertRow();
         if (!grid) {
           tr.insertCell().textContent = block + "²";
+          tr.insertCell().textContent = browserTile + "²";
           const msg = tr.insertCell();
           msg.colSpan = 3;
           msg.textContent = "No supported grid fits";
@@ -118,10 +137,11 @@ export class SpindleComparison {
             " --block " +
             block +
             " --tile " +
-            tile;
+            browserTile;
         };
         button.onclick = choose;
         tr.insertCell().append(button);
+        tr.insertCell().textContent = browserTile + "²";
         tr.insertCell().textContent = grid.grid.join(" × ");
         tr.insertCell().textContent = String(grid.spindles);
         const latency = tr.insertCell();
