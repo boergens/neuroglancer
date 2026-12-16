@@ -478,16 +478,18 @@ export class SpindleWidget extends RefCounted {
       viewer.crossSectionScale.value = result.zoom;
       viewer.display.scheduleRedraw();
       if (result.timing) {
-        const { screen, views, samples, maxReads } = result.timing;
+        const { screen, views, samples, maxReads, sweep } = result.timing;
         this.reportSamples(
           samples,
           "Local OpenGL at " +
             screen.join(" × ") +
             ", " +
             views.join(", ").toUpperCase() +
-            (maxReads
-              ? ", peak reads at 1.3635 voxels/px. "
-              : ", mixed zooms. "),
+            (sweep
+              ? ", peak reads across scale changes. "
+              : maxReads
+                ? ", peak reads at 1.3635 voxels/px. "
+                : ", mixed zooms. "),
           nativePanels(screen, views),
         );
       } else {

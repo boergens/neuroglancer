@@ -11,7 +11,7 @@ from pathlib import Path
 
 import numpy as np
 
-from hdd.benchmark import RamReplay, max_file_step
+from hdd.benchmark import RamReplay, max_file_step, target_camera
 from hdd.layout import AXES, Index, Layout
 from hdd.pack import pack
 from hdd.reader import Reader
@@ -44,6 +44,11 @@ def reference(size, levels, camera, width, height):
             + (x + 0.5 - panel.width / 2) * camera.zoom * panel.direction
         )
         b = camera.position[v] + (y + 0.5 - panel.height / 2) * camera.zoom
+        if not np.any((a >= 0) & (a < size[u])):
+            col = panel.width // 2 if panel.direction > 0 else (panel.width - 1) // 2
+            a[:, col] = camera.position[u]
+        if not np.any((b >= 0) & (b < size[v])):
+            b[panel.height // 2, :] = camera.position[v]
         valid = (a >= 0) & (a < size[u]) & (b >= 0) & (b < size[v])
         idx = [0, 0, 0]
         idx[u] = np.floor(a[valid] / (1 << level)).astype(int)
@@ -54,6 +59,26 @@ def reference(size, levels, camera, width, height):
 
 
 class SectionTests(unittest.TestCase):
+    def test_both_sides_of_every_scale_change(self):
+        rng = random.Random(741)
+        for size in [(1, 1, 1), (3411, 3219, 3537), (2**24, 1000, 13)]:
+            index = Index(Layout(size, (1, 3), ("full", 384), 128))
+            levels = len(index.sizes)
+            self.assertLessEqual(2 * levels, 48)
+            for i in range(4 * levels):
+                camera = target_camera(index, tuple(AXES), rng, i, "sweep")
+                level = (i // 2) % levels
+                self.assertEqual(camera.level(index), level)
+                if i % 2:
+                    self.assertLess(camera.zoom, 2**level * 1.5 / 1.1)
+                elif level:
+                    self.assertGreater(camera.zoom, 2 ** (level - 1) * 1.5 / 1.1)
+                else:
+                    self.assertEqual(camera.zoom, 1)
+                regions = list(visible_regions(index, camera, 1920, 1080))
+                self.assertGreater(len(regions), 0)
+                self.assertEqual(len({r.block.disk for r in regions}), len(regions))
+
     def test_pick_orthogonal_voxel(self):
         size = (100, 100, 100)
         camera = Camera((50.25, 35.5, 48.75), 0.5, ("xy", "xz", "yz"))
@@ -71,6 +96,10 @@ class SectionTests(unittest.TestCase):
         )
         self.assertIsNone(pick_position(camera, yz, 50, 150, size))
         self.assertIsNone(pick_position(camera, xy, 99, 49, (60, 100, 100)))
+        far = Camera(camera.position, 2**24, camera.views)
+        self.assertEqual(pick_position(far, xy, 50, 50, size), (50.5, 35.5, 48.75))
+        self.assertEqual(pick_position(far, yz, 149, 150, size), (50.25, 35.5, 48.5))
+        self.assertIsNone(pick_position(far, xy, 49, 50, size))
 
     def test_camera_validation_and_level_selection(self):
         layout = Layout((8001, 4096, 1), views=("xy",))
@@ -413,6 +442,7 @@ class RenderTests(unittest.IsolatedAsyncioTestCase):
                         1.1,
                         1.3635,
                         4.3,
+                        2**24,
                     ]
                 ):
                     center = [

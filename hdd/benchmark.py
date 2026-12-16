@@ -12,7 +12,7 @@ from .hardware import io_bytes
 from .layout import AXES
 from .reader import Reader
 from .render import MAX_TEXTURES, SectionRenderer, color_target
-from .sections import Camera, panels, visible_regions
+from .sections import Camera, panels, sample_axis, visible_regions
 from .stress import peak_camera
 
 
@@ -30,19 +30,35 @@ def distribution(values):
     }
 
 
+def sweep_zoom(level, upper):
+    """Straddle the 1.5 / 1.1 switch, far enough apart for float32 cameras."""
+    if upper:
+        return 1.3635 * (1 << level)
+    return 1.3638 * (1 << (level - 1)) if level else 1
+
+
 def target_camera(index, views, rng, i, zoom):
     layout = index.layout
+    expected_level = None
     if zoom == "mixed":
         # Mix full-resolution, near-transition, high zoom and coarser levels.
         resolution = (i // 4) % len(index.sizes)
         zoom = [1, 1.3635, 0.25, 2**resolution * rng.uniform(0.7, 1.36)][i % 4]
+    elif zoom == "sweep":
+        expected_level = (i // 2) % len(index.sizes)
+        zoom = sweep_zoom(expected_level, i % 2)
     else:
         zoom = float(zoom)
     pos = [rng.randrange(n) + 0.5 for n in layout.size]
     if i % 11 == 10:
         a = (i // 11) % 3
         pos[a] = layout.size[a] - 0.5 if i % 2 else 0.5
-    return Camera.parse(dict(position=pos, views=views, zoom=zoom), layout)
+    camera = Camera.parse(dict(position=pos, views=views, zoom=zoom), layout)
+    if expected_level is not None and camera.level(index) != expected_level:
+        raise RuntimeError(
+            f"Wrong scale at zoom {zoom}, expected level {expected_level}"
+        )
+    return camera
 
 
 def check_pixels(index, camera, target, capture):
@@ -57,11 +73,24 @@ def check_pixels(index, camera, target, capture):
         u, v, n = AXES[p.view]
         view = layout.views.index(p.view)
         shape = layout.chunk_shape(p.view)
-        for y in range(0, p.height, max(1, p.height // 9)):
-            for x in range(0, p.width, max(1, p.width // 15)):
+        xs = range(0, p.width, max(1, p.width // 15))
+        ys = range(0, p.height, max(1, p.height // 9))
+        if min(layout.size[u], layout.size[v]) < camera.zoom:
+            # Include the subpixel sample itself, even between grid lines.
+            xs = sorted(set(xs) | {p.width // 2, (p.width - 1) // 2})
+            ys = sorted(set(ys) | {p.height // 2})
+        for y in ys:
+            for x in xs:
                 pos = list(camera.position)
-                pos[u] += (x + 0.5 - p.width / 2) * camera.zoom * p.direction
-                pos[v] += (y + 0.5 - p.height / 2) * camera.zoom
+                pos[u] = sample_axis(
+                    pos[u],
+                    (x + 0.5 - p.width / 2) * p.direction,
+                    camera.zoom,
+                    layout.size[u],
+                )
+                pos[v] = sample_axis(
+                    pos[v], y + 0.5 - p.height / 2, camera.zoom, layout.size[v]
+                )
                 expected = 0
                 if all(0 <= q < s for q, s in zip(pos, layout.size)):
                     indices = [math.floor(q / scale) for q in pos]

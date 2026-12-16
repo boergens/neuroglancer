@@ -195,7 +195,13 @@ export function readRun(name: string, input: unknown): Run {
     block ? block + " blocks" : "",
     s.tile ? s.tile + "-wide tiles" : "",
     s.alternate_ends ? "Alternating ends" : s.max_reads ? "Peak reads" : "",
-    s.zoom === "mixed" ? "Mixed zooms" : s.zoom ? s.zoom + " voxels/px" : "",
+    s.zoom === "sweep"
+      ? "Scale changes"
+      : s.zoom === "mixed"
+        ? "Mixed zooms"
+        : s.zoom
+          ? s.zoom + " voxels/px"
+          : "",
     complete && levels.size === 1 ? "Level " + levels.keys().next().value : "",
     s.mapped_requested
       ? s.mapped_frames + "/" + s.count + " mapped frames"

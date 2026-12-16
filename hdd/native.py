@@ -37,6 +37,7 @@ HELP = [
     "1  2  3  4     XY, XZ, YZ, all packed sections",
     "Home / 0       Center volume / 1 voxel per pixel",
     "T / Shift+T    Time 48 mixed jumps / peak reads near a scale change",
+    "Ctrl+T         Peak reads on both sides of every scale change",
     "L              Start or stop timing live jumps with screen markers",
     "Tab / H        Toggle readout / hide help",
     "Esc            Return position and zoom to browser",
@@ -78,6 +79,7 @@ class Navigation:
         self.dirty = True
         self.testing = False
         self.max_reads = False
+        self.sweep = False
         self.message = None
         self.timing = None
         glfw.set_key_callback(window, self.key)
@@ -266,7 +268,8 @@ class Navigation:
         elif key == glfw.KEY_T and action == glfw.PRESS:
             self.drag = None
             self.help = False
-            self.max_reads = bool(mods & glfw.MOD_SHIFT)
+            self.sweep = bool(mods & (glfw.MOD_CONTROL | glfw.MOD_SUPER))
+            self.max_reads = self.sweep or bool(mods & glfw.MOD_SHIFT)
             self.testing = True
             self.timing = None
         elif key == glfw.KEY_J and not mods & glfw.MOD_ALT:
@@ -349,9 +352,12 @@ async def time_jumps(nav, renderer, overlay, size, target_ms):
             ):
                 return
             if nav.max_reads:
-                camera = peak_camera(
-                    reader.index, replace(nav.camera, zoom=1.3635), size, rng
+                base_camera = (
+                    target_camera(reader.index, views, rng, i, "sweep")
+                    if nav.sweep
+                    else replace(nav.camera, zoom=1.3635)
                 )
+                camera = peak_camera(reader.index, base_camera, size, rng)
             else:
                 camera = target_camera(reader.index, views, rng, i, "mixed")
             before = [d.service_ms for d in reader.disks]
@@ -386,7 +392,13 @@ async def time_jumps(nav, renderer, overlay, size, target_ms):
             )
         if not nav.testing:
             return
-    nav.timing = dict(screen=size, views=views, samples=samples, maxReads=nav.max_reads)
+    nav.timing = dict(
+        screen=size,
+        views=views,
+        samples=samples,
+        maxReads=nav.max_reads,
+        sweep=nav.sweep,
+    )
     elapsed = [s["elapsed"] for s in samples]
     elapsed_stats = distribution(elapsed)
     ram = distribution(s["ramMs"] for s in samples)
@@ -401,7 +413,9 @@ async def time_jumps(nav, renderer, overlay, size, target_ms):
     )
     nav.message = [
         f"48 jumps   /   {size[0]} x {size[1]}   /   {', '.join(views).upper()}",
-        "Peak reads at 1.3635 voxels/px"
+        "Peak reads across scale changes"
+        if nav.sweep
+        else "Peak reads at 1.3635 voxels/px"
         if nav.max_reads
         else "Mixed zooms and positions",
         f"Median {elapsed_stats['median']:.1f}   p95 {elapsed_stats['p95']:.1f}   Max {elapsed_stats['max']:.1f} ms",

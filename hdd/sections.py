@@ -86,6 +86,13 @@ def panels(views, width, height):
     ]
 
 
+def sample_axis(center, delta, zoom, extent):
+    """Represent a subpixel extent at the positive central pixel if needed."""
+    if delta == 0.5 and center - zoom / 2 < 0 and center + zoom / 2 >= extent:
+        return center
+    return center + delta * zoom
+
+
 def pick_position(camera: Camera, panel: Panel, x, y, size):
     """Center the voxel sampled by a top-left-origin framebuffer pixel."""
     if not panel.contains(x, y):
@@ -95,7 +102,7 @@ def pick_position(camera: Camera, panel: Panel, x, y, size):
     dx = (math.floor(x) - panel.left - (panel.width - 1) / 2) * panel.direction
     dy = math.floor(y) - panel.top - (panel.height - 1) / 2
     for axis, delta in ((u, dx), (v, dy)):
-        sampled = position[axis] + delta * camera.zoom
+        sampled = sample_axis(position[axis], delta, camera.zoom, size[axis])
         if not 0 <= sampled < size[axis]:
             return None
         position[axis] = math.floor(sampled) + 0.5
@@ -122,7 +129,14 @@ def axis_blocks(n, center, pixels, zoom, scale, side, origin, flip, addresses):
     pos += center
     lo, hi = np.searchsorted(pos, (0, n)).tolist()
     if hi <= lo:
-        return []
+        # An even-size panel has no pixel at its exact center. At extreme
+        # zoom-out, two neighboring samples can straddle the entire image.
+        # Give the voxel under the camera one pixel along this axis.
+        if not pixels or not 0 <= center < n:
+            return []
+        lo = pixels // 2
+        hi = lo + 1
+        pos[lo] = center
     indices = np.floor(pos[lo:hi] / scale).astype(np.int32)
     first = int(indices[0]) // side
     last = int(indices[-1]) // side

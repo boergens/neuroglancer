@@ -35,6 +35,7 @@ const x = (...args) =>
   }).trim();
 const python = process.env.PYTHON || "python3";
 const mode = process.env.NG_HDD_TEST_FULLSCREEN ? "fullscreen" : "window";
+const sweep = !!process.env.NG_HDD_TEST_SWEEP;
 const temp = await mkdtemp(join(tmpdir(), "ng-hdd-test-"));
 let server, browser;
 try {
@@ -147,7 +148,7 @@ while True:
   x("key", "ctrl+c");
   x("key", "alt+j");
   x("key", "ctrl+v");
-  x("key", mode === "window" ? "t" : "shift+t");
+  x("key", sweep ? "ctrl+t" : mode === "window" ? "t" : "shift+t");
   x("search", "--sync", "--name", "48 jumps, p95");
   x("key", "Escape");
   x("key", "Escape");
@@ -170,7 +171,14 @@ while True:
   console.log(report);
   assert.match(report, mode === "window" ? /1042 × 680/ : /1440 × 900/);
   assert.match(report, /48 jumps with reads/);
-  assert.match(report, mode === "window" ? /mixed zooms/ : /peak reads/);
+  assert.match(
+    report,
+    sweep
+      ? /peak reads across scale changes/
+      : mode === "window"
+        ? /mixed zooms/
+        : /peak reads/,
+  );
   assert.match(report, /missed 28 ms/);
   assert.match(report, /Replaying the same bytes from RAM/);
   assert.match(report, /Median paired difference/);

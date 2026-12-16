@@ -284,7 +284,9 @@ def main():
     bench.add_argument("--count", type=int, default=100)
     bench.add_argument("--seed", type=int, default=42)
     bench.add_argument(
-        "--zoom", default="mixed", help="Mixed scales or voxels per screen pixel"
+        "--zoom",
+        default="mixed",
+        help="mixed, sweep across both sides of every scale change, or voxels per screen pixel",
     )
     bench.add_argument(
         "--max-reads",

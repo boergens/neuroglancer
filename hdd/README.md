@@ -46,10 +46,13 @@ The local OpenGL renderer sends each completed block directly to the GPU, skippi
 | **1**, **2**, **3**, **4**                   | XY, XZ, YZ or all packed views                                                                                              |
 | **0** or **Home**                            | One voxel per pixel or center the volume                                                                                    |
 | **T** or **Shift+T**                         | Time 48 jumps with mixed zooms or peak block counts and report to the HDD dialog                                            |
+| **Ctrl+T** (or **Cmd+T** on macOS)           | Time 48 jumps on both sides of every scale change, maximizing the number of reads at each zoom.                             |
 | **L**                                        | Start or stop timing your own jumps. Two squares in the right corners change with each completed jump.                      |
 | **Tab**, **H**, **Esc**                      | Toggle readout, toggle help, close the current prompt or return to the browser                                              |
 
 For the microscopy example, install `tensorstore` in the same environment, run `python tests/hdd/flyem.py build/flyem.npy` with internet access, then `python -m hdd pack build/flyem.npy build/flyem --grid 1x2 --block fullx384 --tile 128` and `python -m hdd serve build/flyem --native`. Serving and navigating a pack work offline.
+
+The local window samples the selected scale at pixel centers. If an extremely thin section projects between two pixels, the renderer keeps a one-pixel sample at the camera along that axis. This prevents the entire image disappearing when zooming far out. Use a closer zoom to judge thickness.
 
 ## Size the array
 
@@ -281,6 +284,17 @@ python -m hdd benchmark build/bench768 --direct --simulate 15k-worst --count 100
 
 Use `--max-reads` to stress the peak number of visible blocks at each zoom. The benchmark finds the viewer positions that hit the most blocks by solving for where the screen pixel centers cross block boundaries. It samples among those positions, including any shared coordinates between panels. Position selection occurs outside the timed interval. A useful test is `--max-reads --zoom 1.3635`, just below a scale change. This stresses the number of simultaneous reads. For bands, it breaks ties by maximizing the number of horizontal tile columns. Transfer sizes and physical seek distances can still vary.
 
+Use **Ctrl+T** in the local window or `--zoom sweep` in either benchmark to test every scale change. One cycle takes two jumps per level. It starts at one voxel per pixel and straddles the switch at `1.5 / 1.1` times each level's spacing using 1.3635 and 1.3638. The final jump in each cycle tests the coarsest scale at 1.3635 times its spacing. Both renderers check the selected level. For example, on a six-level volume, `--count 1200` repeats each case 100 times.
+
+```sh
+python -m hdd benchmark PACK --direct --zoom sweep --max-reads \
+  --count 1200 --verify --refresh-hz 240 --output build/sweep.json
+node tests/hdd/benchmark.mjs --url http://127.0.0.1:8080/ --layout 4panel \
+  --zoom sweep --mixed-edges --count 120 --warm --verify --strict --output build/browser-sweep.json
+```
+
+The second command needs the local server running on the indicated port. In the browser `--mixed-edges` includes fixed positions near volume boundaries. When combined with `--zoom sweep`, it keeps the prescribed scale changes. The current mixed-edges test cycles all levels on random positions as well. Older mixed-edges results below used the jump index for the level, which could skip some levels in an even-length pyramid.
+
 For distant jumps, use `--alternate-ends --zoom 1.3635`. This also maximizes block count. It alternates between the first and last tenths of the span of eligible positions along each axis. The output reports the largest gap on any stripe between the previous read's end and the next read's start, as a percentage of file length. This measures logical access distance. The filesystem and drive firmware determine actual head motion.
 
 Add `--compare-ram` to stage a copy of each frame’s packed ranges in CPU RAM, outside the timer. The replay runs the same camera lookup, GPU uploads, drawing, readout and final synchronization without storage calls. `ram_replay.disk_minus_ram_ms` is the distribution of paired differences. Individual samples can be negative because GPU scheduling varies. Only one frame needs to fit in memory for this comparison.
@@ -455,12 +469,15 @@ The eight-drive layout saved seven drives over the 768² layout for XY. It also 
 
 | Layout                                   | Levels | Median |   p95 |   p99 | p99.9 | Maximum | ≥30 ms | ≥30 ms with 240 Hz |
 | ---------------------------------------- | -----: | -----: | ----: | ----: | ----: | ------: | -----: | -----------------: |
-| 7 logical drives, XY, mapped             |      8 |  14.05 | 18.54 | 22.33 | 26.10 |   48.59 |      3 |                 12 |
+| 7 logical drives, XY, mapped             |      8 |  13.56 | 17.78 | 18.95 | 21.89 |   23.43 |      0 |                  0 |
 | 9 logical drives, three panels, standard |      6 |  13.45 | 17.27 | 19.40 | 21.52 |   28.21 |      0 |                  2 |
+| 7 logical drives, XY, before fence       |      8 |  14.05 | 18.54 | 22.33 | 26.10 |   48.59 |      3 |                 12 |
 
-Times are in ms through GPU completion. The final column adds one modeled 4.17 ms interval. With a 35 ms target and the same display allowance, the counts drop to two and zero respectively. All three GPU misses in XY occurred at full resolution. The slowest jump spent 20.87 ms reaching the point just after read submission and another 16.30 ms between frame submission and GPU completion. The slowest observed disk service on that jump was 5.21 ms. More spindles alone would leave those other delays.
+Times are in ms through GPU completion. The final column adds one modeled 4.17 ms interval. With a 35 ms target and the same display allowance, the counts drop to zero, zero and two respectively. The three GPU misses in the earlier XY test occurred at full resolution. The slowest jump spent 20.87 ms reaching the point just after read submission and another 16.30 ms between frame submission and GPU completion. The slowest observed disk service on that jump was 5.21 ms. More spindles alone would leave those other delays.
 
-Kernel counters matched the 38,736,896,000 bytes requested. No stripe had more than one read per jump. There were 570 guard reads and no reads across known allocation breaks. All 5,400,000 pixel comparisons passed. Each run started with a separate initialization and first image before timing. The true input-to-screen delay still needs a physical test.
+In [the earlier revision](https://github.com/boergens/neuroglancer/tree/88f65ca8) the mapped path waited for a full GPU synchronization before each jump. The current renderer waits only for the last use of the mapped bytes. Both XY tests used identical cameras, zooms, read lengths, counts and simulated service delays. The p95 time through read submission went from 4.48 to 1.23 ms. Timing can also vary with host load.
+
+Kernel counters matched the 58,589,077,504 bytes requested. No stripe had more than one read per jump. There were 1,110 guard reads and no reads across known allocation breaks. All 6,750,000 pixel comparisons passed. Each run started with a separate initialization and first image before timing. The true input-to-screen delay still needs a physical test.
 
 ```sh
 python -m hdd benchmark build/wide --direct --engine aio --mapped --simulate 15k \
@@ -490,7 +507,15 @@ These 1920 × 1080 GPU-completion tests used an NVIDIA L4, direct I/O and 1,000 
 
 In the first simulated mixed run, the median paired difference over CPU RAM was **9.85 ms**. The three guarded tests with standard uploads used the extra copies 194 times, had zero reads crossing known breaks, and matched the 12,018,839,552 requested bytes in kernel storage counters. The mapped tests issued the same reads. All 2,430,000 sample comparisons across primary draws, RAM replays and redraws from the texture pool matched in the six guarded runs.
 
-**All 3,000 mapped jumps finished below 30 ms before refresh.** Four missed after adding a modeled 240 Hz interval. This is a sample on simulated drives. The median paired cost over ordinary CPU RAM was 11.20 ms mixed, 13.10 ms alternating ends and 15.69 ms peak. A zero-miss test does not imply perceptual equivalence to RAM or a bound on future delays.
+The mapped rows above predate the GPU fence change. All 3,000 finished below 30 ms before refresh. Four missed after adding a modeled 240 Hz interval. Here are the same mapped tests after that change, again with 1,000 jumps per row. The paired gap is the median extra time relative to uploading the same requested bytes from CPU RAM.
+
+| Workload                         | Median |   p95 | Maximum | CPU RAM p95 | Paired gap | ≥30 ms | ≥30 ms with 240 Hz |
+| -------------------------------- | -----: | ----: | ------: | ----------: | ---------: | -----: | -----------------: |
+| Mixed                            |  13.54 | 17.66 |   21.13 |        6.46 |      10.29 |      0 |                  0 |
+| Alternating ends                 |  16.06 | 19.11 |   23.54 |        6.55 |      12.17 |      0 |                  0 |
+| Peak with full seek and rotation |  19.49 | 22.51 |   27.65 |        6.12 |      15.65 |      0 |                  1 |
+
+These samples use simulated drives. A zero-miss test does not imply perceptual equivalence to RAM or a bound on future delays.
 
 ```sh
 python -m hdd demo build/wide --size 12288x9216x1280 --views xy --grid 1x7 --block fullx256 --tile 128

@@ -29,6 +29,10 @@ def hit_intervals(n, period, pixels, zoom):
         q += q + 0.5 + offset < edge
         return np.clip(q, 0, n).astype(np.int32)
 
+    if zoom > n:
+        # The renderer retains a sample even if the image falls entirely
+        # between two pixel centers. It fits in one block along this axis.
+        return np.array([0], dtype=np.int32), np.array([n], dtype=np.int32)
     full, tail = divmod(n, period)
     # If zoom exceeds a whole block, the entire axis is on the terminal
     # level and fits in one block.

@@ -57,7 +57,8 @@ if (
   burst > 1000 ||
   !Number.isSafeInteger(+args.count) ||
   +args.count < 1 ||
-  (args.zoom !== "mixed" && (!Number.isFinite(+args.zoom) || +args.zoom <= 0))
+  (!["mixed", "sweep"].includes(args.zoom) &&
+    (!Number.isFinite(+args.zoom) || +args.zoom <= 0))
 ) {
   throw new Error(
     "Enter positive count, zoom, refresh and target values and a burst length from 0 to 1000.",
@@ -96,7 +97,7 @@ const browser = args.minimal
     });
 
 // Executed inside the viewer, so the timing excludes Playwright round trips.
-function navigate({ position, zoom, verify }) {
+function navigate({ position, zoom, verify, expectedLevel }) {
   const { viewer } = window;
   const { display, gl } = viewer;
   const panels = [...display.panels].filter((p) => p.sliceView && p.shouldDraw);
@@ -252,6 +253,15 @@ function navigate({ position, zoom, verify }) {
         let checked = 0;
         for (const { panel, source, level } of targets) {
           const slice = panel.sliceView;
+          if (expectedLevel !== undefined && level !== expectedLevel)
+            throw new Error(
+              "Expected pyramid level " +
+                expectedLevel +
+                " at " +
+                zoom +
+                " voxels/px, got " +
+                level,
+            );
           if (
             !position.every(
               (v, i) =>
@@ -520,7 +530,10 @@ try {
   await page.evaluate(navigate, anchor);
   const initial = await stats();
   for (let i = 0; i < +args.count; ++i) {
-    const level = i % metadata.scales.length;
+    const sweep = args.zoom === "sweep";
+    const level =
+      (sweep || args["mixed-edges"] ? Math.floor(i / 2) : i) %
+      metadata.scales.length;
     let zoom =
       args.zoom === "mixed" ? (0.75 + random() * 0.6) * 2 ** level : +args.zoom;
     const position = size.map((s) => Math.floor(random() * s) + 0.25);
@@ -538,7 +551,12 @@ try {
         ][(k + axis) % 5];
       }
     }
-    const target = { position, zoom };
+    if (sweep) {
+      // Match hdd.benchmark.sweep_zoom on both sides of 1.5 / 1.1.
+      zoom =
+        i % 2 ? 1.3635 * 2 ** level : level ? 1.3638 * 2 ** (level - 1) : 1;
+    }
+    const target = { position, zoom, expectedLevel: sweep ? level : undefined };
     await run(target, false);
     if (args.warm) {
       await page.evaluate(navigate, anchor);
