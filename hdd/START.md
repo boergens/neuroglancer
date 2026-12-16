@@ -45,6 +45,8 @@ The calculator, **HDD** dialog and terminal planner reserve 8.33 ms at 240 Hz. H
 
 Open `spindles.html` directly in a browser. It needs no installation or running server. Set the volume dimensions or choose **Read dimensions from file** for a NumPy, Precomputed, Zarr or packed image. Check the voxel size, layout, refresh rate and drive assumptions. Select a drive count to see its timing estimate, required space and packer command. On Linux, expand **Test a candidate drive before packing** to check the read budget on existing data. On the actual machine, replace the example mount paths with independent disks.
 
+On a large array, try **Limit reads per jump** under **Disk and controller settings** in the calculator or in **HDD → Compare block sizes for a display**. The cap applies to physical requests across all panels and copies. You can still use as many disks as needed to hold the data.
+
 Open `latency.html` to inspect saved jump times. For example, record `python -m hdd benchmark demo --direct --verify --compare-ram --output jumps.json` on Linux with an EGL GPU, then choose **Add measurements** and select `jumps.json`. You can change the deadline and refresh rate without repeating the test. In `spindles.html`, expand **Use measured viewer time** and choose the same JSON file. **Use max** sizes your array with the slowest recorded viewer overhead. **Use p95** uses its 95th percentile.
 
 Choose **Use a measured HDD read time → Open drive test** to estimate from the saved `drive-test.json`. This uses the slowest measured round within the tested read size and file span. **Use drive profile** restores the manual settings. Check the full array on the actual computer before relying on the result.

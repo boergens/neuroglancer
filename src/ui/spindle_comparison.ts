@@ -33,6 +33,7 @@ export class SpindleComparison {
   element = document.createElement("details");
   private width: HTMLInputElement;
   private height: HTMLInputElement;
+  private readLimit: HTMLInputElement;
   private scenario?: Scenario;
   private revision = 0;
 
@@ -53,10 +54,13 @@ export class SpindleComparison {
           <option value="2">Two drives, read both</option>
         </select>
       </label>
+      <label class="read-limit">Limit reads per jump
+        <input type="number" min="1" step="1" placeholder="No limit">
+      </label>
       <button class="optimize" type="button">Find fewest drives</button>
       <small></small>
       <table>
-        <thead><tr><th>Block</th><th>Tile</th><th>Grid/view</th><th>Spindles</th><th>Modeled time</th></tr></thead>
+        <thead><tr><th>Block</th><th>Tile</th><th>Grid/view</th><th>Spindles</th><th>Peak reads</th><th>Modeled time</th></tr></thead>
         <tbody></tbody>
       </table>
       <code></code>
@@ -66,7 +70,9 @@ export class SpindleComparison {
         <pre></pre>
         <p>Use Bash and adjust the paths. Add --mapped if used in the local window. Check trial.json in latency.html and test the final pack separately.</p>
       </details>`;
-    [this.width, this.height] = Array.from(el.querySelectorAll("input"));
+    [this.width, this.height, this.readLimit] = Array.from(
+      el.querySelectorAll("input"),
+    );
     const useScreen = () => {
       this.width.value = String(Math.round(screen.width * devicePixelRatio));
       this.height.value = String(Math.round(screen.height * devicePixelRatio));
@@ -110,6 +116,18 @@ export class SpindleComparison {
       message.textContent = "Enter the display dimensions in pixels.";
       return;
     }
+    const limit = this.readLimit.value
+      ? this.readLimit.valueAsNumber
+      : undefined;
+    if (
+      !this.readLimit.validity.valid ||
+      (limit !== undefined && !Number.isSafeInteger(limit))
+    ) {
+      search.disabled = true;
+      message.textContent =
+        "Enter a whole number of reads above zero or leave the limit blank.";
+      return;
+    }
     const w = panels.length > 1 ? Math.ceil(width / 2) : width;
     const h = panels.length > 2 ? Math.ceil(height / 2) : height;
     const targets = panels.map((p) => ({
@@ -127,7 +145,7 @@ export class SpindleComparison {
       h +
       " px per panel, default resolution. " +
       (copies === 2 ? "Each grid slot has two drives. " : "") +
-      "Select a block for its packer options.";
+      "Peak reads include all panels and copies. Select a block for its packer options.";
     try {
       // Each option is an independent repacking plan. A rectangular block
       // can save a row or column of drives on a wide display.
@@ -171,11 +189,14 @@ export class SpindleComparison {
             start = performance.now();
           }
         }
-        const options = compareBlockOptions(candidates);
+        const options = compareBlockOptions(candidates, limit);
         if (!options.length) {
-          message.textContent = hardware.probe
-            ? "No layout fits the measured span, read size and viewport."
-            : "No supported layout in the search fits this volume and display.";
+          message.textContent =
+            candidates.length && limit
+              ? "No supported layout fits the read limit. Raise or clear the limit and try again."
+              : hardware.probe
+                ? "No layout fits the measured span, read size and viewport."
+                : "No supported layout in the search fits this volume and display.";
           return;
         }
         const first = options[0];
@@ -201,10 +222,10 @@ export class SpindleComparison {
       }
       for (const [block, browserTile] of choices) {
         const label = blockLabel(block);
-        let grid;
+        let grid, reads;
         let reason = "No supported grid fits";
         try {
-          grid = spindlePlan(
+          const plan = spindlePlan(
             size,
             targets,
             block,
@@ -212,7 +233,11 @@ export class SpindleComparison {
             hardware,
             undefined,
             copies,
-          ).recommended;
+          );
+          reads = plan.readCount;
+          if (limit !== undefined && reads > limit)
+            reason = reads + " reads exceed limit";
+          else grid = plan.recommended;
         } catch (error) {
           // A small tile may exceed the batch limit on a high-DPI screen.
           if (!(error instanceof BatchLimitError)) throw error;
@@ -226,7 +251,7 @@ export class SpindleComparison {
           tr.insertCell().textContent = label;
           tr.insertCell().textContent = tileLabel(block, browserTile);
           const msg = tr.insertCell();
-          msg.colSpan = 3;
+          msg.colSpan = 4;
           msg.textContent = reason;
           continue;
         }
@@ -265,6 +290,7 @@ export class SpindleComparison {
         tr.insertCell().textContent = tileLabel(block, browserTile);
         tr.insertCell().textContent = grid.grid.join(" × ");
         tr.insertCell().textContent = String(grid.spindles);
+        tr.insertCell().textContent = String(reads);
         const latency = tr.insertCell();
         latency.textContent = grid.latencyMs.toFixed(1) + " ms";
         if (!grid.onTime) {

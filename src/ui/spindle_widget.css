@@ -328,6 +328,11 @@
   display: inline-block;
   margin: 0 6px 8px;
 }
+.neuroglancer-spindle-plan .read-limit input {
+  display: inline-block;
+  width: 80px;
+  margin: 0 8px 8px 6px;
+}
 .neuroglancer-spindle-plan .comparison small {
   display: block;
 }

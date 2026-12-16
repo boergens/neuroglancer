@@ -172,8 +172,8 @@
               <summary>Use measured viewer time</summary>
               <small
                 >Choose a GPU benchmark JSON from the local renderer or browser.
-                Test the same display and panels. Only viewer time
-                changes.</small
+                Test the same display and panels. Choose a viewer budget or cap
+                the search at the largest tested batch.</small
               >
               <input type="file" id="trial" accept=".json" hidden />
               <button type="button" id="choose-trial">Read jump timings</button>
@@ -181,6 +181,7 @@
               <div id="budgets" hidden>
                 <button type="button" id="max"></button>
                 <button type="button" id="p95"></button>
+                <button type="button" id="use-limit" hidden></button>
                 <small
                   >Each jump subtracts the busiest drive's service time from GPU
                   completion time. The slowest observed jump can change on
@@ -271,6 +272,21 @@
                   </select>
                 </label>
               </div>
+              <label
+                >Limit reads per jump
+                <input
+                  name="readLimit"
+                  type="number"
+                  min="1"
+                  max="9007199254740991"
+                  step="1"
+                  placeholder="No limit"
+                />
+              </label>
+              <small
+                >Counts all panels and copies. Limit requests if issuing many
+                small reads slows down your controller or viewer.</small
+              >
             </details>
           </fieldset>
           <button type="reset">Reset example</button>
@@ -305,6 +321,7 @@
                       <th>Grid / view</th>
                       <th>Block</th>
                       <th>Tile</th>
+                      <th>Peak reads</th>
                       <th>Time</th>
                     </tr>
                   </thead>

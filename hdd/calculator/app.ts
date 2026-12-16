@@ -136,7 +136,8 @@ async function update() {
       start = performance.now();
     }
   }
-  const choices = compareBlockOptions(candidates);
+  const readLimit = value("readLimit") || undefined;
+  const choices = compareBlockOptions(candidates, readLimit);
   const { seekMs, rateMB, controllerGB, driveTB, rpm, targetMs, softwareMs } =
     hardware;
   id("assumptions").textContent =
@@ -156,9 +157,12 @@ async function update() {
       ? "Two display intervals cover refresh and scanout."
       : "One display interval covers the wait for refresh.");
   if (!choices.length) {
-    status.textContent = measured
-      ? "No layout fits the measured read size, span and viewport. Test a larger read size or span."
-      : "No tested layout fits the available capacity and viewport. Check the volume, tile size and space per drive.";
+    status.textContent =
+      candidates.length && readLimit
+        ? "No layout fits the read limit. Raise or clear Limit reads per jump in Disk and controller settings."
+        : measured
+          ? "No layout fits the measured read size, span and viewport. Test a larger read size or span."
+          : "No tested layout fits the available capacity and viewport. Check the volume, tile size and space per drive.";
     return;
   }
   const first = choices[0];
@@ -327,6 +331,7 @@ async function update() {
     tr.insertCell().textContent = item.grid.join(" × ");
     tr.insertCell().textContent = blockLabel(item.block);
     tr.insertCell().textContent = tileLabel(item.block, item.tile);
+    tr.insertCell().textContent = String(item.readCount);
     tr.insertCell().textContent = item.latencyMs.toFixed(2) + " ms";
   }
   choose(first, rows.rows[0]);
@@ -388,6 +393,20 @@ trial.onchange = async () => {
     const timing = await readTimings(file);
     if (current !== trialGeneration) return;
     trialStatus.textContent = file.name + " · " + timing.description;
+    const limitButton = id("use-limit");
+    const limit = timing.readLimit;
+    limitButton.hidden = limit === undefined;
+    if (limit !== undefined) {
+      limitButton.textContent =
+        "Limit to " +
+        limit +
+        (limit === 1 ? " read per jump" : " reads per jump");
+      limitButton.onclick = () => {
+        field("readLimit").value = String(limit);
+        (id("disk-settings") as HTMLDetailsElement).open = true;
+        void update();
+      };
+    }
     for (const metric of ["max", "p95"] as const) {
       const button = id(metric);
       const ms = timing[metric].toFixed(1);

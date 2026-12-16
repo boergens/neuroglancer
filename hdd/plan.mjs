@@ -29,6 +29,8 @@ const help = `Estimate independent spindles for an 8-bit isotropic volume.
   --optimize               search bands with 64–2048 pixel tile widths
                            and rectangles with 128 or 256 pixel tiles.
                            Use --tile to set one width for both searches.
+  --read-limit N           restrict --optimize to at most N physical reads
+                           per jump, counting all panels and both copies
   --grid 4x3               also evaluate this grid per view
   --mirrored               race two copies on separate drives
   --profile 15k|7200       select a starting profile (default 15k)
@@ -86,6 +88,7 @@ function main() {
       block: { type: "string" },
       tile: { type: "string" },
       optimize: { type: "boolean" },
+      "read-limit": { type: "string" },
       profile: { type: "string", default: "15k" },
       probe: { type: "string" },
       help: { type: "boolean", short: "h" },
@@ -117,6 +120,10 @@ function main() {
     hardware.probe = readDriveProbe(JSON.parse(readFileSync(a.probe, "utf8")));
   }
   const copies = a.mirrored ? 2 : 1;
+  const readLimit =
+    a["read-limit"] === undefined ? undefined : Number(a["read-limit"]);
+  if (readLimit !== undefined && !a.optimize)
+    throw new Error("--read-limit requires --optimize.");
   let alternatives;
   if (a.optimize) {
     if (a.grid !== undefined || a.block !== undefined)
@@ -131,12 +138,15 @@ function main() {
         copies,
         a.tile === undefined ? undefined : Number(a.tile),
       ),
+      readLimit,
     );
     if (!alternatives.length)
       throw new Error(
-        hardware.probe
-          ? "No layout fits the measured span, read size and viewport."
-          : "No layout in the search fits the pack files and viewport.",
+        readLimit !== undefined
+          ? "No supported layout fits these constraints. Try raising --read-limit."
+          : hardware.probe
+            ? "No layout fits the measured span, read size and viewport."
+            : "No layout in the search fits the pack files and viewport.",
       );
   }
   const block =
@@ -180,6 +190,7 @@ function main() {
           ...plan,
           parameters,
           alternatives,
+          readLimit,
           probe,
         },
         null,
@@ -220,7 +231,7 @@ function main() {
     );
     console.log(
       "Up to " +
-        plan.blockCount * plan.copies +
+        plan.readCount +
         " physical reads per jump, " +
         (plan.maxReadBytes / 1e6).toFixed(3) +
         " MB per read. Capacity alone needs at least " +

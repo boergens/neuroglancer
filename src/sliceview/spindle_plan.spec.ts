@@ -22,6 +22,35 @@ function panel(plane: Plane, width = 1920, height = 1080): PanelSize {
 const three = (["xy", "xz", "yz"] as Plane[]).map((p) => panel(p, 960, 540));
 
 describe("independent spindle planning", () => {
+  it("limits physical reads per jump independently of total capacity", () => {
+    const dims: Size = [50000, 50000, 50000];
+    const hw = { ...fastDrives, displayIntervals: 2 };
+    const choices = [...optimizedLayouts(dims, three, hw)];
+    for (const [readCount, rows, tile] of [
+      [39, 64, 64],
+      [15, 188, 94],
+      [9, 370, 74],
+    ]) {
+      const result = compareBlockOptions(choices, readCount);
+      expect(result[0]).toMatchObject({
+        spindles: 477,
+        readCount,
+        tile,
+        block: ["full", rows],
+        onTime: true,
+      });
+      expect(result.every((x) => x.readCount <= readCount)).toBe(true);
+    }
+    expect(compareBlockOptions(choices, 3)).toEqual([]);
+    const mirrored = [...blockOptions(dims, three, hw, 2, [128], true)];
+    expect(compareBlockOptions(mirrored, 18)[0]).toMatchObject({
+      readCount: 18,
+      spindles: 954,
+    });
+    for (const n of [0, -1, 0.5, NaN, Infinity]) {
+      expect(() => compareBlockOptions(choices, n)).toThrow(/read limit/);
+    }
+  });
   it("matches the fixed travel used for test packs without scaling seek twice", () => {
     const hw = simulatedSpan("7200-worst (0.58% stroke)", 0.58);
     expect(hw).toEqual({ ...capacityDrives, seekMs: 2.295, driveTB: 0.1044 });

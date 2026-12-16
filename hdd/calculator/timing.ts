@@ -3,7 +3,7 @@
 import { viewerBudgets } from "../../src/sliceview/spindle_plan.js";
 
 /** A smaller test pack can supply the cost of the intended renderer.
- * Only propose viewer time. Never carry its drive profile or scale over.
+ * Only propose viewer time and read count. Keep the new drive profile and scale.
  */
 export async function readTimings(file: File) {
   if (file.size > 64 * 1024 * 1024)
@@ -33,10 +33,13 @@ export async function readTimings(file: File) {
   )
     throw new Error("Incomplete trial, partial frames or read errors.");
   const overhead: number[] = [];
+  let peak = 0;
+  const copies = browser ? s.io?.copies : s.copies;
   for (const row of data.results) {
     if (!Number.isSafeInteger(row?.reads) || row.reads < 0)
       throw new Error("Missing read counts.");
     if (!row.reads) continue;
+    peak = Math.max(peak, row.reads);
     const elapsed = browser ? row.fence : row.ms;
     const service = browser ? row.service : row.service_ms;
     if (
@@ -58,8 +61,22 @@ export async function readTimings(file: File) {
     );
   return {
     ...budgets,
+    // Each read can request two copies. Burst trials can also include
+    // reads from superseded cameras, so cannot set a per-jump limit.
+    readLimit:
+      (copies === 1 || copies === 2) &&
+      !s.burst &&
+      Number.isSafeInteger(peak * copies)
+        ? peak * copies
+        : undefined,
     description: [
-      browser ? "Browser" : s.trial_files ? "OpenGL layout trial" : "OpenGL",
+      browser
+        ? "Browser"
+        : s.address_test
+          ? "OpenGL sparse address test"
+          : s.trial_files
+            ? "OpenGL layout trial"
+            : "OpenGL",
       screen.join(" × ") + " px",
       panels.length + (panels.length === 1 ? " panel" : " panels"),
       overhead.length.toLocaleString("en-US") + " jumps with reads",

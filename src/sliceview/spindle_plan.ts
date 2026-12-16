@@ -438,6 +438,7 @@ export function spindlePlan(
     views,
     copies,
     blockCount,
+    readCount: copies * blockCount,
     maxReadBytes,
     readBytes,
     packedBytes,
@@ -566,6 +567,7 @@ export type BlockOption = {
   onTime: boolean;
   maxBytes: number;
   tileCount: number;
+  readCount: number;
 };
 
 /** Yield after each shape so a large search can share time with the UI. */
@@ -607,6 +609,7 @@ export function* blockOptions(
               onTime,
               maxBytes,
               tileCount: plan.tileCount,
+              readCount: plan.readCount,
             };
           }
         } catch (error) {
@@ -677,9 +680,19 @@ export function initialLayout(
  */
 export function compareBlockOptions(
   options: Iterable<BlockOption | undefined>,
+  readLimit?: number,
 ) {
+  // Capacity may dictate hundreds of drives. Limit the number of I/O
+  // requests issued per jump separately, including both mirrored reads.
+  if (
+    readLimit !== undefined &&
+    (!Number.isSafeInteger(readLimit) || readLimit < 1)
+  ) {
+    throw new Error("Use a positive integer for the read limit.");
+  }
   const candidates = [...options].filter(
-    (x): x is BlockOption => x !== undefined,
+    (x): x is BlockOption =>
+      x !== undefined && (readLimit === undefined || x.readCount <= readLimit),
   );
   const byTime = (a: BlockOption, b: BlockOption) =>
     a.latencyMs - b.latencyMs ||

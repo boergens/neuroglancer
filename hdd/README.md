@@ -73,7 +73,7 @@ Enter XYZ dimensions or click **Read dimensions from file**. The calculator read
 
 For a measured budget, expand **Use measured viewer time** in the calculator and choose **Read jump timings**. Open a GPU benchmark JSON file with individual results from this fork, up to 64 MiB. **Use max** takes the slowest viewer overhead in the sample. **Use p95** uses its 95th percentile. Both subtract the busiest drive's service duration per jump and round up to a tenth of a millisecond. The calculator skips cached jumps and requires ten or more jumps with reads, a complete trial and no reported read errors or partial frames.
 
-This changes only the viewer time. You can measure a small test pack and plan a different dataset. Match the hardware, display, renderer, visible panels and typical read sizes as closely as possible. Repeat the test on the actual pack. Changing the layout changes rendering and dispatch costs. Queueing and scheduling delays can recur regardless of drive count.
+These two buttons change only the viewer time. You can measure a small test pack and plan a different dataset. Match the hardware, display, renderer, visible panels and typical read sizes as closely as possible. Repeat the test on the actual pack. Changing the layout changes rendering and dispatch costs. Queueing and scheduling delays can recur regardless of drive count.
 
 Click **HDD** on a visible 3D uint8 image, including an ordinary Precomputed source. For unpacked images the result assumes conversion to this format. The count changes with panel dimensions, resolution target, view axes and volume size. Plan for the largest layout you will use. Three sections in the four-panel layout use roughly half the window width and height each.
 
@@ -82,6 +82,10 @@ Use **Measure browser Hz** to replace the 240 Hz assumption with the median brow
 The planner defaults to **two display intervals**, one for the wait until the next refresh and one for the scan to reach the bottom of the screen. To count only the first, uncheck **Add one interval for scanout** or pass `--refresh-only` to the Node planner. The terminal benchmarks continue to require `--refresh-hz` and `--include-scanout` to add both intervals to measured times. At 240 Hz the combined allowance is 8.33 ms. [NVIDIA's latency overview](https://www.nvidia.com/en-us/geforce/news/reflex-low-latency-platform/) explains the wait for synchronization and line-by-line scanout. The two-interval allowance is a planning assumption. Both estimates exclude input delivery, any additional frames in a queue and pixel response. Measure the total with the [live markers](#time-live-jumps-on-a-real-screen) before deciding that a jump is fast enough.
 
 Expand **Compare block sizes for a display** to size a fullscreen layout. Choose **Use this screen** or type the display dimensions in physical pixels. **Find fewest drives** compares 4,690 layouts (4,370 bands and 320 rectangular blocks, including squares). It starts with the least expensive layout by drive count that meets the budget, then lists configurations that reduce modeled time. Select a row for the exact packer options. A row labeled **over** misses the time budget even after parallelizing the reads. Change the viewer budget or drive assumptions to match your equipment.
+
+**Limit reads per jump** separates the number of disks needed for capacity from the amount of work on one jump. Peak reads count every panel and both copies if mirrored. Use the field above **Find fewest drives**, under **Disk and controller settings** in the calculator, or pass `--optimize --read-limit 15`. Leave the field blank to search all layouts. This filters repacking options. The open pack and its image quality stay the same. Fewer requests can help when CPU or controller overhead is the bottleneck. Each individual read may take longer.
+
+When importing a viewer benchmark, the calculator can apply its largest observed batch as an optional limit, counting two requests per mirrored read. Only trials recording the copy count and measuring one jump at a time offer this button. Confirm that the test exercised the largest views and resolution transitions you expect.
 
 The command line and toolbar share the [same planner](../src/sliceview/spindle_plan.ts). No volume or installed packages are needed for these commands.
 
@@ -93,6 +97,7 @@ node hdd/plan.mjs --size 10000x10000x10000 --views xy,xz,yz --panel 960x540 --op
 node hdd/plan.mjs --size 10000x10000x10000 --views xy,xz,yz --panel 960x540 --optimize --refresh-only
 node hdd/plan.mjs --size 10000x10000x10000 --views xy,xz,yz --panel 960x540 --block fullx384 --tile 128
 node hdd/plan.mjs --size 10000x10000x10000 --views xy --profile 7200 --json
+node hdd/plan.mjs --size 50000x50000x50000 --views xy,xz,yz --panel 960x540 --optimize --read-limit 15
 node hdd/plan.mjs --help
 ```
 

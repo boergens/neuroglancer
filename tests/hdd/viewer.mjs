@@ -221,10 +221,14 @@ try {
   assert.match(await recipe(), /--screen 1920x1080/);
   assert.doesNotMatch(await recipe(), /--mirror-files/);
   const drives = () => comparison.locator("tr.chosen td").nth(3).textContent();
+  const reads = () => comparison.locator("tr.chosen td").nth(4).textContent();
   const single = Number(await drives());
+  const oneCopyReads = Number(await reads());
+  assert(oneCopyReads > 0);
   await copies.selectOption("2");
   assert.match(await recipe(), /--mirror-files/);
   assert.equal(Number(await drives()), single * 2);
+  assert.equal(Number(await reads()), oneCopyReads * 2);
   assert.match(
     await comparison.locator("code").textContent(),
     /--mirror-drives/,
@@ -235,6 +239,16 @@ try {
   assert.match(await comparison.locator("small").textContent(), /4690 layouts/);
   assert(Number(await drives()) > 0);
   await comparison.getByRole("button", { name: "Show examples" }).click();
+  const limit = comparison.getByLabel("Limit reads per jump");
+  await limit.fill("1");
+  assert(await trial.isHidden());
+  await comparison.getByRole("button", { name: "Find fewest drives" }).click();
+  await comparison
+    .locator("small")
+    .filter({ hasText: "fits the read limit" })
+    .waitFor();
+  await limit.fill("");
+  assert(Number(await reads()) > 0);
   await comparison.locator("input").nth(1).fill("-1");
   assert.match(await comparison.locator("small").textContent(), /dimensions/);
   await comparison.getByRole("button", { name: "Use this screen" }).click();
