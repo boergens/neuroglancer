@@ -82,3 +82,15 @@ class DirectTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.reader.batch.busy)
         self.reader.close()
         self.assertFalse(self.reader.batch.handle.value)
+
+    async def test_prepare_during_reads(self):
+        regions = list(visible_regions(self.reader.index, self.camera, 180, 100))
+        calls = []
+
+        def prepare():
+            calls.append(self.reader.batch.busy)
+
+        for requested in (regions, []):
+            blocks = [r async for r, _ in self.reader.read_regions(requested, prepare)]
+            self.assertEqual(set(blocks), set(requested))
+        self.assertEqual(calls, [True, False])

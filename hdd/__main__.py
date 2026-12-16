@@ -190,6 +190,11 @@ def main():
         action="store_true",
         help="Choose random voxel centers maximizing visible block reads at each zoom",
     )
+    bench.add_argument(
+        "--alternate-ends",
+        action="store_true",
+        help="Stress long seeks by alternating distant high-read positions (implies --max-reads)",
+    )
     bench.add_argument("--target-ms", type=float, default=30)
     bench.add_argument(
         "--refresh-hz",
@@ -214,6 +219,11 @@ def main():
         "--verify",
         action="store_true",
         help="Sample rendered pixels after each timed jump",
+    )
+    bench.add_argument(
+        "--compare-resident",
+        action="store_true",
+        help="Also redraw from the GPU texture pool when the view fits, timed separately",
     )
     bench.add_argument(
         "--require-target",

@@ -10,8 +10,8 @@ from contextlib import ExitStack, aclosing
 
 from .layout import AXES
 from .reader import Reader
-from .render import SectionRenderer
-from .sections import Camera, panels
+from .render import MAX_TEXTURES, SectionRenderer
+from .sections import Camera, panels, visible_regions
 from .stress import peak_camera
 
 
@@ -79,9 +79,23 @@ def check_pixels(index, camera, target, capture):
     return checked
 
 
-async def read_frame(reader, camera, target):
-    from .sections import visible_regions
+def max_file_step(index, camera, screen, heads):
+    """Largest change of logical file position since the previous read.
 
+    File offsets describe the access pattern, not physical head positions.
+    Calculate after timing so diagnostics do not enter the measurements.
+    """
+    peak = 0.0
+    for region in visible_regions(index, camera, *screen):
+        disk = region.block.disk
+        start = region.block.offset + region.start
+        if disk in heads:
+            peak = max(peak, abs(start - heads[disk]) / index.lengths[disk])
+        heads[disk] = start + region.count
+    return 100 * peak
+
+
+async def read_frame(reader, camera, target):
     start = time.perf_counter()
     regions = list(visible_regions(reader.index, camera, *target))
     counts = Counter(r.block.disk for r in regions)
@@ -97,11 +111,15 @@ async def read_frame(reader, camera, target):
     )
 
 
-async def timed_frame(renderer, camera, target, output, overlay, capture=None):
+async def timed_frame(
+    renderer, camera, target, output, overlay, capture=None, *, reuse=False
+):
     """Time the same complete frame for both the CLI and the interactive test."""
     ctx = renderer.ctx
     start = time.perf_counter()
-    row = await renderer.frame(camera, target, capture=capture, finish=False)
+    row = await renderer.frame(
+        camera, target, capture=capture, finish=False, reuse=reuse
+    )
     output.use()
     ctx.copy_framebuffer(output, target)
     overlay.readout(target.size, camera, renderer.index.layout.voxel_nm)
@@ -120,6 +138,8 @@ async def benchmark(args):
         raise ValueError("Use a positive count and target")
     if args.reads_only and args.verify:
         raise ValueError("Pixel verification requires GPU rendering")
+    if args.reads_only and args.compare_resident:
+        raise ValueError("--compare-resident requires GPU rendering")
     if args.refresh_hz is not None and (
         args.reads_only or not 0 < args.refresh_hz < math.inf
     ):
@@ -165,13 +185,15 @@ async def benchmark(args):
             stack.callback(overlay.release)
         initialized = time.perf_counter()
         rows = []
+        heads = {}
         # Include the first image separately so setup and shader compilation
         # remain visible without being counted as an in-session random jump.
         for i in range(-1, args.count):
             if i >= 0:
                 camera = target_camera(index, views, rng, i, args.zoom)
-                if args.max_reads:
-                    camera = peak_camera(index, camera, args.screen, rng)
+                if args.max_reads or args.alternate_ends:
+                    end = (1 if i % 2 else -1) if args.alternate_ends else 0
+                    camera = peak_camera(index, camera, args.screen, rng, end)
             captured = {} if args.verify else None
             backing = [d.backing_ms for d in reader.disks]
             modeled = [d.modeled_ms for d in reader.disks]
@@ -185,12 +207,27 @@ async def benchmark(args):
                     row["verified_pixels"] = check_pixels(
                         index, camera, target, captured
                     )
+                if args.compare_resident and i >= 0 and row["reads"] <= MAX_TEXTURES:
+                    resident = await timed_frame(
+                        renderer, camera, target, output, overlay, reuse=True
+                    )
+                    if resident["reads"] or resident["reused"] != row["reads"]:
+                        raise RuntimeError("Resident redraw triggered additional I/O")
+                    row["resident_ms"] = resident["ms"]
+                    if args.verify:
+                        row["resident_verified_pixels"] = check_pixels(
+                            index, camera, target, captured
+                        )
             row["max_backing_ms"] = max(
                 d.backing_ms - t for d, t in zip(reader.disks, backing)
             )
             row["max_modeled_ms"] = max(
                 d.modeled_ms - t for d, t in zip(reader.disks, modeled)
             )
+            if args.alternate_ends:
+                row["max_file_step_percent"] = max_file_step(
+                    index, camera, args.screen, heads
+                )
             if i < 0:
                 first = row
             else:
@@ -221,7 +258,8 @@ async def benchmark(args):
             "direct": reader.direct,
             "seed": args.seed,
             "zoom": args.zoom,
-            "max_reads": args.max_reads,
+            "max_reads": args.max_reads or args.alternate_ends,
+            "alternate_ends": args.alternate_ends,
             "count": args.count,
             "initialization_ms": round((initialized - started) * 1000, 3),
             "first_frame_ms": round(first["ms"], 3),
@@ -234,9 +272,27 @@ async def benchmark(args):
             "levels": sorted(set(row["level"] for row in rows)),
             "verified_pixels": sum(row.get("verified_pixels", 0) for row in rows),
         }
-        for key in ("max_backing_ms", "max_modeled_ms", "last_read_ms", "submit_ms"):
+        for key in (
+            "max_backing_ms",
+            "max_modeled_ms",
+            "max_file_step_percent",
+            "dispatch_ms",
+            "last_read_ms",
+            "submit_ms",
+        ):
             if key in first:
                 report[key] = distribution(r[key] for r in rows)
+        if args.compare_resident:
+            resident_times = [r["resident_ms"] for r in rows if "resident_ms" in r]
+            report["gpu_resident_redraw"] = {
+                "count": len(resident_times),
+                "skipped_over_texture_limit": len(rows) - len(resident_times),
+                "max_blocks": MAX_TEXTURES,
+                "elapsed_ms": distribution(resident_times) if resident_times else None,
+                "verified_pixels": sum(
+                    r.get("resident_verified_pixels", 0) for r in rows
+                ),
+            }
         if args.refresh_hz is not None:
             interval = 1000 / args.refresh_hz
             report["refresh_hz"] = args.refresh_hz

@@ -108,7 +108,7 @@ class DirectBatch:
             self.handle.value = 0
             os.close(self.fd)
 
-    async def read(self, regions):
+    async def read(self, regions, on_submit=None):
         n = len(regions)
         if self.busy or not self.handle.value or not 0 < n <= self.capacity:
             raise RuntimeError("Invalid direct batch state")
@@ -149,6 +149,8 @@ class DirectBatch:
             submitted = check(self.lib.io_submit(self.handle, n, addresses))
             if submitted != n:
                 raise OSError("Incomplete direct I/O submission")
+            if on_submit is not None:
+                on_submit()
             ready = []
             while remaining or ready:
                 now = time.perf_counter()

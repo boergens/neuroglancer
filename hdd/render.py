@@ -7,8 +7,10 @@ from contextlib import aclosing
 
 import numpy as np
 
-from .layout import ALIGNMENT
+from .layout import ALIGNMENT, Block
 from .sections import Camera, Region, visible_regions
+
+MAX_TEXTURES = 32
 
 VERTEX = """#version 330
 void main() {
@@ -61,6 +63,8 @@ class SectionRenderer:
         # Reuse texture storage across jumps. Each row holds one aligned page.
         self.rows = self.index.layout.max_block_bytes // ALIGNMENT
         self.textures = []
+        # Keep only the previous frame's mapping into the texture pool.
+        self.resident: dict[Block, tuple[int, int, int]] = {}
 
     def release(self):
         if self.axes is not None:
@@ -70,62 +74,94 @@ class SectionRenderer:
         self.vao.release()
         self.program.release()
 
-    def draw_region(self, i, region: Region, data):
+    def draw_region(self, slot, region: Region, skip):
         ctx = self.ctx
-        # Bound resident storage even on a large display with tiny blocks.
-        i %= 32
-        if i >= len(self.textures):
-            tex = ctx.texture((ALIGNMENT, self.rows), 1, dtype="u1")
-            tex.filter = ctx.NEAREST, ctx.NEAREST
-            self.textures.append(tex)
-        texture = self.textures[i]
-        texture.write(
-            data, viewport=(0, 0, ALIGNMENT, len(data) // ALIGNMENT), alignment=1
-        )
-        texture.use(0)
+        self.textures[slot].use(0)
         ctx.scissor = region.scissor
         uniforms = self.program
         uniforms["blockSize"].value = region.block.width, region.block.height
         uniforms["axisRow"].value = region.axis_row
         uniforms["transposed"].value = region.panel.view == "yz"
-        uniforms["skip"].value = region.start
+        uniforms["skip"].value = skip
         self.vao.render(vertices=3)
 
-    async def frame(self, camera: Camera, target, *, finish=True, capture=None):
+    async def frame(
+        self, camera: Camera, target, *, finish=True, capture=None, reuse=False
+    ):
         start = time.perf_counter()
         width, height = target.size
         ctx = self.ctx
         length, rows = max(width, height), 2 * len(camera.views)
-        if self.axes is None or self.axes.size != (length, rows):
-            if self.axes is not None:
-                self.axes.release()
-            self.axes = ctx.texture((length, rows), 1, dtype="i4")
-            self.axes.filter = ctx.NEAREST, ctx.NEAREST
+        resize = self.axes is None or self.axes.size != (length, rows)
+        if resize:
             self.addresses = np.zeros((rows, length), dtype=np.int32)
         regions = list(
             visible_regions(self.index, camera, width, height, self.addresses)
         )
-        counts = Counter(r.block.disk for r in regions)
-        self.axes.write(self.addresses)
-        self.axes.use(1)
-        target.use()
-        ctx.viewport = 0, 0, width, height
-        ctx.scissor = None
-        ctx.disable(ctx.BLEND | ctx.DEPTH_TEST)
-        target.clear(0, 0, 0, 1)
-        delivered = start
+        keep = len(regions) <= MAX_TEXTURES
+        cached, missing = [], []
+        next_frame = {}
+        for r in regions:
+            hit = self.resident.get(r.block) if keep and reuse else None
+            if hit and hit[1] <= r.start and r.start + r.count <= hit[2]:
+                cached.append((r, hit))
+                next_frame[r.block] = hit
+            else:
+                missing.append(r)
+        self.resident.clear()
+        counts = Counter(r.block.disk for r in missing)
+        slots = list(range(MAX_TEXTURES))
+        for _, (slot, _, _) in cached:
+            slots.remove(slot)
+        dispatched = delivered = start
+
+        def prepare():
+            nonlocal dispatched
+            dispatched = time.perf_counter()
+            if resize:
+                if self.axes is not None:
+                    self.axes.release()
+                self.axes = ctx.texture((length, rows), 1, dtype="i4")
+                self.axes.filter = ctx.NEAREST, ctx.NEAREST
+            while len(self.textures) < min(len(regions), MAX_TEXTURES):
+                tex = ctx.texture((ALIGNMENT, self.rows), 1, dtype="u1")
+                tex.filter = ctx.NEAREST, ctx.NEAREST
+                self.textures.append(tex)
+            self.axes.write(self.addresses)
+            self.axes.use(1)
+            target.use()
+            ctx.viewport = 0, 0, width, height
+            ctx.scissor = None
+            ctx.disable(ctx.BLEND | ctx.DEPTH_TEST)
+            target.clear(0, 0, 0, 1)
+            for r, (slot, begin, _) in cached:
+                self.draw_region(slot, r, begin)
+
         try:
             i = 0
-            async with aclosing(self.reader.read_regions(regions)) as reads:
+            async with aclosing(self.reader.read_regions(missing, prepare)) as reads:
                 async for region, data in reads:
                     delivered = time.perf_counter()
                     if capture is not None:
                         raw = data.obj if isinstance(data, memoryview) else data
                         capture[region.block] = region.start, raw, region.count
-                    self.draw_region(i, region, data)
+                    slot = slots[i % MAX_TEXTURES]
+                    self.textures[slot].write(
+                        data,
+                        viewport=(0, 0, ALIGNMENT, len(data) // ALIGNMENT),
+                        alignment=1,
+                    )
+                    self.draw_region(slot, region, region.start)
+                    if keep:
+                        next_frame[region.block] = (
+                            slot,
+                            region.start,
+                            region.start + region.count,
+                        )
                     i += 1
         finally:
             ctx.scissor = None
+        self.resident = next_frame
         submitted = time.perf_counter()
         if finish:
             ctx.finish()
@@ -133,9 +169,11 @@ class SectionRenderer:
         return dict(
             ms=(end - start) * 1000,
             submit_ms=(submitted - start) * 1000,
+            dispatch_ms=(dispatched - start) * 1000,
             last_read_ms=(delivered - start) * 1000,
-            reads=len(regions),
+            reads=len(missing),
+            reused=len(cached),
             serial=max(counts.values(), default=0),
-            bytes=sum(r.count for r in regions),
+            bytes=sum(r.count for r in missing),
             level=camera.level(self.index),
         )

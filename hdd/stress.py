@@ -53,9 +53,24 @@ class Choice(NamedTuple):
     starts: np.ndarray
     stops: np.ndarray
 
-    def sample(self, rng):
-        i = rng.randrange(len(self.starts))
-        return rng.randrange(int(self.starts[i]), int(self.stops[i])) + 0.5
+    def sample(self, rng, end=0):
+        lo, hi = int(self.starts[0]), int(self.stops[-1])
+        a, b = 0, len(self.starts)
+        if end:
+            # Keep the first or last tenth of eligible positions. Vary the
+            # center within the band to avoid alternating the same two frames.
+            band = (hi - lo + 9) // 10
+            if end < 0:
+                hi = lo + band
+                b = int(np.searchsorted(self.starts, hi))
+            else:
+                lo = hi - band
+                a = int(np.searchsorted(self.stops, lo, side="right"))
+        i = rng.randrange(a, b)
+        return (
+            rng.randrange(max(lo, int(self.starts[i])), min(hi, int(self.stops[i])))
+            + 0.5
+        )
 
 
 def axis_choices(n, spans, zoom):
@@ -116,7 +131,7 @@ def peak_positions(size, periods, views, zoom, screen):
     return options
 
 
-def peak_camera(index, camera, screen, rng):
+def peak_camera(index, camera, screen, rng, end=0):
     level = camera.level(index)
     periods = tuple(d << level for d in index.layout.block_shape)
     options = peak_positions(
@@ -126,5 +141,5 @@ def peak_camera(index, camera, screen, rng):
         camera.zoom,
         tuple(screen),
     )
-    position = tuple(c.sample(rng) for c in rng.choice(options))
+    position = tuple(c.sample(rng, end) for c in rng.choice(options))
     return Camera(position, camera.zoom, camera.views)

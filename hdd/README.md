@@ -30,7 +30,7 @@ For browser-only use, install `hdd/requirements.txt` and omit `--native`. To ena
 
 ### Fast fullscreen controls
 
-The local OpenGL renderer sends each completed block directly to the GPU, skipping browser message handling. It swaps a completed frame as a unit. Use this mode for grayscale sections in the pack's original coordinate frame. The browser retains annotations, custom shaders, transformations and other layers. **Esc** returns your position and zoom to the browser, preserving its layout.
+The local OpenGL renderer sends each completed block directly to the GPU, skipping browser message handling. It starts disk requests before GPU setup and swaps a completed frame as a unit. If the last view fits in 32 texture slots, a pan or zoom reuses any block ranges that are still on the GPU. Use this mode for grayscale sections in the pack's original coordinate frame. The browser retains annotations, custom shaders, transformations and other layers. **Esc** returns your position and zoom to the browser, preserving its layout.
 
 | Input                                    | Action                                                                                                                      |
 | ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
@@ -173,6 +173,10 @@ python -m hdd benchmark build/bench768 --direct --simulate 15k-worst --count 100
 
 Use `--max-reads` to stress the peak number of visible blocks at each zoom. The benchmark finds the viewer positions that hit the most blocks by solving for where the screen pixel centers cross block boundaries. It samples among those positions, including any shared coordinates between panels. Position selection occurs outside the timed interval. A useful test is `--max-reads --zoom 1.3635`, just below a scale change. This stresses the number of simultaneous reads. Transfer sizes and physical seek distances can still vary.
 
+For distant jumps, use `--alternate-ends --zoom 1.3635`. This also maximizes block count. It alternates between the first and last tenths of the span of eligible positions along each axis. The output reports the largest gap on any stripe between the previous read's end and the next read's start, as a percentage of file length. This measures logical access distance. The filesystem and drive firmware determine actual head motion.
+
+Add `--compare-resident` to time a separate redraw immediately after each measured jump. It repeats the entire frame including the HUD and final copy from GPU-resident blocks. It checks that zero reads were issued. Frames over 32 blocks skip the comparison. Every primary measurement still reads the pack afresh.
+
 On 64-bit Linux with `libaio` installed and `--direct`, the renderer can submit all independent reads together. It falls back to per-drive threads if the library is unavailable or one drive needs multiple reads. Choose `--engine aio` to require the library or `--engine threads` to test the portable path. `--verify` samples the rendered image against the bytes read after each timed frame.
 
 On an actual array, omit `--simulate`. Both the native and browser benchmarks accept `--require-hdd` to fail unless the OS reports one independent rotating device per pack file with direct reads and no simulation. Add `--require-target --target-ms 30` to fail on any measured miss. With `--refresh-hz 240`, the test also reports and checks misses after adding one modeled 4.17 ms display interval. Replace 240 with the actual refresh rate. For example, on a three-plane pack use
@@ -210,6 +214,35 @@ Times are milliseconds to GPU completion. The final column adds a hypothetical 4
 A separate full-screen XY test using exact per-axis pixel addresses and `--max-reads --zoom 1.3635 --simulate 15k-worst` on the 768-side XY pack used all 15 logical drives on every jump, one read per drive. Across 1,000 jumps, the median was 18.87 ms, p95 24.07 ms and maximum 46.66 ms. Five jumps missed 30 ms. The test compared 135,000 pixels with the requested voxel values.
 
 These figures stop **before** window presentation, compositor, refresh and scanout. The model above includes one refresh interval. At 240 Hz that consumes another 4.17 ms. A low p95 can coexist with perceptible outliers.
+
+### Larger than RAM
+
+This test used a **12,288 × 9,216 × 1,280** synthetic uint8 image (145 GB raw, 166 GB packed, 7 scales) on a machine with 121 GiB of RAM. The streaming packer took 15 minutes 12 seconds and peaked at 998 MiB resident. All 15 logical stripes were on **one local NVMe** with Linux direct I/O. The same 1920 × 1080 XY renderer ran on an NVIDIA L4. Each measured jump finished a complete frame, including a GPU synchronization. Values are milliseconds.
+
+| Test                                         | Median |   p95 | Maximum | ≥30 ms | ≥30 ms with one 240 Hz interval |
+| -------------------------------------------- | -----: | ----: | ------: | -----: | ------------------------------: |
+| Mixed, NVMe alone                            |   4.01 |  8.52 |   21.85 |  0/500 |                           0/500 |
+| Mixed, simulated 15,000 RPM                  |  13.41 | 18.27 |   27.77 | 0/1000 |                          1/1000 |
+| Full resolution, simulated 15,000 RPM        |  13.55 | 18.39 |   39.88 |  1/500 |                           1/500 |
+| Alternating ends, simulated 15,000 RPM       |  15.64 | 19.62 |   29.00 | 0/1000 |                          2/1000 |
+| Peak reads, full simulated seek and rotation |  18.09 | 22.39 |   35.53 | 2/1000 |                          7/1000 |
+
+The mixed 15,000 RPM test also timed the same images already resident on the GPU. Those 1,000 redraws took **2.13 ms median and 6.59 ms p95**. There is a measurable difference even when both paths finish within 30 ms. In the alternating-ends test all jumps used 15 reads on 15 different logical stripes. The median largest change in file position was 91.55% of file length. All 540,000 pixel checks for the disk-backed rows passed.
+
+```sh
+python -m hdd demo build/big --size 12288x9216x1280 --views xy --grid 5x3 --block 768
+run_big() {
+  python -m hdd benchmark build/big --direct --engine aio --verify --seed 518 \
+    --refresh-hz 240 "$@"
+}
+run_big --count 500 --compare-resident
+run_big --simulate 15k --count 1000 --compare-resident
+run_big --simulate 15k --count 500 --zoom 1
+run_big --simulate 15k --count 1000 --zoom 1.3635 --alternate-ends
+run_big --simulate 15k-worst --count 1000 --zoom 1.3635 --max-reads --compare-resident
+```
+
+In the browser, 120 mixed jumps and their immediate revisits to this pack included 95 jumps with reads and 145 cached frames. GPU completion for the read-backed frames took 26.6 ms median and 41.9 ms p95, with 36 misses at 30 ms. The cached median was 6.0 ms. All 240 first frames were complete. To reproduce, serve `build/big` with `--direct --simulate 15k` and run the mixed-edges command below with `--count 120 --refresh-hz 240`.
 
 ### Reproducible browser benchmark
 

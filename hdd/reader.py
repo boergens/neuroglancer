@@ -293,7 +293,8 @@ class Reader:
         else:
             self.resources.callback(self.batch.close)
 
-    async def read_regions(self, regions):
+    async def read_regions(self, regions, on_submit=None):
+        """Run optional GPU preparation while the physical reads are in flight."""
         if (
             self.batch
             and self.batch.handle.value
@@ -301,7 +302,7 @@ class Reader:
             and len({r.block.disk for r in regions}) == len(regions)
         ):
             self.batch_count += 1
-            async with aclosing(self.batch.read(regions)) as reads:
+            async with aclosing(self.batch.read(regions, on_submit)) as reads:
                 async for value in reads:
                     yield value
             return
@@ -313,6 +314,8 @@ class Reader:
             f = drive.submit(loop, b.offset + region.start, region.count)
             futures[f] = region
         try:
+            if on_submit is not None:
+                on_submit()
             while futures:
                 done, _ = await asyncio.wait(
                     futures, return_when=asyncio.FIRST_COMPLETED

@@ -395,7 +395,7 @@ async def present(reader, camera, fullscreen, target_ms=30):
                     # Do not swap a partial image. Poll occasionally while
                     # waiting on slow media so closing the window stays responsive.
                     task = asyncio.create_task(
-                        section.frame(rendered, image, finish=False)
+                        section.frame(rendered, image, finish=False, reuse=True)
                     )
                     while not task.done():
                         await asyncio.wait([task], timeout=0.03)

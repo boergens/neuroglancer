@@ -9,6 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
+from hdd.benchmark import max_file_step
 from hdd.layout import AXES, Index, Layout
 from hdd.pack import pack
 from hdd.reader import Reader
@@ -109,8 +110,8 @@ class SectionTests(unittest.TestCase):
                         count(Camera(tuple(x + 0.5 for x in pos), zoom, views))
                         for pos in itertools.product(*map(range, size))
                     )
-                    for _ in range(6):
-                        selected = peak_camera(index, camera, screen, rng)
+                    for end in (0, 0, -1, 1, -1, 1):
+                        selected = peak_camera(index, camera, screen, rng, end)
                         self.assertEqual(count(selected), expected)
 
     def test_all_spindles_in_one_round(self):
@@ -124,6 +125,23 @@ class SectionTests(unittest.TestCase):
                     r.block.disk for r in visible_regions(index, selected, 1920, 1080)
                 ]
                 self.assertEqual(sorted(reads), list(range(count)))
+
+    def test_peak_positions_at_alternating_ends(self):
+        rng = random.Random(14)
+        index = Index(Layout((12288, 9216, 1280), (5, 3), 768, 256, ("xy",)))
+        base = Camera((0.5,) * 3, 1.3635, ("xy",))
+        screen = (1920, 1080)
+        heads = {}
+        visited = set()
+        for i in range(50):
+            camera = peak_camera(index, base, screen, rng, 1 if i % 2 else -1)
+            visited.add(camera.position)
+            regions = list(visible_regions(index, camera, *screen))
+            self.assertEqual(len({r.block.disk for r in regions}), 15)
+            distance = max_file_step(index, camera, screen, heads)
+            if i:
+                self.assertGreater(distance, 50)
+        self.assertGreater(len(visited), 45)
 
     def test_bound_for_clipped_tile_rows(self):
         rng = random.Random(44)
@@ -154,6 +172,52 @@ class RenderTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_widescreen_blocks(self):
         await self.check_render((96, 64))
+
+    async def test_reuse_during_navigation(self):
+        try:
+            ctx = moderngl.create_standalone_context(backend="egl")
+        except Exception as exc:
+            self.skipTest("No EGL device: " + str(exc))
+        self.addCleanup(ctx.release)
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        folder = Path(temp.name)
+        layout = Layout((439, 275, 5), (4, 3), (128, 96), 32, ("xy",))
+        data = np.random.default_rng(56).integers(
+            256, size=layout.size[::-1], dtype=np.uint8
+        )
+        pack(data, folder, layout)
+        reader = Reader(folder)
+        self.addCleanup(reader.close)
+        renderer = SectionRenderer(ctx, reader)
+        self.addCleanup(renderer.release)
+        target = ctx.simple_framebuffer((140, 100))
+        self.addCleanup(target.release)
+        levels = [data, next_level(data)]
+
+        async def draw(x, z=2, zoom=1, reuse=True):
+            camera = Camera((x, 85.5, z + 0.5), zoom, ("xy",))
+            reads = sum(reader.stats()["reads"])
+            row = await renderer.frame(camera, target, reuse=reuse)
+            self.assertEqual(row["reads"], sum(reader.stats()["reads"]) - reads)
+            rendered = np.frombuffer(target.read(components=4), dtype=np.uint8).reshape(
+                100, 140, 4
+            )[::-1]
+            expected = reference(layout.size, levels, camera, 140, 100)
+            np.testing.assert_array_equal(rendered[:, :, 0], expected)
+            return row
+
+        first = await draw(192.5)
+        self.assertEqual(first["reused"], 0)
+        self.assertEqual((await draw(192.5))["reads"], 0)
+        self.assertEqual((await draw(192.5, zoom=0.5))["reads"], 0)
+        await draw(192.5)
+        pan = await draw(356.5)
+        self.assertGreater(pan["reads"], 0)
+        self.assertGreater(pan["reused"], 0)
+        self.assertEqual((await draw(356.5, z=3))["reused"], 0)
+        self.assertEqual((await draw(356.5, z=3, zoom=2))["reused"], 0)
+        self.assertEqual((await draw(356.5, z=3, zoom=2, reuse=False))["reused"], 0)
 
     async def check_render(self, block):
         try:
