@@ -20,6 +20,15 @@ export interface DiskLayout {
   io: string;
   devices: number;
   copies: number;
+  placement?: {
+    unknown: number;
+    fragmented: number;
+    breaks: number;
+    uncovered: number;
+    maxSpanBytes: number;
+    readBytes: number;
+    guardBytes: number;
+  };
   topology?: {
     rotating: number;
     nonRotating: number;

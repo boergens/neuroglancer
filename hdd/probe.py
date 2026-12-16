@@ -14,6 +14,7 @@ from contextlib import ExitStack
 from .benchmark import distribution
 from .hardware import independent_rotating, io_bytes, topology
 from .layout import ALIGNMENT, MAX_BAND_READ
+from .placement import locate, summarize
 
 
 def offsets(rng, size, length, count):
@@ -45,6 +46,7 @@ def probe_files(args):
         raise FileExistsError(args.output)
     rng = random.Random(args.seed)
     fds, buffers, spans, devices = [], [], [], []
+    locations = []
     seen = set()
     with ExitStack() as stack:
         for path in args.files:
@@ -74,6 +76,7 @@ def probe_files(args):
             buffers.append(stack.enter_context(mmap.mmap(-1, length)))
             fds.append(fd)
             spans.append(span)
+            locations.append(locate(fd, span))
             devices.append(file.st_dev)
         limit = min(2 * (s // (10 * length)) - 1 for s in spans)
         count = min(1000, limit) if args.count is None else args.count
@@ -103,6 +106,7 @@ def probe_files(args):
         topology=info,
         independent_hdds_reported=independent,
         span_bytes=spans,
+        placement=summarize(locations),
         read_bytes=length,
         requested_bytes=requested,
         kernel_read_bytes=actual,
@@ -128,6 +132,12 @@ def probe_files(args):
     if args.require_hdd and not (independent and accounted):
         raise SystemExit(
             "Expected independent rotating devices and storage I/O counters."
+        )
+    if args.require_contiguous and (
+        report["placement"]["unknown"] or report["placement"]["breaks"]
+    ):
+        raise SystemExit(
+            "Expected consecutive filesystem blocks over the entire tested span"
         )
     if args.require_target and report["misses"]:
         raise SystemExit(1)

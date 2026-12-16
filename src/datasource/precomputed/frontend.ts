@@ -812,6 +812,18 @@ async function getVolumeDataSource(
       io: verifyString(disk.io),
       devices: verifyPositiveInt(disk.devices),
       copies: disk.copies === 2 ? 2 : 1,
+      placement: verifyOptionalObjectProperty(disk, "placement", (raw) => {
+        const p = verifyObject(raw);
+        return {
+          unknown: verifyInt(p.unknown),
+          fragmented: verifyInt(p.fragmented),
+          breaks: verifyInt(p.breaks),
+          uncovered: verifyInt(p.uncovered),
+          maxSpanBytes: verifyInt(p.maxSpanBytes),
+          readBytes: verifyPositiveInt(p.readBytes),
+          guardBytes: verifyInt(p.guardBytes),
+        };
+      }),
       topology: verifyOptionalObjectProperty(disk, "topology", (raw) => {
         const t = verifyObject(raw);
         return {

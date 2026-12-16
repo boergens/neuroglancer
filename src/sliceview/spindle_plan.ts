@@ -420,7 +420,8 @@ export function driveTest(plan: ReturnType<typeof spindlePlan>) {
     span +
     " --budget-ms " +
     budget +
-    " --require-hdd --require-target";
+    " --require-hdd --require-target" +
+    (plan.shortStroke ? " --require-contiguous" : "");
   return { description, command };
 }
 

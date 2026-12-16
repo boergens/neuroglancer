@@ -86,6 +86,7 @@ class Info(LocalOnly, tornado.web.RequestHandler):
                 "devices": self.reader.devices,
                 "copies": self.reader.copies,
                 "topology": self.reader.topology,
+                "placement": self.reader.placement,
                 "native": self.settings["native"],
                 "diskBytes": self.reader.index.lengths,
             }

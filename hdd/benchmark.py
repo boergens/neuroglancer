@@ -280,6 +280,7 @@ async def benchmark(args):
             if i < 0:
                 first = row
                 initial_bytes = io_bytes()
+                initial_io = reader.stats()
             else:
                 rows.append({**row, "position": camera.position, "zoom": camera.zoom})
         final_bytes = io_bytes()
@@ -289,6 +290,7 @@ async def benchmark(args):
             else final_bytes - initial_bytes
         )
         requested = sum(r["bytes"] for r in rows)
+        final_io = reader.stats()
         elapsed = [r["ms"] for r in rows]
         report = {
             "measurement": "read completion"
@@ -328,6 +330,9 @@ async def benchmark(args):
             "reads": distribution([row["reads"] for row in rows]),
             "bytes": distribution([row["bytes"] for row in rows]),
             "requested_bytes": requested,
+            "placement": reader.placement,
+            "guard_reads": final_io["guard_reads"] - initial_io["guard_reads"],
+            "split_reads": final_io["split_reads"] - initial_io["split_reads"],
             "kernel_read_bytes": actual,
             "storage_io_accounted": None if actual is None else actual >= requested > 0,
             "levels": sorted(set(row["level"] for row in rows)),

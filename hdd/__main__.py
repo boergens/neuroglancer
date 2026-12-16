@@ -158,6 +158,42 @@ def main():
     bench = sub.add_parser(
         "benchmark", help="Time random jumps on the disks and native GPU renderer"
     )
+    audit = sub.add_parser(
+        "audit", help="Inspect placement of existing pack and guard files on Linux"
+    )
+    guard = sub.add_parser(
+        "guard",
+        help="Copy windows around fragmented pack boundaries into consecutive filesystem blocks",
+    )
+    for p in (audit, guard):
+        p.add_argument("folder", type=Path)
+        p.add_argument(
+            "--read-bytes",
+            type=int,
+            required=p is guard,
+            help="Maximum aligned read from the planner",
+        )
+        p.add_argument(
+            "--verify",
+            action="store_true",
+            help="Compare every guard byte with the primary data",
+        )
+    guard.add_argument(
+        "--slack-percent",
+        type=float,
+        default=25,
+        help="Maximum extra space for guard-file alignment as a percentage of the required copy bytes",
+    )
+    audit.add_argument(
+        "--require-contiguous",
+        action="store_true",
+        help="Fail on any unknown placement or uncovered filesystem discontinuity",
+    )
+    audit.add_argument(
+        "--max-span-bytes",
+        type=int,
+        help="Fail if any file and its guard span more than this much filesystem address space",
+    )
     probe = sub.add_parser(
         "probe",
         help="Measure direct reads on existing data files before packing (Linux)",
@@ -200,6 +236,11 @@ def main():
         "--require-hdd",
         action="store_true",
         help="Check independent rotating drives and kernel I/O counters",
+    )
+    probe.add_argument(
+        "--require-contiguous",
+        action="store_true",
+        help="Require consecutive filesystem blocks over the span used for a short-stroke test",
     )
     probe.add_argument(
         "--output", type=Path, help="Write timing samples to a new JSON file"
@@ -304,6 +345,28 @@ def main():
         help="Enable the local OpenGL section window from the HDD dialog",
     )
     args = parser.parse_args()
+
+    if args.command in ("audit", "guard"):
+        from .guard import inspect, protect
+
+        if args.command == "guard":
+            protect(args.folder, args.read_bytes, slack=args.slack_percent)
+        report = inspect(args.folder, args.read_bytes, verify=args.verify)
+        print(json.dumps(report, indent=2))
+        placement = report["placement"]
+        if (args.command == "guard" or args.require_contiguous) and (
+            placement["unknown"] or placement["uncovered"]
+        ):
+            raise SystemExit("Incomplete coverage of the requested read size")
+        if (
+            args.command == "audit"
+            and args.max_span_bytes is not None
+            and (
+                placement["unknown"] or placement["maxSpanBytes"] > args.max_span_bytes
+            )
+        ):
+            raise SystemExit("The filesystem span is unknown or too wide")
+        return
 
     if args.command == "probe":
         from .probe import probe_files

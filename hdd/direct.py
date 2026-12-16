@@ -132,10 +132,9 @@ class DirectBatch:
             seen.add(disk)
             job = jobs[i]
             job.key = 0
-            job.fd = drive.fd
+            job.fd, job.offset = drive.coverage.route(drive.fd, offset, count)
             job.buffer = c.addressof(c.c_char.from_buffer(drive.buffer))
             job.count = count
-            job.offset = offset
             job.eventfd = self.fd
             delays.append(drive.modeled_time(offset, count))
 

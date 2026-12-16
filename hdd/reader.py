@@ -13,6 +13,7 @@ from contextlib import ExitStack, aclosing
 from dataclasses import dataclass
 from pathlib import Path
 
+from .guard import Coverage, aggregate, default_read, load_catalog
 from .hardware import independent_rotating, topology
 from .layout import ALIGNMENT, Block, Tile, align
 from .pack import check_file, load_manifest
@@ -44,10 +45,20 @@ LOG = logging.getLogger(__name__)
 
 class Spindle:
     def __init__(
-        self, path, size, disk, resources, direct, simulation, max_read, stroke
+        self,
+        path,
+        size,
+        disk,
+        resources,
+        direct,
+        simulation,
+        max_read,
+        stroke,
+        coverage,
     ):
         self.size = size
         self.disk = disk
+        self.coverage = coverage
         flags = os.O_RDONLY
         if direct:
             if not hasattr(os, "O_DIRECT"):
@@ -79,18 +90,19 @@ class Spindle:
             self.read_at(0, ALIGNMENT)
 
     def read_at(self, offset: int, count: int) -> bytes:
+        fd, offset = self.coverage.route(self.fd, offset, count)
         if self.direct:
             with memoryview(self.buffer)[:count] as buffer:
-                n = os.preadv(self.fd, [buffer], offset)
+                n = os.preadv(fd, [buffer], offset)
                 if n != count:
                     raise OSError(f"Short direct read on disk {self.disk}")
                 return bytes(buffer)
         if hasattr(os, "pread"):
-            data = os.pread(self.fd, count, offset)
+            data = os.pread(fd, count, offset)
         else:
             # The executor serializes access to this descriptor.
-            os.lseek(self.fd, offset, os.SEEK_SET)
-            data = os.read(self.fd, count)
+            os.lseek(fd, offset, os.SEEK_SET)
+            data = os.read(fd, count)
         if len(data) != count:
             raise OSError(f"Short read on disk {self.disk}")
         return data
@@ -248,6 +260,7 @@ class Reader:
             paths = paths + manifest.get("mirrors", [])
         physical = []
         devices = []
+        catalog = load_catalog(folder, manifest)
         with ExitStack() as stack:
             for i, name in enumerate(paths):
                 disk = i % self.index.layout.disks
@@ -255,6 +268,18 @@ class Reader:
                 with path.open("rb") as f:
                     check_file(f, manifest, self.index, disk)
                     devices.append(os.fstat(f.fileno()).st_dev)
+                    number = i + (
+                        self.index.layout.disks if read_from == "mirror" else 0
+                    )
+                    coverage = Coverage(
+                        f,
+                        self.index.lengths[disk],
+                        path,
+                        catalog,
+                        number,
+                        stack,
+                        direct=direct,
+                    )
                 physical.append(
                     Spindle(
                         path,
@@ -265,8 +290,13 @@ class Reader:
                         simulation,
                         self.index.layout.max_block_bytes,
                         1 if stroke_percent is None else stroke_percent / 100,
+                        coverage,
                     )
                 )
+            self.placement = aggregate(
+                [d.coverage for d in physical],
+                catalog["read_bytes"] if catalog else default_read(self.index),
+            )
             self.resources = stack.pop_all()
         self.physical = physical
         n = self.index.layout.disks
@@ -373,6 +403,9 @@ class Reader:
 
     def stats(self):
         return {
+            "placement": self.placement,
+            "guard_reads": sum(d.coverage.redirected for d in self.physical),
+            "split_reads": sum(d.coverage.split for d in self.physical),
             "simulation": self.simulation_label,
             "direct": self.direct,
             "devices": self.devices,

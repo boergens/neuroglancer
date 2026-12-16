@@ -58,6 +58,7 @@ class ProbeTests(unittest.TestCase):
             count=7,
             output=None,
             require_hdd=False,
+            require_contiguous=False,
             require_target=False,
             budget_ms=25,
             seed=12,
@@ -75,6 +76,7 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(report["requested_bytes"], 7 * 4096 * 2)
         self.assertIsNot(report["storage_io_accounted"], False)
         self.assertTrue(report["topology"]["shared"])
+        self.assertEqual(report["placement"]["files"], 2)
         self.assertFalse(report["independent_hdds_reported"])
         result = json.loads(output.read_text())
         self.assertEqual(result["summary"], report)

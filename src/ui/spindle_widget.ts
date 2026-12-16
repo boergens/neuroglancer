@@ -127,6 +127,70 @@ function bytes(n: number) {
   );
 }
 
+function showPlacement(
+  article: HTMLElement,
+  disk: DiskLayout,
+  plan: ReturnType<typeof spindlePlan>,
+) {
+  const p = disk.placement;
+  if (!p) return false;
+  const { maxReadBytes, installed } = plan;
+  const unknown = p.unknown > 0;
+  const wide = plan.shortStroke && p.maxSpanBytes > installed!.maxBytes;
+  const larger = p.breaks > 0 && p.guardBytes && maxReadBytes > p.readBytes;
+  const risk = !!(unknown || wide || larger || p.uncovered);
+  const note = document.createElement("p");
+  if (risk) note.className = "warning";
+  note.textContent = unknown
+    ? "The OS could not verify placement of every file. A read could require extra seeks."
+    : wide
+      ? "Files span more disk space than the short-stroke model allows. Check placement before relying on this estimate."
+      : larger
+        ? "This view can exceed the guarded read size. Check placement for this display."
+        : p.uncovered
+          ? "File fragmentation can add seeks. Check placement before relying on the estimate."
+          : p.guardBytes
+            ? "Guard files cover all mapped breaks for this read size."
+            : "The filesystem reports contiguous image data.";
+  const details = document.createElement("details");
+  const title = document.createElement("summary");
+  title.textContent = "Check file placement";
+  const text = document.createElement("p");
+  text.textContent =
+    "The filesystem reports " +
+    p.fragmented +
+    " fragmented file(s) and " +
+    p.breaks +
+    " breaks. " +
+    p.uncovered +
+    " uncovered at " +
+    bytes(p.readBytes) +
+    " per read. " +
+    (p.guardBytes ? "Guards use " + bytes(p.guardBytes) + ". " : "") +
+    (p.maxSpanBytes
+      ? "Largest mapped span " + bytes(p.maxSpanBytes) + ". "
+      : "") +
+    "The drive can remap blocks internally.";
+  const command = document.createElement("code");
+  command.textContent =
+    "python -m hdd audit PACK --read-bytes " +
+    maxReadBytes +
+    " --require-contiguous" +
+    (plan.shortStroke ? " --max-span-bytes " + installed!.maxBytes : "");
+  details.append(title, text, command);
+  if (p.uncovered && !p.guardBytes && !unknown) {
+    const tip = document.createElement("p");
+    tip.textContent =
+      "For a fragmented pack, copy the affected ranges to extra files beside each stripe. Check free space first. Restart the server and check the span again.";
+    const copy = document.createElement("code");
+    copy.textContent =
+      "python -m hdd guard PACK --read-bytes " + maxReadBytes + " --verify";
+    details.append(tip, copy);
+  }
+  article.append(note, details);
+  return risk;
+}
+
 const controls: [keyof Hardware, string][] = [
   ["targetMs", "Target (ms)"],
   ["driveTB", "Usable TB / drive"],
@@ -178,7 +242,7 @@ export class SpindleWidget extends RefCounted {
       </div>
       <div class="settings"></div>
       <div class="stroke"></div>
-      <footer>Estimates cover random jumps at all zooms for isotropic 8-bit images in the current orthogonal panels. Each spindle serves one independent queue. The budget includes one refresh interval. OS scheduling, retries and display scanout can add delay.</footer>`;
+      <footer>Estimates cover random jumps at all zooms for isotropic 8-bit images in the current orthogonal panels. Each drive starts idle. The budget includes one refresh interval. Queued work, scheduling, retries and display scanout can add delay.</footer>`;
     dialog.querySelector("section")!.append(output);
     dialog.querySelector("footer")!.before(this.comparison.element);
     output.setAttribute("aria-live", "polite");
@@ -799,7 +863,8 @@ export class SpindleWidget extends RefCounted {
           topology?.nonRotating
         );
         line("p", details).className = problem ? "warning" : "";
-        advisory ||= problem;
+        const placementRisk = showPlacement(article, disk, plan);
+        advisory ||= problem || placementRisk;
       } else {
         line(
           "p",

@@ -189,6 +189,31 @@ Use independent drives behind an HBA in JBOD mode. Grid columns vary fastest, th
 
 Each drive has one preallocated pack file. A small manifest maps stripes to paths. Address calculation uses volume geometry and scales, with no per-tile index read. Working memory during conversion scales with block volume, typically a few GiB at a side of 1024. Large cubes are transposed and written to independent orientations in parallel. The packer writes the first two levels together so it can downsample full-resolution data while it is still in memory. Later levels read the preceding scale from the packed files. Coarser levels average each 2 × 2 × 2 group, replicate odd edges and round to nearest. Interruptions can be resumed by repeating the pack command with `--resume`. Checkpoints flush all drives before recording progress. Paths and file stamps catch some changes to the source. They cannot detect every modification inside a directory tree.
 
+### Check physical placement on Linux
+
+A contiguous range in a file can still require two seeks. The viewer uses the [Linux FIEMAP interface](https://docs.kernel.org/filesystems/fiemap.html) at startup to check where the filesystem placed each pack file. Adjacent extents that continue at the next disk address count as one run. **HDD → Check file placement** shows the number of breaks, the largest span and the command for the current viewport. No device addresses or file paths are sent to the browser.
+
+Use the planner's maximum aligned read size in bytes. For the nine-drive example use
+
+```sh
+python -m hdd audit /data/volume-hdd --read-bytes 593920
+```
+
+The report counts every allocation break after the header, even one between sections that no request will cross. It estimates how many bytes of extra copies would cover all of them. `--require-contiguous` fails if coverage is unknown or if any aligned read up to that length might cross a break. To check a short-stroke assumption, add `--max-span-bytes` with the largest allowed address span on one disk. Before conversion, use `probe --require-contiguous` for the proposed span. A filesystem mapping cannot prove what a controller, firmware or mechanical head will do. Recheck after moving files.
+
+If the files are fragmented and space permits, the following optional command copies just the windows around the breaks. It leaves the original pack unchanged. Restart the server afterwards.
+
+```sh
+python -m hdd guard /data/volume-hdd --read-bytes 593920 --verify
+python -m hdd audit /data/volume-hdd --read-bytes 593920 --require-contiguous
+```
+
+A guard file sits beside each affected stripe on the same drive. For a maximum aligned read of `L` bytes, copying up to `L − 4096` bytes on either side of a break covers every 4 KiB aligned request crossing it. The writer checks that each copy occupies consecutive filesystem blocks and publishes `guards.json` after syncing the files. It allows up to 25% extra space for alignment gaps by default. Change this with `--slack-percent`. Both the guard command and the audit accept `--verify` to compare all copied data with the source.
+
+The reader looks up the first break in the requested interval and redirects the entire read if a matching contiguous copy is available. Larger requests, changed placement or missing mapping support can fall back to the original data. Native benchmark output counts redirected reads in `guard_reads` and known remaining discontinuities in `split_reads`. A zero count with unknown placement is inconclusive. The timing simulation still assumes one service interval per logical request. It does not add seeks for fragmentation.
+
+**Check the span again.** A guard placed far away can invalidate a short-stroke estimate. Prefer contiguous primary files on dedicated disks. The calculator gives pack space before guard copies. Include the additional files and alignment in your capacity check. To disable the copies, stop the server and rename `guards.json` in the pack folder. The original files remain independently readable.
+
 ### Optional mirrored reads
 
 For protection against an occasional slow drive, put a second copy of each stripe on a different physical drive. The reader requests the same block from both and uses the first successful response. A slow read can finish in the background while the other drive handles the next jump. This costs **twice the spindles and space** and can double controller traffic. The estimate budgets for both reads and keeps the same seek allowance. Both copies could be slow.
@@ -348,6 +373,46 @@ I tested three rectangular layouts at 1920 × 1080 on one NVMe drive using the s
 The eight-drive layout saved seven drives over the 768² layout for XY. It also left the least time for variation. In this peak workload, adding an interval for refresh pushed 5% of jumps over budget.
 
 ### Larger than RAM
+
+**Seven drives with full-width bands.** I packed 12,288 × 9,216 × 1,280 synthetic 8-bit voxels into eight XY scales on one NVMe device, with seven logical stripes. The 165,663,076,352-byte pack exceeded the host's 121 GiB of RAM. Packing took 10 minutes 29 seconds and peaked at 584 MiB resident. An independent check of 4,096 tiles across all eight levels matched 98,748,416 expected bytes.
+
+The filesystem reported 4,971 allocation breaks. `guard --read-bytes 724992 --verify` added 7.19 GB (4.34%) in 55 seconds and checked 7,167,148,032 copied bytes. The audit then passed for 724,992-byte reads and correctly failed one 4 KiB page above that size. The largest address span was 429 GB despite each file using under 24 GB. This placement would invalidate the assumption that head travel equals the fraction occupied by one stripe.
+
+These 1920 × 1080 GPU-completion tests used an NVIDIA L4, direct I/O and 1,000 jumps per row. The simulated 15,000 RPM runs use the same seed across guard configurations. All times are milliseconds. Variation between repeated runs on this shared machine prevents attributing changes in timing to the copies. The test checks which ranges the software issues. Only a physical HDD experiment can establish the benefit of avoiding a second seek.
+
+| Condition                                | Median |   p95 | Maximum | CPU RAM p95 | ≥30 ms | ≥30 ms with 240 Hz | Guard reads |
+| ---------------------------------------- | -----: | ----: | ------: | ----------: | -----: | -----------------: | ----------: |
+| NVMe only, mixed                         |   3.43 |  7.35 |   16.84 |        5.83 |      0 |                  0 |           — |
+| Mixed                                    |  12.66 | 16.44 |   48.95 |        6.43 |      1 |                  1 |           — |
+| Alternating ends                         |  15.59 | 18.96 |   36.48 |        6.85 |      1 |                  3 |           — |
+| Peak, full seek and rotation             |  19.89 | 23.22 |   46.19 |        6.68 |      4 |                 12 |           — |
+| Mixed with guards                        |  12.84 | 16.77 |   28.20 |        6.41 |      0 |                  2 |          58 |
+| Alternating ends with guards             |  15.57 | 18.64 |   28.79 |        6.69 |      0 |                  3 |           7 |
+| Peak with guards, full seek and rotation |  19.83 | 23.02 |   31.02 |        6.62 |      1 |                 10 |         129 |
+
+In the first simulated mixed run, the median paired difference over CPU RAM was **9.85 ms**. The three guarded runs used the extra copies 194 times, had zero reads crossing known breaks, and matched the 12,018,839,552 requested bytes in kernel storage counters. All 1,215,000 sample comparisons across disk, RAM and GPU-resident draws matched in those runs.
+
+```sh
+python -m hdd demo build/wide --size 12288x9216x1280 --views xy --grid 1x7 --block fullx256 --tile 128
+PYTHONPATH=. python tests/hdd/verify_demo.py build/wide --count 512 --direct
+python -m hdd audit build/wide --read-bytes 724992
+run_wide() {
+  python -m hdd benchmark build/wide --direct --engine aio --verify --count 1000 \
+    --seed 518 --refresh-hz 240 --compare-ram --compare-resident "$@"
+}
+run_wide
+run_wide --simulate 15k
+run_wide --simulate 15k --alternate-ends --zoom 1.3635
+run_wide --simulate 15k-worst --max-reads --zoom 1.3635
+# If the audit reports breaks, create the optional copies and repeat the tests.
+python -m hdd guard build/wide --read-bytes 724992 --verify
+```
+
+The browser test on the guarded seven-file pack covered 120 mixed jumps and 120 revisits. Of 92 jumps requiring reads, GPU completion took 22.1 ms median, 44.2 ms p95 and 49.8 ms maximum. **25 of 92** missed 30 ms before refresh. The other 148 frames used cached data and took 6.3 ms median and 13.2 ms p95. There were no partial first frames. The test checked 946,094 pixels. It used `--layout xy --mixed-edges --warm --count 120 --verify --strict --refresh-hz 240`.
+
+In a separate browser test with `--burst 30 --count 40` in place of `--warm --count 120`, each timed jump followed 30 rapid changes of position. The final image passed the checks every time. GPU completion took 35.5 ms p95 and 10 jumps missed 30 ms. Up to three reads ran on one stripe, including superseded positions. The planner assumes an idle array at the start of a jump. A seek that has already started can still delay a newer request.
+
+**Fifteen drives with square blocks.**
 
 This test used a **12,288 × 9,216 × 1,280** synthetic uint8 image (145 GB raw, 166 GB packed, 7 scales) on a machine with 121 GiB of RAM. The streaming packer took 15 minutes 12 seconds and peaked at 998 MiB resident. All 15 logical stripes were on **one local NVMe** with Linux direct I/O. The same 1920 × 1080 XY renderer ran on an NVIDIA L4. Each measured jump finished a complete frame, including a GPU synchronization. Values are milliseconds.
 
