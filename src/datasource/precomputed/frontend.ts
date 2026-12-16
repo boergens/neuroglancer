@@ -380,7 +380,7 @@ export class PrecomputedMultiscaleVolumeChunkSource extends MultiscaleVolumeChun
                   sharedKvStoreContext: this.sharedKvStoreContext,
                   spec: diskUrl ? { ...spec, singleScale: true } : spec,
                   parameters: {
-                    disk: diskUrl ? { url: diskUrl, level, view } : undefined,
+                    ...(diskUrl ? { disk: { url: diskUrl, level, view } } : {}),
                     url: kvstoreEnsureDirectoryPipelineUrl(
                       this.sharedKvStoreContext.kvStoreContext.resolveRelativePath(
                         this.url,
