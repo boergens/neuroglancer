@@ -88,6 +88,23 @@ Each row uses the same [sparse method](#what-was-measured). Across 12,000 jumps,
 
 To repeat the 24-drive, 1 TB, three-panel test, use the commands in the next section with `--profile 7200 --near-seek-ms 1 --drive-limit 24` in place of `--profile 15k --near-seek-ms 0.6`. Keep the 30 ms deadline, use seed 30658 and count 250. In **latency.html**, change the deadline to 35 or 45 ms to compare the same jumps. To model full travel omit `--near-seek-ms`.
 
+### Same 1 TB layout and 10,000 positions per view
+
+I repeated the [12- and 24-drive tests](#what-if-i-have-more-bays) with the 7,200 RPM profile. For each pair I checked that every requested camera, resolution, byte count and number of reads matched. Only the drive profile and background load changed. In addition to RPM, these profiles differ in capacity, seek times and transfer speed. These are **measured GPU times with simulated drive delays**. All times include 8.33 ms for display, except for the median difference from a replay out of RAM. That difference is calculated for each pair of frames before taking the median.
+
+| View  | Drives |    RPM | Median |   p99 | p99.9 | Slowest | ≥30 ms | ≥35 ms | Extra over RAM |
+| ----- | -----: | -----: | -----: | ----: | ----: | ------: | -----: | -----: | -------------: |
+| XY    |     12 | 15,000 |  19.88 | 25.03 | 26.96 |   29.21 |      0 |      0 |           8.94 |
+| XY    |     12 |  7,200 |  26.47 | 31.00 | 33.81 |   49.18 |    791 |      2 |          14.21 |
+| Three |     24 | 15,000 |  20.26 | 25.42 | 27.79 |   31.42 |      5 |      0 |           8.66 |
+| Three |     24 |  7,200 |  25.00 | 29.86 | 32.95 |   37.57 |     89 |      5 |          12.63 |
+
+The 7,200 RPM layouts dedicated 0.54% and 0.80% of each 18 TB drive to the data. They took an extra 6.35 ms and 4.67 ms at the median relative to the same jumps under the 15,000 RPM profile. All 16,200,000 additional sampled pixels passed. Process read counters matched the 55,916,498,944 bytes requested. Median GPU load was 86% in both new runs.
+
+The longer runs exposed occasional stalls that the 1,000-jump tests missed. On XY jump 9,291 the last read arrived after 11.97 ms and drawing was submitted at 12.12 ms. The GPU finished at 40.85 ms. At that cost for rendering, even immediate data delivery would have missed 30 ms. On three-panel jump 4,029 the last read arrived after 21.42 ms despite a modeled maximum service time of 12.33 ms. The GPU finished at 29.24 ms, before adding the display allowance.
+
+Use `--count 2500 --seed 20017` for all four tests. For both 7,200 RPM tests use the same planner settings as the previous table's 1 TB rows with limited travel.
+
 ## How many drives can a longer deadline save?
 
 For a **1 TB** cube, relaxing the target from 35 to 40 ms cuts the modeled minimum from 11 to 6 drives for XY and from 15 to 9 drives for three panels. I would test the 40 ms layouts first if using 7,200 RPM drives. Both finished all 2,000 jumps under that deadline in this simulation. The minimum layouts for 35 ms each had one miss. Reducing the XY array to four drives produced two misses even at 45 ms.
@@ -110,6 +127,32 @@ Both 35 ms misses happened at full resolution with the maximum read count. On th
 The six tests requested 39,815,557,120 bytes. The process I/O counters reported another 765,952 bytes. Median GPU load ranged from 82% to 83.5%. All 9,720,000 sampled pixels passed.
 
 To reproduce the comparison, run the [deadline commands](README.md#compare-deadlines). To test a specific row, replace `--deadlines` with `--optimize --target-ms 40 --json` using the intended target and save the output as `plan.json`. Use the address test below with seed 65370 and count 500 for the 1 TB rows. Each count is per workload. In **latency.html**, choose **Apply this run’s settings to all runs** to switch to the selected trial's original deadline.
+
+### 125 TB, 1,000 jumps per layout
+
+For a 1 mm cube at 20 nm the same 5 ms relaxation, from 35 to 40 ms, takes the modeled minimum from 110 to 31 drives for XY and from 312 to 78 for three panels. The minimum at 40 ms still missed five three-panel jumps. At 45 ms even the 15-drive XY and 36-drive three-panel setups each had one miss. Budget for variability before choosing hardware.
+
+| Deadline | View  | Drives | Peak reads | Travel | Model |   p99 | Slowest | Misses |
+| -------: | ----- | -----: | ---------: | -----: | ----: | ----: | ------: | -----: |
+|       35 | XY    |    110 |        110 |  7.41% | 34.97 | 32.50 |   36.60 |      2 |
+|       35 | Three |    312 |        252 |  7.88% | 34.95 | 37.27 |   41.65 |     31 |
+|       40 | XY    |     31 |         25 | 25.63% | 39.90 | 37.04 |   38.63 |      0 |
+|       40 | Three |     78 |         39 | 30.56% | 39.94 | 38.37 |   41.52 |      5 |
+|       45 | XY    |     15 |         15 | 52.92% | 44.80 | 41.11 |   49.74 |      1 |
+|       45 | Three |     36 |         36 | 66.19% | 44.45 | 41.47 |   48.95 |      1 |
+
+### Fewer simultaneous requests on the same drives
+
+With hundreds of spindles the viewer can spend much of the budget on scheduling and completing reads. I repeated the 35 ms tests with **Limit reads per jump** set to 45, keeping the same seed. In the first two rows I also set **Available drives** to the previous count. The planner predicted a small overrun but these layouts delivered fewer slow frames. The last two rows allow the planner to add drives until the model fits. Each row covers 1,000 jumps. Peak-read and scale-transition tests choose positions based on the layout, so some coordinates change between rows.
+
+| Deadline | View  | Drives | Peak reads | Travel | Model |   p99 | Slowest | Misses |
+| -------: | ----- | -----: | ---------: | -----: | ----: | ----: | ------: | -----: |
+|       35 | XY    |    110 |         40 |  7.43% | 35.66 | 32.60 |   34.64 |      0 |
+|       35 | Three |    312 |         39 |  7.64% | 35.24 | 33.25 |   37.56 |      5 |
+|       35 | XY    |    154 |         40 |  5.41% | 34.99 | 31.82 |   38.30 |      1 |
+|       35 | Three |    348 |         39 |  6.85% | 34.99 | 32.54 |   35.23 |      1 |
+
+Across these ten 125 TB trials all 8,100,000 sampled pixels passed. Process I/O counters matched the 29,093,875,712 requested bytes. Median GPU utilization ranged from 84% to 88%. To repeat, set each dimension to 50,000, use seed 65370 and count 250. For the second table add `--read-limit 45`, plus `--drive-limit 110` or `--drive-limit 312` for the first two rows.
 
 ## Reproduce a row
 
