@@ -67,6 +67,10 @@ try {
       "Browser",
       {
         viewport: { width: 1152, height: 720 },
+        grid: [1, 5],
+        block: ["full", 188],
+        tile: 94,
+        views: ["xy", "xz", "yz"],
         io: { simulation: "none", direct: true },
       },
       [
@@ -139,6 +143,10 @@ try {
   assert.match(await page.locator("#on-time").textContent(), /1 of 2/);
   assert.match(await page.locator("#legend").textContent(), /Browser cache/);
   assert.match(await page.locator("#conditions").textContent(), /unverified/);
+  assert.match(
+    await page.locator("#setup").textContent(),
+    /XY \/ XZ \/ YZ.*1 × 5 grid per view.*full × 188 blocks.*94-wide tiles/,
+  );
   assert(await page.locator("#difference").isHidden());
   const downloading = page.waitForEvent("download");
   await page.locator("#save").click();

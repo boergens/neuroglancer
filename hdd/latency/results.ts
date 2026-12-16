@@ -134,7 +134,10 @@ function hardware(s: Summary) {
     status = "Simulated " + (rpm ? rpm + " RPM" : sim);
     if (sim.includes("-worst"))
       status += " at maximum modeled seek and rotation";
-    if (s.stroke_percent) status += " over " + s.stroke_percent + "% travel";
+    // Older browser files recorded the stroke only in the simulation name.
+    const stroke =
+      s.stroke_percent ?? Number(sim.match(/\(([\d.]+)% stroke\)$/)?.[1]);
+    if (stroke > 0 && stroke <= 100) status += " over " + stroke + "% travel";
   }
   return {
     simulation: simulated,

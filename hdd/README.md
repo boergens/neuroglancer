@@ -906,6 +906,21 @@ test_viewer --count 140 --mixed-edges --gpu-mib 6 --memory-mib 9 --warm
 test_viewer --count 100 --zoom 1 --burst 3
 ```
 
+#### Browser timing with narrow columns
+
+The local browser now sends 18-byte binary tile requests in a batch. The server resolves the shared disk address once per block per batch. Within a section the renderer draws up to 48 tiles sharing a texture with one WebGL call. It keeps the order between planes, scales and layers. Benchmark JSON files record the drive grid, block shape, tile width, selected views and simulated span.
+
+I compared this with [the previous renderer](https://github.com/boergens/neuroglancer/commit/b38dc6629aabff86d6608d1b936943fef551a6db) on the 11- and 15-stripe [7,200 RPM limited-travel tests](#testing-narrower-columns), using the shared L4 under load. The table combines two 150-jump runs at 1.3635 voxels/px, reversing the order of the builds with seeds 518 and 827. The two versions used identical positions and reads. The last column adds 8.33 ms to the measured time through GPU completion.
+
+| Browser panels | Earlier median | New median | Earlier p95 | New p95 |  ≥30 ms | ≥30 ms with display |
+| -------------- | -------------: | ---------: | ----------: | ------: | ------: | ------------------: |
+| XY             |        40.9 ms |    37.2 ms |     62.1 ms | 56.9 ms | 240/300 |             294/300 |
+| Three          |        32.5 ms |    30.8 ms |     51.1 ms | 45.7 ms | 160/300 |             287/300 |
+
+For XY, median time from last texture upload to draw submission fell from 3.6 to 1.1 ms. For three views it fell from 2.3 to 1.1 ms. Even with fewer draw calls this browser setup misses the target frequently. Use the local OpenGL renderer for the lowest latency. The scale sweep, rapid jumps, low-memory tests and revisits brought the total to 3,120 frames per version. Both versions passed 13,528,818 sampled pixel checks with zero partial first frames. Evictions and superseded jumps can change the read counts in those tests.
+
+For a full-image comparison, serve a small three-view pack such as the FlyEM crop with `--grid 1x3 --block fullx64 --tile 16`. Run `node tests/hdd/frames.mjs http://127.0.0.1:8080/` with your port. The test compares the completed section framebuffers with conventional Precomputed reads from the same pack. I checked ten cameras around the edges and scale changes of the 512 × 512 × 256 crop. All 4,935,060 pixels matched on each renderer tested (SwiftShader and NVIDIA Vulkan). Set `NG_HDD_VULKAN=1` to run the hardware version. This test waits for the final redraw and measures equality only.
+
 Simulation uses a seeded head position, square-root seek curve, rotational phase, track-dependent speed and serialized reads per stripe. Actual backing reads overlap the simulated service interval. Slow reads can overrun it. `15k-worst` and `7200-worst` force full seeks, a full revolution and inner-track speed. The server never supplies simulated image bytes.
 
 The fast path loads the selected resolution directly, cancels unneeded requests and coalesces adjacent tiles. It holds the previous frame until the replacement is ready, with a 250 ms fallback to ordinary rendering if loading stalls. The planner applies to orthogonal sections of a single image. Rotations, multiple layers, other overlays and concurrent viewers can cost more. An oblique plane crossing many one-voxel slabs is particularly expensive.

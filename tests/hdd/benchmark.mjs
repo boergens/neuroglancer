@@ -413,6 +413,8 @@ try {
   if (args["no-overlays"]) state.showAxisLines = state.showScaleBar = false;
   const volume = state.layers[0].source.slice("precomputed://".length);
   const metadata = await (await fetch(volume + "/info")).json();
+  const pack = metadata["neuroglancer-hdd-v1"];
+  const tileShape = metadata.scales[0].chunk_sizes[0];
   const stats = async () => (await fetch(volume + "/stats")).json();
   const size = metadata.scales[0].size;
   if (args.stock)
@@ -620,6 +622,19 @@ try {
     zoom: args.zoom,
     ...environment,
     size,
+    // Record the layout without the local URL or any of the pack paths.
+    grid: pack?.grid,
+    block: pack?.blockSize,
+    tile: pack ? Math.min(...tileShape.filter((n) => n > 1)) : undefined,
+    views:
+      args.layout === "4panel"
+        ? ["xy", "xz", "yz"]
+        : ["xy", "xz", "yz"].includes(args.layout)
+          ? [args.layout]
+          : undefined,
+    packedViews: pack?.views,
+    physical_files: io.reads.length * (io.copies ?? 1),
+    stroke_percent: pack?.strokePercent,
     stock: !!args.stock,
     io: {
       simulation: io.simulation,
