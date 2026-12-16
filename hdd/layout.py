@@ -55,24 +55,25 @@ class Stripe:
     width: int
     height: int
     depth: int
-    side: int
+    block_width: int
+    block_height: int
 
     def row_bytes(self, h: int) -> int:
-        full, tail = divmod(self.width, self.side)
-        return full * align(self.side * h) + align(tail * h)
+        full, tail = divmod(self.width, self.block_width)
+        return full * align(self.block_width * h) + align(tail * h)
 
     @property
     def end(self) -> int:
-        full, tail = divmod(self.height, self.side)
+        full, tail = divmod(self.height, self.block_height)
         return self.base + self.depth * (
-            full * self.row_bytes(self.side) + self.row_bytes(tail)
+            full * self.row_bytes(self.block_height) + self.row_bytes(tail)
         )
 
     def block(self, disk: int, col: int, row: int, plane: int) -> Block:
-        s = self.side
-        width = min(s, self.width - col * s)
-        height = min(s, self.height - row * s)
-        before = row * self.row_bytes(s) + col * align(s * height)
+        w, h = self.block_width, self.block_height
+        width = min(w, self.width - col * w)
+        height = min(h, self.height - row * h)
+        before = row * self.row_bytes(h) + col * align(w * height)
         offset = self.base + before * self.depth + plane * align(width * height)
         return Block(disk, offset, width, height)
 
@@ -86,7 +87,7 @@ def stripe_width(size: int, side: int, n: int, index: int) -> int:
 class Layout:
     size: XYZ
     grid: tuple[int, int] = (4, 3)
-    block_size: int = 1024
+    block_size: int | tuple[int, int] = 1024
     tile_size: int = 256
     views: tuple[str, ...] = tuple(AXES)
     voxel_nm: float = 20
@@ -108,16 +109,35 @@ class Layout:
             raise ValueError("Expected a nonempty subset of xy,xz,yz")
         if not (0 < self.voxel_nm < float("inf")):
             raise ValueError("Expected positive, finite voxel spacing")
+        if isinstance(self.block_size, list):
+            object.__setattr__(self, "block_size", tuple(self.block_size))
         if not (
-            type(self.block_size) is int
+            (type(self.block_size) is int or isinstance(self.block_size, tuple))
+            and len(self.block_shape) == 2
             and type(self.tile_size) is int
-            and 1 < self.tile_size <= self.block_size <= 2048
-            and self.block_size % self.tile_size == 0
-            and self.block_size % 2 == 0
+            and self.tile_size > 1
+            and all(
+                type(d) is int
+                and self.tile_size <= d <= 2048
+                and d % self.tile_size == 0
+                and d % 2 == 0
+                for d in self.block_shape
+            )
         ):
             raise ValueError(
-                "Block side must be even, <=2048 and divisible by tile side >1"
+                "Each block side must be even, <=2048 and divisible by tile side >1"
             )
+
+    @property
+    def block_shape(self):
+        if isinstance(self.block_size, tuple):
+            return self.block_size
+        return self.block_size, self.block_size
+
+    @property
+    def max_block_bytes(self):
+        w, h = self.block_shape
+        return align(w * h)
 
     @property
     def disks_per_view(self) -> int:
@@ -171,7 +191,7 @@ class Index:
         self.stripes: list[list[Stripe]] = []
         self.lengths = [ALIGNMENT] * layout.disks  # one header per file
         nx, ny = layout.grid
-        s = layout.block_size
+        w, h = layout.block_shape
         for size in self.sizes:
             stripes = []
             for view in layout.views:
@@ -181,10 +201,11 @@ class Index:
                         disk = len(stripes)
                         stripe = Stripe(
                             self.lengths[disk],
-                            stripe_width(size[u], s, nx, x),
-                            stripe_width(size[v], s, ny, y),
+                            stripe_width(size[u], w, nx, x),
+                            stripe_width(size[v], h, ny, y),
                             size[n],
-                            s,
+                            w,
+                            h,
                         )
                         self.lengths[disk] = stripe.end
                         stripes.append(stripe)
@@ -204,13 +225,14 @@ class Index:
         ):
             raise ValueError("Unknown scale or view")
         u, v, n = AXES[self.layout.views[view_index]]
-        s, t = self.layout.block_size, self.layout.tile_size
+        bw, bh = self.layout.block_shape
+        t = self.layout.tile_size
         x, y, z = position[u] * t, position[v] * t, position[n]
         size = self.sizes[level]
         if not (0 <= x < size[u] and 0 <= y < size[v] and 0 <= z < size[n]):
             raise ValueError("Outside the volume")
-        bx, tx = divmod(x, s)
-        by, ty = divmod(y, s)
+        bx, tx = divmod(x, bw)
+        by, ty = divmod(y, bh)
         block = self.block(level, view_index, bx, by, z)
         w, h = min(t, block.width - tx), min(t, block.height - ty)
         return Tile(block, ty * block.width + tx * h, w * h)
@@ -219,7 +241,7 @@ class Index:
         """Worst-case counts at any scale for isotropic data, default render target."""
         if min(panel_width, panel_height) <= 0:
             raise ValueError("Expected positive panel dimensions")
-        side = self.layout.block_size
+        bw, bh = self.layout.block_shape
         # Neuroglancer rounds to nearest voxel size with a 1.1 margin.
         width = ceil(panel_width * 1.5 / 1.1)
         height = ceil(panel_height * 1.5 / 1.1)
@@ -229,13 +251,13 @@ class Index:
         for view in self.layout.views:
             u, v, _ = AXES[view]
             w, h = self.layout.size[u], self.layout.size[v]
-            x = min(ceil(w / side), ceil(width / side) + 1)
-            y = min(ceil(h / side), ceil(height / side) + 1)
+            x = min(ceil(w / bw), ceil(width / bw) + 1)
+            y = min(ceil(h / bh), ceil(height / bh) + 1)
             tile_rows = min(ceil(h / tile), ceil(height / tile) + 1)
-            block_width = min(side, w)
+            block_width = min(bw, w)
             # Mirror the aligned tile-row span bound used in spindle_plan.ts.
             max_read = min(
-                align(block_width * min(side, h)),
+                align(block_width * min(bh, h)),
                 align(block_width * tile_rows * tile + ALIGNMENT - 1),
             )
             loads.append(

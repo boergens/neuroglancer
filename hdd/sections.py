@@ -141,7 +141,8 @@ def visible_regions(
     level = camera.level(index)
     scale = 1 << level
     layout = index.layout
-    side, tile = layout.block_size, layout.tile_size
+    bw, bh = layout.block_shape
+    tile = layout.tile_size
     for i, panel in enumerate(panels(camera.views, width, height)):
         u, v, n = AXES[panel.view]
 
@@ -152,7 +153,7 @@ def visible_regions(
                 pixels,
                 camera.zoom,
                 scale,
-                side,
+                bw if dim == u else bh,
                 origin,
                 flip,
                 None if addresses is None else addresses[row],

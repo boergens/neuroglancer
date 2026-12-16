@@ -70,6 +70,11 @@ try {
   );
   await comparison.getByRole("button", { name: "768²" }).click();
   assert.match(await comparison.locator("code").textContent(), /--block 768 /);
+  await comparison.getByRole("button", { name: "1536×768" }).click();
+  assert.match(
+    await comparison.locator("code").textContent(),
+    /--block 1536x768 /,
+  );
   const copies = comparison.getByLabel("Copies per stripe");
   await copies.selectOption("1");
   const drives = () => comparison.locator("tr.chosen td").nth(3).textContent();
@@ -81,6 +86,11 @@ try {
     /--mirror-drives/,
   );
   await copies.selectOption("0");
+  await comparison.getByRole("button", { name: "Find fewest drives" }).click();
+  await comparison.locator("tr.chosen").waitFor();
+  assert.match(await comparison.locator("small").textContent(), /320 layouts/);
+  assert(Number(await drives()) > 0);
+  await comparison.getByRole("button", { name: "Show examples" }).click();
   await comparison.locator("input").nth(1).fill("-1");
   assert.match(await comparison.locator("small").textContent(), /dimensions/);
   await comparison.getByRole("button", { name: "Use this screen" }).click();

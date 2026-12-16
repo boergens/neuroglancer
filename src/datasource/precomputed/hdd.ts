@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+import type { BlockSize } from "#src/sliceview/spindle_plan.js";
 import { RefCounted } from "#src/util/disposable.js";
 
 export interface DiskSource {
@@ -10,7 +11,7 @@ export interface DiskSource {
 
 export interface DiskLayout {
   grid: [number, number];
-  blockSize: number;
+  blockSize: BlockSize;
   views: string[];
   diskBytes: number[];
   statsUrl: string;

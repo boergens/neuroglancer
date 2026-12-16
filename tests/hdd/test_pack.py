@@ -35,6 +35,33 @@ class PackTests(unittest.TestCase):
                 pack(data, root, layout)
                 self.verify(root, data)
 
+    def test_rectangular_blocks(self):
+        # XZ and YZ share Z, which serves as height in one and width in
+        # the other. Include partial bands in both packing orders.
+        data = np.random.default_rng(551).integers(
+            256, size=(39, 23, 29), dtype=np.uint8
+        )
+        for views in (
+            ("xy",),
+            ("xz",),
+            ("yz",),
+            ("xz", "yz"),
+            ("xy", "xz"),
+            ("xy", "xz", "yz"),
+        ):
+            for block in ((8, 16), (12, 8), (8, 12), (16, 8)):
+                with (
+                    self.subTest(views=views, block=block),
+                    tempfile.TemporaryDirectory() as name,
+                ):
+                    path = Path(name)
+                    layout = Layout(data.shape[::-1], (2, 2), block, 4, views)
+                    pack(data, path, layout)
+                    self.verify(path, data)
+        for block in ((8,), (8, 0), (7, 8), (8, 7), (8, 10), (8, 2052), (8, 8, 8)):
+            with self.assertRaises(ValueError):
+                Layout(data.shape[::-1], (1, 1), block, 4)
+
     def verify(self, root, data):
         manifest, index = load_manifest(root)
         files = []

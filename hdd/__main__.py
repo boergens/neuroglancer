@@ -19,6 +19,10 @@ def dimensions(text):
     return tuple(int(v) for v in text.lower().split("x"))
 
 
+def block_size(text):
+    return dimensions(text) if "x" in text.lower() else int(text)
+
+
 class TestPattern:
     """Generate a reproducible dataset one cube at a time, without a source file."""
 
@@ -133,9 +137,9 @@ def main():
         )
         p.add_argument(
             "--block",
-            type=int,
+            type=block_size,
             default=1024,
-            help="Physical plane block side in voxels",
+            help="Block side or width x height in voxels, e.g. 768 or 1536x768",
         )
         p.add_argument(
             "--tile", type=int, default=256, help="Neuroglancer tile side in voxels"

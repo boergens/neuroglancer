@@ -58,11 +58,15 @@ class Choice(NamedTuple):
         return rng.randrange(int(self.starts[i]), int(self.stops[i])) + 0.5
 
 
-def axis_choices(n, period, spans, zoom):
+def axis_choices(n, spans, zoom):
     # Counts change only at interval boundaries. At most two of the three
     # orthogonal panels use this axis in-plane. Keep only combinations for
     # which no other interval improves one count without reducing another.
-    events = {k: hit_intervals(n, period, p, zoom) for k, p in enumerate(spans) if p}
+    events = {
+        k: hit_intervals(n, period, pixels, zoom)
+        for k, (pixels, period) in enumerate(spans)
+        if pixels
+    }
     edges = np.unique(
         np.concatenate(
             [np.array([0, n], dtype=np.int32)] + [v for e in events.values() for v in e]
@@ -86,15 +90,20 @@ def axis_choices(n, period, spans, zoom):
 
 
 @lru_cache(maxsize=4)
-def peak_positions(size, period, views, zoom, screen):
+def peak_positions(size, periods, views, zoom, screen):
     sections = panels(views, *screen)
     axes = []
     for dim, n in enumerate(size):
         spans = []
         for p in sections:
             u, v, _ = AXES[p.view]
-            spans.append(p.width if dim == u else p.height if dim == v else 0)
-        axes.append(list(axis_choices(n, period, spans, zoom)))
+            if dim == u:
+                spans.append((p.width, periods[0]))
+            elif dim == v:
+                spans.append((p.height, periods[1]))
+            else:
+                spans.append((0, 0))
+        axes.append(list(axis_choices(n, spans, zoom)))
     peak = 0
     options = []
     for cells in product(*axes):
@@ -108,10 +117,11 @@ def peak_positions(size, period, views, zoom, screen):
 
 
 def peak_camera(index, camera, screen, rng):
-    period = index.layout.block_size << camera.level(index)
+    level = camera.level(index)
+    periods = tuple(d << level for d in index.layout.block_shape)
     options = peak_positions(
         tuple(index.layout.size),
-        period,
+        periods,
         tuple(camera.views),
         camera.zoom,
         tuple(screen),

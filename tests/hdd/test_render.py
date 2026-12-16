@@ -90,8 +90,13 @@ class SectionTests(unittest.TestCase):
 
     def test_max_reads_against_every_center(self):
         rng = random.Random(13)
-        for size in [(7, 5, 3), (2, 4, 1)]:
-            index = Index(Layout(size, (2, 2), 2, 2))
+        for size, block in [
+            ((7, 5, 3), 2),
+            ((2, 4, 1), 2),
+            ((5, 4, 7), (2, 4)),
+            ((5, 7, 6), (4, 2)),
+        ]:
+            index = Index(Layout(size, (2, 2), block, 2))
             for views in (("xy",), ("xz", "yz"), tuple(AXES)):
                 for zoom in (0.25, 1, 1.1, 1.3635, 2.75, 4.3, 1e6):
                     screen = (rng.randint(3, 14), rng.randint(3, 14))
@@ -122,7 +127,14 @@ class SectionTests(unittest.TestCase):
 
     def test_bound_for_clipped_tile_rows(self):
         rng = random.Random(44)
-        for block, tile in [(1536, 256), (1408, 128), (1344, 64), (480, 96)]:
+        for block, tile in [
+            (1536, 256),
+            (1408, 128),
+            (1344, 64),
+            (480, 96),
+            ((896, 1536), 128),
+            ((1536, 768), 256),
+        ]:
             index = Index(Layout((10000, 9103, 7979), (2, 2), block, tile))
             bounds = index.bounds(960, 540)
             for i in range(100):
@@ -138,6 +150,12 @@ class SectionTests(unittest.TestCase):
 @unittest.skipUnless(moderngl, "Install hdd/requirements-native.txt for GPU tests")
 class RenderTests(unittest.IsolatedAsyncioTestCase):
     async def test_render(self):
+        await self.check_render(96)
+
+    async def test_widescreen_blocks(self):
+        await self.check_render((96, 64))
+
+    async def check_render(self, block):
         try:
             ctx = moderngl.create_standalone_context(backend="egl")
         except Exception as exc:
@@ -147,7 +165,7 @@ class RenderTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(tmp.cleanup)
         folder = Path(tmp.name)
         size = (287, 195, 37)
-        layout = Layout(size, (3, 2), 96, 32)
+        layout = Layout(size, (3, 2), block, 32)
         data = np.random.default_rng(7).integers(
             0, 256, size=size[::-1], dtype=np.uint8
         )

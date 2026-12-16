@@ -795,7 +795,13 @@ async function getVolumeDataSource(
         disk.grid,
         verifyPositiveInt,
       ),
-      blockSize: verifyPositiveInt(disk.blockSize),
+      blockSize: Array.isArray(disk.blockSize)
+        ? parseFixedLengthArray(
+            [0, 0] as [number, number],
+            disk.blockSize,
+            verifyPositiveInt,
+          )
+        : verifyPositiveInt(disk.blockSize),
       views: verifyStringArray(disk.views),
       diskBytes: parseArray(disk.diskBytes, verifyPositiveInt),
       statsUrl: url + "stats",

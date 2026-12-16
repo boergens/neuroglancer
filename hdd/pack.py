@@ -72,28 +72,60 @@ def half(a: np.ndarray) -> np.ndarray:
     return total.astype(np.uint8)
 
 
+def work_shape(layout):
+    """XYZ conversion units, always a whole block wide in every packed plane."""
+    w, h = layout.block_shape
+    if w == h:
+        # Preserve the traversal order of existing square-pack checkpoints.
+        return w, w, w
+    if len(layout.views) == 1:
+        u, v, n = AXES[layout.views[0]]
+        step = [0, 0, 0]
+        step[u], step[v], step[n] = w, h, 256
+        return tuple(step)
+    # The YZ view uses Z horizontally and XZ uses it vertically. When both
+    # are packed, split XZ into bands of tile rows. This avoids a conversion
+    # unit as deep as the least common multiple of the two block dimensions.
+    return w, h, w if "yz" in layout.views else h
+
+
 def transfer_cube(
     files, index: Index, level: int, view: int, origin, cube, *, write: bool
 ):
-    """Move a ZYX cube to/from the transposed disk layout in contiguous slabs."""
+    """Move a ZYX region to or from the transposed disk layout."""
     layout = index.layout
     u, v, n = AXES[layout.views[view]]
     planes = cube.transpose(2 - n, 2 - v, 2 - u)
+    w, h = layout.block_shape
+    assert origin[u] % w == 0
+    top = 0
+    while top < planes.shape[1]:
+        by, local_y = divmod(origin[v] + top, h)
+        block = index.block(level, view, origin[u] // w, by, origin[n])
+        piece = planes[:, top : top + block.height - local_y]
+        transfer_band(files, layout, block, piece, local_y, u < v, write)
+        top += piece.shape[1]
+
+
+def transfer_band(files, layout, block, planes, local_y, x_fastest, write):
+    """Reorder a contiguous band. Full blocks transfer many planes in one I/O."""
     depth, height, width = planes.shape
-    s, t = layout.block_size, layout.tile_size
-    block = index.block(level, view, origin[u] // s, origin[v] // s, origin[n])
-    assert (width, height) == (block.width, block.height)
+    t = layout.tile_size
+    assert width == block.width and height > 0 and local_y % t == 0
+    assert height % t == 0 or local_y + height == block.height
     f = files[block.disk]
-    f.seek(block.offset)
     outputs = [f]
     if write and len(files) == 2 * layout.disks:
-        other = files[block.disk + layout.disks]
-        other.seek(block.offset)
-        outputs.append(other)
-    rows = max(1, SLAB_BYTES // block.stride)
+        outputs.append(files[block.disk + layout.disks])
+    full = height == block.height
+    length = block.stride if full else width * height
+    rows = max(1, SLAB_BYTES // length) if full else 1
     for start in range(0, depth, rows):
+        if not full or start == 0:
+            for output in outputs:
+                output.seek(block.offset + start * block.stride + local_y * width)
         slab = planes[start : start + rows]
-        data = np.zeros((len(slab), block.stride), dtype=np.uint8)
+        data = np.zeros((len(slab), length), dtype=np.uint8)
         if not write and f.readinto(data) != data.nbytes:
             raise OSError(f"Short read from {f.name}")
         for y in range(0, height, t):
@@ -105,7 +137,7 @@ def transfer_cube(
                 # Neuroglancer's raw tiles have x fastest, then y, then z.
                 tile = (
                     raw.reshape(-1, h, w)
-                    if u < v
+                    if x_fastest
                     else raw.reshape(-1, w, h).transpose(0, 2, 1)
                 )
                 voxels = slab[:, y : y + h, x : x + w]
@@ -119,12 +151,12 @@ def transfer_cube(
                     raise OSError(f"Short write to {output.name}")
 
 
-def cube_shape(size, origin, s):
-    return tuple(min(s, n - i) for n, i in zip(size, origin))[::-1]
+def cube_shape(size, origin, steps):
+    return tuple(min(s, n - i) for n, i, s in zip(size, origin, steps))[::-1]
 
 
-def child_cubes(origin, size, s):
-    for delta in product((0, s // 2), repeat=3):
+def child_cubes(origin, size, steps):
+    for delta in product(*[(0, s // 2) for s in steps]):
         src = tuple(2 * (i + d) for i, d in zip(origin, delta))
         if all(i < n for i, n in zip(src, size)):
             yield delta, src
@@ -137,16 +169,17 @@ def cubes(source, files, index: Index, skip, paired):
     the already written children of a partially finished parent from the pack.
     Legacy checkpoints used level order and must finish in that order.
     """
-    s = index.layout.block_size
+    steps = work_shape(index.layout)
 
     def input_cube(origin):
         # TensorStore requires the requested interval itself to be in bounds.
         selection = tuple(
-            slice(i, min(i + s, n)) for i, n in zip(origin[::-1], source.shape)
+            slice(i, min(i + s, n))
+            for i, n, s in zip(origin[::-1], source.shape, steps[::-1])
         )
         data = np.ascontiguousarray(source[selection])
         if (
-            data.shape != cube_shape(index.layout.size, origin, s)
+            data.shape != cube_shape(index.layout.size, origin, steps)
             or data.dtype != np.uint8
         ):
             raise ValueError(f"Invalid source region at {origin}")
@@ -154,7 +187,7 @@ def cubes(source, files, index: Index, skip, paired):
 
     paired = paired and len(index.sizes) > 1
     for level, size in enumerate(index.sizes):
-        starts = [range(0, d, s) for d in size]
+        starts = [range(0, d, s) for d, s in zip(size, steps)]
         print(
             f"Level {level}, {size}, {math.prod(map(len, starts))} cubes",
             file=sys.stderr,
@@ -169,13 +202,13 @@ def cubes(source, files, index: Index, skip, paired):
                     yield level, origin, input_cube(origin)
                 continue
             previous = index.sizes[level - 1]
-            children = list(child_cubes(origin, previous, s))
+            children = list(child_cubes(origin, previous, steps))
             emit_children = paired and level == 1
             count = 1 + (len(children) if emit_children else 0)
             if skip >= count:
                 skip -= count
                 continue
-            parent = np.empty(cube_shape(size, origin, s), dtype=np.uint8)
+            parent = np.empty(cube_shape(size, origin, steps), dtype=np.uint8)
             for delta, src in children:
                 if emit_children and not skip:
                     child = input_cube(src)
@@ -183,7 +216,7 @@ def cubes(source, files, index: Index, skip, paired):
                 else:
                     if emit_children:
                         skip -= 1
-                    child = np.empty(cube_shape(previous, src, s), dtype=np.uint8)
+                    child = np.empty(cube_shape(previous, src, steps), dtype=np.uint8)
                     transfer_cube(files, index, level - 1, 0, src, child, write=False)
                 reduced = half(child)
                 del child

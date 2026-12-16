@@ -10,6 +10,8 @@ import type {
   Size,
 } from "#src/sliceview/spindle_plan.js";
 import {
+  blockArgument,
+  blockShape,
   capacityDrives,
   fastDrives,
   panelAxes,
@@ -526,11 +528,11 @@ export class SpindleWidget extends RefCounted {
         warning = true;
         continue;
       }
-      const side = disk?.blockSize ?? 1024;
+      const block = disk?.blockSize ?? 1024;
       const copies = disk?.copies ?? 1;
       let plan: ReturnType<typeof spindlePlan>;
       try {
-        plan = spindlePlan(size, panels, side, tile, hw, disk?.grid, copies);
+        plan = spindlePlan(size, panels, block, tile, hw, disk?.grid, copies);
       } catch (e) {
         line("p", (e as Error).message);
         warning = true;
@@ -542,7 +544,7 @@ export class SpindleWidget extends RefCounted {
           size,
           panels,
           tile,
-          side,
+          block,
           hardware: hw,
           copies,
         });
@@ -584,7 +586,8 @@ export class SpindleWidget extends RefCounted {
             " ms with these assumptions. Extra drives cannot shorten a single seek.",
         );
         for (const smaller of [1024, 768, 512, 256]) {
-          if (smaller >= side || smaller % tile !== 0) continue;
+          if (smaller >= Math.max(...blockShape(block)) || smaller % tile !== 0)
+            continue;
           const alt = spindlePlan(
             size,
             panels,
@@ -665,7 +668,7 @@ export class SpindleWidget extends RefCounted {
         "--grid " +
           rec.grid.join("x") +
           " --block " +
-          side +
+          blockArgument(block) +
           " --tile " +
           tile +
           " --views " +

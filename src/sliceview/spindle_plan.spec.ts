@@ -2,7 +2,9 @@
 import { describe, expect, it } from "vitest";
 import type { PanelSize, Plane, Size } from "#src/sliceview/spindle_plan.js";
 import {
+  blockOptions,
   capacityDrives,
+  compareBlockOptions,
   fastDrives,
   largestStripeBytes,
   pyramid,
@@ -16,6 +18,38 @@ function panel(plane: Plane, width = 1920, height = 1080): PanelSize {
 const three = (["xy", "xz", "yz"] as Plane[]).map((p) => panel(p, 960, 540));
 
 describe("independent spindle planning", () => {
+  it("keeps faster alternatives to the smallest array and explains unreachable targets", () => {
+    const options = [...blockOptions(size, [panel("xy")], fastDrives)];
+    expect(options).toHaveLength(320);
+    const choices = compareBlockOptions(options);
+    expect(choices[0]).toMatchObject({
+      spindles: 8,
+      block: [896, 1536],
+      tile: 128,
+      grid: [4, 2],
+      onTime: true,
+    });
+    for (let i = 1; i < choices.length; ++i) {
+      expect(choices[i].spindles).toBeGreaterThan(choices[i - 1].spindles);
+      expect(choices[i].latencyMs).toBeLessThan(choices[i - 1].latencyMs);
+    }
+    const largeTiles = compareBlockOptions(
+      blockOptions(size, three, fastDrives, 2, [256]),
+    );
+    expect(largeTiles[0]).toMatchObject({
+      spindles: 24,
+      block: [1536, 768],
+      tile: 256,
+      onTime: true,
+    });
+    const slow = compareBlockOptions(blockOptions(size, three, capacityDrives));
+    expect(slow).toHaveLength(1);
+    expect(slow[0].onTime).toBe(false);
+    expect(compareBlockOptions([undefined, undefined])).toEqual([]);
+    expect(() => [...blockOptions(size, three, fastDrives, 1, [0])]).toThrow(
+      /tile size/,
+    );
+  });
   it("accounts for the zoom transition and arbitrary block alignment", () => {
     const plan = spindlePlan(
       size,
@@ -61,6 +95,40 @@ describe("independent spindle planning", () => {
       spindlePlan(size, three, 1024, 256, { ...fastDrives, refreshHz: 60 })
         .recommended?.onTime,
     ).toBe(false);
+  });
+
+  it("sizes rectangular blocks and agrees with the Python packer at clipped edges", () => {
+    const eight = spindlePlan(
+      size,
+      [panel("xy")],
+      [896, 1536],
+      128,
+      fastDrives,
+    );
+    expect(eight.recommended).toMatchObject({
+      grid: [4, 2],
+      spindles: 8,
+      rounds: 1,
+      onTime: true,
+      maxBytes: 177648721920,
+    });
+    expect(eight.packedBytes + 8 * 4096).toBe(1143152750592);
+    expect(eight.maxReadBytes).toBe(1376256);
+    expect(eight.bestTime.latencyMs).toBeCloseTo(28.72, 2);
+    const twelve = spindlePlan(size, three, [1536, 768], 256, fastDrives);
+    expect(twelve.recommended).toMatchObject({
+      grid: [2, 2],
+      spindles: 12,
+      rounds: 1,
+      onTime: true,
+      maxBytes: 338666954752,
+    });
+    expect(twelve.packedBytes + 12 * 4096).toBe(3428995461120);
+    expect(twelve.maxReadBytes).toBe(1179648);
+    expect(twelve.bestTime.latencyMs).toBeCloseTo(27.78, 2);
+    expect(() =>
+      spindlePlan(size, three, [768, 1200], 256, fastDrives),
+    ).toThrow(/block side/);
   });
 
   it("bounds a read by the requested band of tile rows even with partial blocks", () => {

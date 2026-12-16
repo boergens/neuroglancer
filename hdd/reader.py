@@ -243,7 +243,7 @@ class Reader:
                         stack,
                         direct,
                         simulation,
-                        align(self.index.layout.block_size**2),
+                        self.index.layout.max_block_bytes,
                     )
                 )
             self.resources = stack.pop_all()

@@ -52,13 +52,15 @@ Click **HDD** on a visible 3D uint8 image, including an ordinary Precomputed sou
 
 Use **Measure browser Hz** to replace the 240 Hz assumption with the median browser frame rate over 32 refresh intervals. A compositor or power-saving mode can limit this rate. For fullscreen OpenGL, enter the physical display mode manually.
 
-Expand **Compare block sizes for a display** to size a fullscreen layout. Choose **Use this screen** or type the display dimensions in physical pixels. Select a row for the exact packer options. A row labeled **over** misses the time budget even after parallelizing the reads. Change the viewer budget or drive assumptions to match your equipment.
+Expand **Compare block sizes for a display** to size a fullscreen layout. Choose **Use this screen** or type the display dimensions in physical pixels. **Find fewest drives** compares 320 block and tile combinations. It starts with the least expensive layout by drive count that meets the budget, then lists configurations that reduce modeled time. Select a row for the exact packer options. A row labeled **over** misses the time budget even after parallelizing the reads. Change the viewer budget or drive assumptions to match your equipment.
 
 The command line and toolbar share the [same planner](../src/sliceview/spindle_plan.ts). No volume or installed packages are needed for these commands.
 
 ```sh
 node hdd/plan.mjs --size 10000x10000x10000 --views xy --panel 1920x1080
 node hdd/plan.mjs --size 10000x10000x10000 --views xy,xz,yz --panel 960x540
+node hdd/plan.mjs --size 10000x10000x10000 --views xy --panel 1920x1080 --optimize
+node hdd/plan.mjs --size 10000x10000x10000 --views xy,xz,yz --panel 960x540 --optimize --tile 256
 node hdd/plan.mjs --size 10000x10000x10000 --views xy --profile 7200 --json
 node hdd/plan.mjs --help
 ```
@@ -75,11 +77,24 @@ For three 1920 × 1080 panels the 10,000³ example needs 36 drives. As the volum
 
 For the 1 TB example I would start testing **768 × 768 × 1** blocks. At 1920 × 1080, a single XY view needs 15 drives (5 × 3), while three half-size sections use 18 (3 × 2 per view). Both model at **24.98 ms**, leaving about 5 ms for variation. At this size, going to 512 × 512 brings the model down to 23.41 ms but requires 28 or 36 drives respectively. These estimates cover all positions and zooms under the assumptions below.
 
-For three 960 × 540 panels there is also a **12-drive option**. Use `--views xy,xz,yz --grid 2x2 --block 1408 --tile 128`. This models at **28.19 ms**. It gives up about 3 ms of timing margin to save six drives. It is sensitive to viewer overhead, especially in the browser with the smaller tiles. A single full-width 1920 × 1080 panel has a different read bound. Always size the array for the largest layout you intend to use.
+### Fewer drives with rectangular blocks
+
+On a wide display, changing the width and height of the on-disk blocks independently can save a row or column of disks. The following options are for the 1 TB example. Times include the assumed 7 ms of software work and one 240 Hz interval. Smaller tiles can increase browser overhead. Leave extra time for variation.
+
+| Screen layout   | Drives | Grid per view | Packer options                |  Modeled | Margin to 30 ms |
+| --------------- | -----: | ------------- | ----------------------------- | -------: | --------------: |
+| One 1920 × 1080 |      8 | 4 × 2         | `--block 896x1536 --tile 128` | 28.72 ms |         1.28 ms |
+| One 1920 × 1080 |      9 | 3 × 3         | `--block 1536x768 --tile 256` | 27.78 ms |         2.22 ms |
+| One 1920 × 1080 |     15 | 5 × 3         | `--block 768 --tile 256`      | 24.98 ms |         5.02 ms |
+| Three 960 × 540 |     12 | 2 × 2         | `--block 1408x768 --tile 128` | 27.32 ms |         2.68 ms |
+| Three 960 × 540 |     12 | 2 × 2         | `--block 1536x768 --tile 256` | 27.78 ms |         2.22 ms |
+| Three 960 × 540 |     18 | 3 × 2         | `--block 768 --tile 256`      | 24.98 ms |         5.02 ms |
+
+The toolbar count uses the open block shape or the default 1024² for an unpacked source. The optional search considers square and rectangular blocks up to 2048 on each side, in multiples of a 128 or 256 pixel tile. Use `--optimize --tile 256` to restrict the search to larger tiles. For each shape it tests the smallest grid that meets the budget and fits the data. These are minima within the search. A lower target such as `--target-ms 25` reserves extra margin.
 
 ### What the estimate means
 
-- For an isotropic dyadic pyramid, the finest level chosen by Neuroglancer can cover up to `1.5 / (1.1 × renderScaleTarget)` voxels per screen pixel near a scale change. The last scale fits in one block. For an arbitrary origin, bound each axis by `1 + ceil(panelPixels × ratio / blockSide)`, clipped to the available blocks.
+- For an isotropic dyadic pyramid, the finest level chosen by Neuroglancer can cover up to `1.5 / (1.1 × renderScaleTarget)` voxels per screen pixel near a scale change. The last scale fits in one block. For an arbitrary origin, bound each axis by `1 + ceil(panelPixels × ratio / blockSide)`, clipped to the available blocks. Use horizontal and vertical sides separately. The block axes are X and Y in XY, X and Z in XZ, and Z and Y in YZ.
 - Neighboring blocks cycle through a grid. For a footprint of `X × Y` blocks on `A × B` drives, a drive handles up to `ceil(X/A) × ceil(Y/B)` reads. The planner minimizes count subject to space and timing. If the target is unreachable, it shows the grid for one read per drive and the reason for the shortfall.
 - Budget `rounds × (seekMs + 60000 / rpm)` for positioning and a full revolution. Add the greater of the per-drive transfer time and the shared controller transfer time, the viewer budget and one refresh interval. The reader takes the aligned span covering the requested tiles. A 960 × 540 panel can need up to seven 128-pixel tile rows. Even if a request spans all 1408 columns, that read fits in `align4096(1408 × 7 × 128 + 4095)` bytes. The extra 4095 covers rounding the start down at a clipped block edge. The model takes the smaller of this bound and the size of a full aligned block.
 - The fast profile assumes 0.9 TB usable, 7 ms full seek and 210 MB/s per drive. The [Seagate Exos 15E900 manual](https://www.seagate.com/www-content/product-content/enterprise-performance-savvio-fam/enterprise-performance-15k-hdd/ent-perf-15k-6/en-us/docs/100827313c.pdf#page=14) lists a 15,000 RPM spindle and 210–315 MB/s sustained rates. The capacity profile assumes 18 TB usable, 18 ms full seek and 108 MB/s per drive. The [Exos X18 SAS manual](https://www.seagate.com/files/www-content/product-content/enterprise-hdd-fam/exos-x18-channel/_shared/en-us/docs/100865853a.pdf#page=13) lists 7,200 RPM and 103–258 MiB/s. Both seek values are **assumptions**. For context, a different 15,000 RPM model, the [Seagate Cheetah 15K.7](https://www.seagate.com/staticfiles/support/disc/manuals/enterprise/cheetah/15K.7/SAS/100516226d.pdf#page=15), specifies a typical full-stroke read seek of 6.6 ms. Enter actual usable space, seek and transfer figures for your drives. A typical seek is not a deadline.

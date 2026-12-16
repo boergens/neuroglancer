@@ -4,6 +4,16 @@
 // The viewer and hdd/layout.py both use XYZ coordinates.
 export type Size = [number, number, number];
 export type Grid = [number, number];
+export type BlockSize = number | [number, number];
+
+export function blockShape(block: BlockSize): [number, number] {
+  return Array.isArray(block) ? block : [block, block];
+}
+
+export function blockArgument(block: BlockSize) {
+  return Array.isArray(block) ? block.join("x") : String(block);
+}
+
 export const panelAxes = {
   xy: [0, 1, 2],
   xz: [0, 2, 1],
@@ -63,17 +73,18 @@ function longestStripe(n: number, side: number, count: number) {
 export function largestStripeBytes(
   sizes: Size[],
   plane: Plane,
-  side: number,
+  block: BlockSize,
   [nx, ny]: Grid,
 ) {
   const [u, v, n] = panelAxes[plane];
+  const [bw, bh] = blockShape(block);
   let total = 4096;
   for (const size of sizes) {
-    const w = longestStripe(size[u], side, nx);
-    const h = longestStripe(size[v], side, ny);
+    const w = longestStripe(size[u], bw, nx);
+    const h = longestStripe(size[v], bh, ny);
     const row = (height: number) =>
-      Math.floor(w / side) * align(side * height) + align((w % side) * height);
-    total += size[n] * (Math.floor(h / side) * row(side) + row(h % side));
+      Math.floor(w / bw) * align(bw * height) + align((w % bw) * height);
+    total += size[n] * (Math.floor(h / bh) * row(bh) + row(h % bh));
   }
   return total;
 }
@@ -102,7 +113,7 @@ export class BatchLimitError extends Error {}
 export function spindlePlan(
   size: Size,
   panels: PanelSize[],
-  side: number,
+  block: BlockSize,
   tile: number,
   hardware: Hardware,
   installed?: Grid,
@@ -127,17 +138,23 @@ export function spindlePlan(
   ) {
     throw new Error("Invalid panel dimensions or resolution target.");
   }
+  const shape = blockShape(block);
   if (
-    !Number.isInteger(side) ||
-    side <= 0 ||
-    side > 2048 ||
-    side % 2 ||
-    side % tile
+    shape.length !== 2 ||
+    shape.some(
+      (side) =>
+        !Number.isInteger(side) ||
+        side <= 0 ||
+        side > 2048 ||
+        side % 2 ||
+        side % tile,
+    )
   ) {
     throw new Error(
-      "Choose an even block side up to 2048 that is a multiple of the tile side.",
+      "Each block side must be even, at most 2048 and a multiple of the tile side.",
     );
   }
+  const [bw, bh] = shape;
   if (
     installed &&
     (installed.length !== 2 ||
@@ -160,15 +177,15 @@ export function spindlePlan(
     const ratio = 1.5 / (1.1 * renderScaleTarget);
     const count = (n: number, pixels: number, step: number) =>
       Math.min(Math.ceil(n / step), 1 + Math.ceil((pixels * ratio) / step));
-    const x = count(size[u], width, side);
-    const y = count(size[v], height, side);
+    const x = count(size[u], width, bw);
+    const y = count(size[v], height, bh);
     const tileRows = count(size[v], height, tile);
     const tiles = count(size[u], width, tile) * tileRows;
     // A coalesced read lies inside both the physical block and the band
     // of requested tile rows, including all intervening columns. Even at
     // a clipped right edge its first byte rounds back by at most 4095.
-    const w = Math.min(side, size[u]);
-    const h = Math.min(side, size[v]);
+    const w = Math.min(bw, size[u]);
+    const h = Math.min(bh, size[v]);
     const bytes = Math.min(align(w * h), align(w * tileRows * tile + 4095));
     return { x, y, bytes, tiles };
   });
@@ -192,7 +209,7 @@ export function spindlePlan(
   const packedBytes =
     copies *
     views.reduce(
-      (s, p) => s + largestStripeBytes(sizes, p, side, [1, 1]) - 4096,
+      (s, p) => s + largestStripeBytes(sizes, p, shape, [1, 1]) - 4096,
       0,
     );
   const oneRound: Grid = [
@@ -203,7 +220,7 @@ export function spindlePlan(
     const [nx, ny] = grid;
     const spindles = nx * ny * views.length * copies;
     const maxBytes = Math.max(
-      ...views.map((p) => largestStripeBytes(sizes, p, side, grid)),
+      ...views.map((p) => largestStripeBytes(sizes, p, shape, grid)),
     );
     const rounds = Math.max(
       ...loads.map((p) => Math.ceil(p.x / nx) * Math.ceil(p.y / ny)),
@@ -277,4 +294,94 @@ export function spindlePlan(
     tileCount,
     batchLimit,
   };
+}
+
+export type BlockOption = {
+  block: BlockSize;
+  tile: number;
+  grid: Grid;
+  spindles: number;
+  latencyMs: number;
+  onTime: boolean;
+  maxBytes: number;
+  tileCount: number;
+};
+
+/** Yield after each shape so a large search can share time with the UI. */
+export function* blockOptions(
+  size: Size,
+  panels: PanelSize[],
+  hardware: Hardware,
+  copies = 1,
+  tiles = [256, 128],
+): Generator<BlockOption | undefined> {
+  for (const tile of tiles) {
+    if (!Number.isInteger(tile) || tile < 64 || tile > 2048)
+      throw new Error("Use a tile size from 64 to 2048 for the layout search.");
+    const step = tile % 2 ? tile * 2 : tile;
+    for (let w = step; w <= 2048; w += step) {
+      for (let h = step; h <= 2048; h += step) {
+        const block: BlockSize = w === h ? w : [w, h];
+        let result: BlockOption | undefined;
+        try {
+          const plan = spindlePlan(
+            size,
+            panels,
+            block,
+            tile,
+            hardware,
+            undefined,
+            copies,
+          );
+          if (plan.recommended) {
+            const { grid, spindles, latencyMs, onTime, maxBytes } =
+              plan.recommended;
+            result = {
+              block,
+              tile,
+              grid,
+              spindles,
+              latencyMs,
+              onTime,
+              maxBytes,
+              tileCount: plan.tileCount,
+            };
+          }
+        } catch (error) {
+          if (!(error instanceof BatchLimitError)) throw error;
+        }
+        yield result;
+      }
+    }
+  }
+}
+
+/** Fewest on-time drives first, then only configurations that reduce latency.
+ * If the target is unreachable return the fastest example to explain the gap.
+ */
+export function compareBlockOptions(
+  options: Iterable<BlockOption | undefined>,
+) {
+  const candidates = [...options].filter(
+    (x): x is BlockOption => x !== undefined,
+  );
+  const byTime = (a: BlockOption, b: BlockOption) =>
+    a.latencyMs - b.latencyMs ||
+    a.tileCount - b.tileCount ||
+    a.maxBytes - b.maxBytes;
+  candidates.sort((a, b) => a.spindles - b.spindles || byTime(a, b));
+  const choices: BlockOption[] = [];
+  let best = Infinity;
+  for (const candidate of candidates) {
+    if (candidate.onTime && candidate.latencyMs < best) {
+      best = candidate.latencyMs;
+      choices.push(candidate);
+    }
+  }
+  if (!choices.length && candidates.length) {
+    choices.push(
+      candidates.reduce((a, b) => (b.latencyMs < a.latencyMs ? b : a)),
+    );
+  }
+  return choices;
 }

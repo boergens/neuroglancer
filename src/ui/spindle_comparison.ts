@@ -1,14 +1,27 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import type { Hardware, PanelSize, Size } from "#src/sliceview/spindle_plan.js";
-import { BatchLimitError, spindlePlan } from "#src/sliceview/spindle_plan.js";
+import type {
+  BlockOption,
+  BlockSize,
+  Hardware,
+  PanelSize,
+  Size,
+} from "#src/sliceview/spindle_plan.js";
+import {
+  BatchLimitError,
+  blockArgument,
+  blockOptions,
+  blockShape,
+  compareBlockOptions,
+  spindlePlan,
+} from "#src/sliceview/spindle_plan.js";
 
 interface Scenario {
   size: Size;
   panels: PanelSize[];
   tile: number;
   copies: number;
-  side: number;
+  block: BlockSize;
   hardware: Hardware;
 }
 
@@ -18,6 +31,7 @@ export class SpindleComparison {
   private width: HTMLInputElement;
   private height: HTMLInputElement;
   private scenario?: Scenario;
+  private revision = 0;
 
   constructor() {
     const el = this.element;
@@ -36,6 +50,7 @@ export class SpindleComparison {
           <option value="2">Two drives, read both</option>
         </select>
       </label>
+      <button class="optimize" type="button">Find fewest drives</button>
       <small></small>
       <table>
         <thead><tr><th>Block</th><th>Tile</th><th>Grid/view</th><th>Spindles</th><th>Modeled time</th></tr></thead>
@@ -46,26 +61,31 @@ export class SpindleComparison {
     const useScreen = () => {
       this.width.value = String(Math.round(screen.width * devicePixelRatio));
       this.height.value = String(Math.round(screen.height * devicePixelRatio));
-      this.draw();
+      void this.draw();
     };
     el.querySelector("button")!.onclick = useScreen;
-    el.ontoggle = el.oninput = () => this.draw();
+    el.ontoggle = el.oninput = () => void this.draw();
     useScreen();
   }
 
   update(scenario?: Scenario) {
     this.scenario = scenario;
     this.element.hidden = !scenario;
-    this.draw();
+    void this.draw();
   }
 
-  private draw() {
+  private async draw(optimize = false) {
+    const revision = ++this.revision;
     const { scenario, element } = this;
     if (!element.open || !scenario) return;
-    const { size, panels, tile, side, hardware } = scenario;
+    const { size, panels, tile, block: current, hardware } = scenario;
     const copies =
       Number(element.querySelector("select")!.value) || scenario.copies;
     const message = element.querySelector("small")!;
+    const search = element.querySelector<HTMLButtonElement>(".optimize")!;
+    search.disabled = false;
+    search.textContent = optimize ? "Show examples" : "Find fewest drives";
+    search.onclick = () => void this.draw(!optimize);
     const table = element.querySelector("table")!;
     const body = element.querySelector("tbody")!;
     const code = element.querySelector("code")!;
@@ -75,6 +95,7 @@ export class SpindleComparison {
     code.textContent = "";
     table.hidden = true;
     if (![width, height].every((v) => Number.isSafeInteger(v) && v >= 2)) {
+      search.disabled = true;
       message.textContent = "Enter the display dimensions in pixels.";
       return;
     }
@@ -97,21 +118,62 @@ export class SpindleComparison {
       (copies === 2 ? "Each grid slot has two drives. " : "") +
       "Select a block for its packer options.";
     try {
-      // Taller blocks with smaller tiles can serve a short viewport in a
-      // single band of rows. Each option is an independent repacking plan.
-      const choices = new Map<number, number>([
+      // Each option is an independent repacking plan. A rectangular block
+      // can save a row or column of drives on a wide display.
+      let choices: [BlockSize, number][] = [
         [1536, 256],
         [1408, 128],
         [1344, 64],
+        [[896, 1536], 128],
+        [[1536, 768], 256],
         [1024, 256],
         [768, 256],
+        [[512, 768], 256],
         [512, 256],
         [256, 256],
-      ]);
-      choices.set(side, tile);
-      for (const [block, browserTile] of [...choices].sort(
-        ([a], [b]) => b - a,
-      )) {
+      ];
+      const active = optimize ? "" : blockArgument(current);
+      if (optimize) {
+        const candidates: BlockOption[] = [];
+        const description = message.textContent;
+        message.textContent = "Checking 320 block and tile combinations…";
+        let start = performance.now();
+        for (const candidate of blockOptions(size, targets, hardware, copies)) {
+          if (candidate) candidates.push(candidate);
+          if (performance.now() - start > 5) {
+            await new Promise<number>((resolve) =>
+              requestAnimationFrame(resolve),
+            );
+            if (this.revision !== revision) return;
+            start = performance.now();
+          }
+        }
+        const options = compareBlockOptions(candidates);
+        if (!options.length) {
+          message.textContent =
+            "No supported layout in the search fits this volume and display.";
+          return;
+        }
+        const first = options[0];
+        const margin = (hardware.targetMs - first.latencyMs).toFixed(2);
+        message.textContent =
+          description +
+          (first.onTime
+            ? " Among 320 layouts, the smallest array uses " +
+              first.spindles +
+              " drives with " +
+              margin +
+              " ms to spare."
+            : " All 320 layouts miss the target or exceed capacity. Showing the fastest that fits.");
+        choices = options.map(({ block, tile }) => [block, tile]);
+      } else {
+        const existing = choices.find(([b]) => blockArgument(b) === active);
+        if (existing) existing[1] = tile;
+        else choices.unshift([current, tile]);
+      }
+      for (const [block, browserTile] of choices) {
+        const [bw, bh] = blockShape(block);
+        const label = bw === bh ? bw + "²" : bw + "×" + bh;
         let grid;
         let reason = "No supported grid fits";
         try {
@@ -131,7 +193,7 @@ export class SpindleComparison {
         }
         const tr = body.insertRow();
         if (!grid) {
-          tr.insertCell().textContent = block + "²";
+          tr.insertCell().textContent = label;
           tr.insertCell().textContent = browserTile + "²";
           const msg = tr.insertCell();
           msg.colSpan = 3;
@@ -140,7 +202,7 @@ export class SpindleComparison {
         }
         const button = document.createElement("button");
         button.type = "button";
-        button.textContent = block + "²";
+        button.textContent = label;
         const choose = () => {
           for (const row of body.rows)
             row.classList.toggle("chosen", row === tr);
@@ -150,7 +212,7 @@ export class SpindleComparison {
             " --grid " +
             grid.grid.join("x") +
             " --block " +
-            block +
+            blockArgument(block) +
             " --tile " +
             browserTile +
             (copies === 2 ? "  (add --drives and --mirror-drives)" : "");
@@ -166,7 +228,7 @@ export class SpindleComparison {
           latency.className = "warning";
           latency.textContent += " · over";
         }
-        if (block === side || !code.textContent) choose();
+        if (blockArgument(block) === active || !code.textContent) choose();
       }
       table.hidden = false;
     } catch (error) {

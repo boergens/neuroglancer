@@ -4,6 +4,9 @@ import console from "node:console";
 import process from "node:process";
 import { parseArgs } from "node:util";
 import {
+  blockArgument,
+  blockOptions,
+  compareBlockOptions,
   fastDrives,
   capacityDrives,
   spindlePlan,
@@ -15,7 +18,9 @@ const help = `Estimate independent spindles for an 8-bit isotropic volume.
   --size XxYxZ             volume in voxels (required)
   --panel WxH              pixels in each panel (default 1920x1080)
   --views xy,xz,yz         simultaneous orthogonal panels (default xy)
-  --block 1024 --tile 256  physical block and browser tile sides
+  --block 1024 --tile 256  block side (or WxH, e.g. 1536x768) and tile side
+  --optimize               search block shapes for the fewest drives. Uses
+                           128 and 256 tiles unless you specify --tile
   --grid 4x3               also evaluate this grid per view
   --mirrored               race two copies on separate drives
   --profile 15k|7200       select a starting profile (default 15k)
@@ -61,8 +66,9 @@ function main() {
       views: { type: "string", default: "xy" },
       grid: { type: "string" },
       mirrored: { type: "boolean" },
-      block: { type: "string", default: "1024" },
-      tile: { type: "string", default: "256" },
+      block: { type: "string" },
+      tile: { type: "string" },
+      optimize: { type: "boolean" },
       profile: { type: "string", default: "15k" },
       help: { type: "boolean", short: "h" },
       json: { type: "boolean" },
@@ -83,8 +89,33 @@ function main() {
   const hardware = { ...(a.profile === "15k" ? fastDrives : capacityDrives) };
   for (const [arg, key] of Object.entries(overrides))
     if (a[arg] !== undefined) hardware[key] = Number(a[arg]);
-  const block = Number(a.block),
-    tile = Number(a.tile);
+  const copies = a.mirrored ? 2 : 1;
+  let alternatives;
+  if (a.optimize) {
+    if (a.grid !== undefined || a.block !== undefined)
+      throw new Error(
+        "--optimize selects both block and grid. Omit --block and --grid.",
+      );
+    alternatives = compareBlockOptions(
+      blockOptions(
+        size,
+        panels,
+        hardware,
+        copies,
+        a.tile === undefined ? undefined : [Number(a.tile)],
+      ),
+    );
+    if (!alternatives.length)
+      throw new Error(
+        "No layout in the search fits the pack files and viewport.",
+      );
+  }
+  const block =
+    alternatives?.[0].block ??
+    (a.block?.toLowerCase().includes("x")
+      ? dimensions(a.block, 2)
+      : Number(a.block ?? 1024));
+  const tile = alternatives?.[0].tile ?? Number(a.tile ?? 256);
   const plan = spindlePlan(
     size,
     panels,
@@ -92,7 +123,7 @@ function main() {
     tile,
     hardware,
     a.grid === undefined ? undefined : dimensions(a.grid, 2),
-    a.mirrored ? 2 : 1,
+    copies,
   );
   const { recommended: rec, installed } = plan;
   const parameters = rec && [
@@ -101,14 +132,23 @@ function main() {
     "--grid",
     rec.grid.join("x"),
     "--block",
-    block,
+    Array.isArray(block) ? blockArgument(block) : block,
     "--tile",
     tile,
   ];
   if (a.json)
     return console.log(
       JSON.stringify(
-        { size, panels, block, tile, hardware, ...plan, parameters },
+        {
+          size,
+          panels,
+          block,
+          tile,
+          hardware,
+          ...plan,
+          parameters,
+          alternatives,
+        },
         null,
         2,
       ),
@@ -158,6 +198,27 @@ function main() {
         " TB on the fullest drive",
     );
     console.log("Packer options  " + parameters.join(" "));
+    if (alternatives && rec.onTime) {
+      console.log(
+        "Fewest drives in the search. " +
+          (hardware.targetMs - rec.latencyMs).toFixed(2) +
+          " ms of modeled margin.",
+      );
+      for (const item of alternatives.slice(1)) {
+        console.log(
+          "  " +
+            item.spindles +
+            " drives, " +
+            item.latencyMs.toFixed(2) +
+            " ms    --grid " +
+            item.grid.join("x") +
+            " --block " +
+            blockArgument(item.block) +
+            " --tile " +
+            item.tile,
+        );
+      }
+    }
     if (a.mirrored)
       console.log(
         "Use --drives and --mirror-drives with " +

@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Upload packed sections without reformatting them on the CPU."""
 
-import math
 import time
 from collections import Counter
 from contextlib import aclosing
@@ -60,7 +59,7 @@ class SectionRenderer:
         self.axes = None
         self.program["tileSize"].value = self.index.layout.tile_size
         # Reuse texture storage across jumps. Each row holds one aligned page.
-        self.rows = math.ceil(self.index.layout.block_size**2 / ALIGNMENT)
+        self.rows = self.index.layout.max_block_bytes // ALIGNMENT
         self.textures = []
 
     def release(self):
