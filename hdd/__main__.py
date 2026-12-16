@@ -221,6 +221,11 @@ def main():
             choices=["none", *PROFILES, *(v + "-worst" for v in PROFILES)],
             default="none",
         )
+        p.add_argument(
+            "--stroke-percent",
+            type=float,
+            help="For simulation only. Restrict seeks to this percentage of full travel, on the slow end of the disk",
+        )
     bench.add_argument(
         "--views",
         type=lambda v: tuple(v.split(",")),
@@ -321,6 +326,7 @@ def main():
                     args.simulate,
                     args.native,
                     args.read_from,
+                    args.stroke_percent,
                 )
             )
         except KeyboardInterrupt:

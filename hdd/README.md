@@ -140,6 +140,27 @@ node hdd/plan.mjs --size 10000x10000x10000 --panel 960x540 --views xy,xz,yz \
   --block 768 --profile 7200 --drive-tb 0.25 --seek-ms 4.5
 ```
 
+### Short-stroke estimates for high-capacity drives
+
+For a preliminary estimate before measuring, select **7,200 RPM** and check **Estimate short stroking** in Neuroglancer or the standalone calculator. Enter the shortest seek time as well as the full seek time. This option assumes a dedicated, idle drive per file with the head already in that file's contiguous span. It tests additional drives even after all the required reads can run in parallel, since unused space can also reduce head travel.
+
+The model uses `near + (full − near) × √fraction`, where `fraction` is the fullest file divided by drive capacity. This is an approximation. [Measurements of disk seek curves](https://www.usenix.org/legacy/event/fast05/tech/schlosser/schlosser_html/) show that short, intermediate and long distances follow different regimes. The fraction of bytes occupied is only a proxy for radial distance. Neither contiguous placement nor the seek curve is guaranteed. Leave the option off for ordinary filesystems or disks doing other work. When you know the measured seek and usable span, enter those directly with short stroking off.
+
+```sh
+node hdd/plan.mjs --size 10000x10000x10000 --profile 7200 --near-seek-ms 1 --optimize
+node hdd/plan.mjs --size 10000x10000x10000 --panel 960x540 --views xy,xz,yz \
+  --profile 7200 --near-seek-ms 1 --optimize
+```
+
+For the 1 TB example, using 18 TB drives with 1 ms minimum seek, 18 ms full seek, 108 MB/s and otherwise the same assumptions as above, the smallest configurations found are as follows.
+
+| Layout                           | Drives | Fullest file | Fraction used | Estimated seek | Modeled total |
+| -------------------------------- | -----: | -----------: | ------------: | -------------: | ------------: |
+| One 1920 × 1080, band height 256 |      7 |    163.32 GB |         0.91% |        2.62 ms |      28.83 ms |
+| Three 960 × 540, band height 384 |      9 |    381.19 GB |         2.12% |        3.47 ms |      28.47 ms |
+
+For the 1 mm cube, the same search estimates 39 and 96 spindles respectively, within 0.2 ms of the target. Those cases use much larger fractions of each disk. Do not buy a system based on this extrapolation. Measure the proposed span on actual drives with the generated probe command and allow additional margin.
+
 ## Pack your own data
 
 Use a new output directory. Keep the input immutable. Use the packer options printed by the planner. For the nine-spindle band example, mount one independent filesystem per HDD and supply existing directories in order. This Bash example assumes `/mnt/disk01` through `/mnt/disk09`.
@@ -262,6 +283,27 @@ PYTHONPATH=. python tests/hdd/verify_demo.py --direct build/band4 build/band7 bu
 ```
 
 The last command independently computes the expected demo pattern and box averages, including clipped edges. It reads sample tiles from every orientation, scale and copy. Across these layouts and a fifth with 256-wide columns, all 7,168 sampled tiles (283,628,800 bytes) matched.
+
+### How sensitive is 7,200 RPM performance to seek distance?
+
+I ran 500 jumps per condition on the same two band packs with the same GPU test and `--compare-ram`. The only changes were the 7,200 RPM profiles and simulated seek ranges. The short ranges use the **1 TB planning example's** occupied fractions rounded up, independent of the smaller benchmark files' actual placement. The option `--stroke-percent` scales the simulated radial distance and keeps the slow end of the transfer range. The peak test forces the entire specified travel, one full revolution and 108 MB/s. All 2,160,000 disk and RAM pixel checks matched.
+
+| Drives       | Travel | Mixed p95 | Mixed ≥30 ms | Peak p95 | Peak maximum | Peak ≥30 ms | Peak ≥30 ms with refresh |
+| ------------ | ------ | --------: | -----------: | -------: | -----------: | ----------: | -----------------------: |
+| 7 XY         | Full   |     29.71 |           20 |    40.16 |        55.13 |         500 |                      500 |
+| 7 XY         | 0.91%  |     20.56 |            0 |    25.46 |        31.79 |           1 |                       22 |
+| 9 three-view | Full   |     31.11 |           45 |    41.14 |        50.97 |         500 |                      500 |
+| 9 three-view | 2.12%  |     19.69 |            0 |    23.95 |        34.98 |           1 |                        7 |
+
+To repeat these tests use the commands below. Omit `--stroke-percent` for full travel. For XY use `build/band7` and `0.91`. On real drives omit both `--simulate` and `--stroke-percent`.
+
+```sh
+python -m hdd benchmark build/band9 --direct --engine aio --verify --seed 518 \
+  --refresh-hz 240 --count 500 --compare-ram --simulate 7200 --stroke-percent 2.12
+python -m hdd benchmark build/band9 --direct --engine aio --verify --seed 518 \
+  --refresh-hz 240 --count 500 --compare-ram --simulate 7200-worst --stroke-percent 2.12 \
+  --max-reads --zoom 1.3635
+```
 
 ### Square blocks
 

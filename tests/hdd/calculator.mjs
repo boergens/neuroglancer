@@ -53,7 +53,14 @@ try {
   await result.waitFor();
   assert.equal(await page.locator("#count").textContent(), "Out of reach");
   assert.match(await page.locator("#assumptions").textContent(), /7,200 RPM/);
+  await input("shortStroke").check();
+  await check("7", "28.83");
+  assert.match(await page.locator("#budget").textContent(), /2\.62 ms/);
+  await input("nearSeekMs").fill("20");
+  assert.match(await page.locator("#status").textContent(), /Minimum seek/);
   await input("profile").selectOption("fast");
+  await check("4", "29.05");
+  assert(await input("nearSeekMs").isHidden());
   await input("refreshHz").fill("60");
   await result.waitFor();
   assert.equal(await page.locator("#count").textContent(), "Out of reach");

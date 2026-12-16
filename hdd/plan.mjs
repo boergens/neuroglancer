@@ -32,6 +32,8 @@ const help = `Estimate independent spindles for an 8-bit isotropic volume.
   --drive-tb 0.9           usable space on each drive
   --rpm 15000              drive speed
   --seek-ms 7              full-stroke seek assumption
+  --near-seek-ms 1         opt in to short stroking. Set the minimum seek time
+                           and dedicate each drive to a contiguous pack file
   --rate-mb 210            sustained MB/s per drive at the slowest track
   --controller-gb 8        shared sustained GB/s
   --json                   emit all model inputs and outputs as JSON
@@ -45,6 +47,7 @@ const overrides = {
   "drive-tb": "driveTB",
   rpm: "rpm",
   "seek-ms": "seekMs",
+  "near-seek-ms": "nearSeekMs",
   "rate-mb": "rateMB",
   "controller-gb": "controllerGB",
 };
@@ -170,6 +173,10 @@ function main() {
       " levels",
   );
   if (rec) {
+    if (plan.shortStroke)
+      console.log(
+        "Experimental short-stroke model. Seek time varies with the square root of the fullest drive's occupied fraction.",
+      );
     console.log(
       rec.spindles +
         " spindles (" +

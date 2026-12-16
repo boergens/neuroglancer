@@ -306,7 +306,7 @@ async def time_jumps(nav, renderer, overlay, size, target_ms):
     peak = max(s["serial"] for s in samples)
     mode = "direct" if reader.direct else "buffered"
     delay = (
-        f"simulated {reader.simulation}"
+        f"simulated {reader.simulation_label}"
         if reader.simulation != "none"
         else "no simulation"
     )
@@ -438,6 +438,7 @@ def main():
         Path(config["folder"]),
         direct=config["direct"],
         simulation=config["simulation"],
+        stroke_percent=config.get("stroke_percent"),
         read_from=config.get("read_from"),
     )
     try:

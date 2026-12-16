@@ -82,7 +82,7 @@ class Info(LocalOnly, tornado.web.RequestHandler):
                 "blockSize": layout.block_size,
                 "views": layout.views,
                 "io": "direct" if self.reader.direct else "buffered",
-                "simulation": self.reader.simulation,
+                "simulation": self.reader.simulation_label,
                 "devices": self.reader.devices,
                 "copies": self.reader.copies,
                 "topology": self.reader.topology,
@@ -137,6 +137,7 @@ class NativeWindow(LocalOnly, tornado.web.RequestHandler):
             direct=self.reader.direct,
             read_from=self.reader.read_from,
             simulation=self.reader.simulation,
+            stroke_percent=self.reader.stroke_percent,
             fullscreen=self.settings["native"] == "fullscreen",
         )
         self.settings["presenting"] = self
@@ -329,7 +330,14 @@ def listen(reader: Reader, viewer_dir: Path, port=0, *, native=None):
 
 
 async def serve(
-    folder, viewer_dir, port, direct, simulation, native=None, read_from=None
+    folder,
+    viewer_dir,
+    port,
+    direct,
+    simulation,
+    native=None,
+    read_from=None,
+    stroke_percent=None,
 ):
     if native:
         from importlib.util import find_spec
@@ -338,7 +346,13 @@ async def serve(
             raise RuntimeError(
                 "Install hdd/requirements-native.txt to enable the local section window."
             )
-    reader = Reader(folder, direct=direct, simulation=simulation, read_from=read_from)
+    reader = Reader(
+        folder,
+        direct=direct,
+        simulation=simulation,
+        read_from=read_from,
+        stroke_percent=stroke_percent,
+    )
     try:
         print("Reported storage", json.dumps(reader.topology), file=sys.stderr)
         if reader.devices < len(reader.physical):
@@ -349,7 +363,7 @@ async def serve(
             )
         if simulation != "none":
             print(
-                f"Modeling {simulation} HDDs with a minimum service time per real read.",
+                f"Modeling {reader.simulation_label} HDDs with a minimum service time per real read.",
                 file=sys.stderr,
             )
         server, url = listen(reader, viewer_dir, port, native=native)

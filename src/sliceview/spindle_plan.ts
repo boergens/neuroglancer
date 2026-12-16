@@ -46,6 +46,9 @@ export interface PanelSize {
 export interface Hardware {
   rpm: number;
   seekMs: number;
+  // Optional. Limit travel to the space occupied by a single contiguous
+  // stripe on an otherwise idle, dedicated drive. See driveTest below.
+  nearSeekMs?: number;
   rateMB: number;
   driveTB: number;
   controllerGB: number;
@@ -158,6 +161,11 @@ export function spindlePlan(
     throw new Error("Enter positive drive and timing values.");
   }
   if (
+    hardware.nearSeekMs !== undefined &&
+    hardware.nearSeekMs > hardware.seekMs
+  )
+    throw new Error("Short seek time must be at most the full seek time.");
+  if (
     panels.some(
       (p) =>
         !Object.hasOwn(panelAxes, p.plane) ||
@@ -201,7 +209,7 @@ export function spindlePlan(
   const sizes = pyramid(size, tile);
   const hw = hardware;
   const fixedMs = hw.softwareMs + 1000 / hw.refreshHz;
-  const positioningMs = hw.seekMs + 60000 / hw.rpm;
+  const near = hw.nearSeekMs;
   const views = [...new Set(panels.map((p) => p.plane))];
   if (views.length !== panels.length)
     throw new Error("Use one panel per orthogonal plane.");
@@ -267,6 +275,15 @@ export function spindlePlan(
     const maxBytes = Math.max(
       ...views.map((p) => largestStripeBytes(sizes, p, block, grid)),
     );
+    // The linear byte fraction is only a proxy for radial arm distance.
+    // A square-root curve is illustrative. Do not assume that the unused
+    // tracks help if other I/O can take the head outside the chosen range.
+    const fraction = maxBytes / (hw.driveTB * 1e12);
+    const seekMs =
+      near === undefined
+        ? hw.seekMs
+        : near + (hw.seekMs - near) * Math.sqrt(Math.min(1, fraction));
+    const positioningMs = seekMs + 60000 / hw.rpm;
     const rounds = Math.max(
       ...loads.map((p) => Math.ceil(p.x / nx) * Math.ceil(p.y / ny)),
     );
@@ -281,6 +298,9 @@ export function spindlePlan(
       grid,
       spindles,
       maxBytes,
+      fraction,
+      seekMs,
+      positioningMs,
       rounds,
       transferMs,
       latencyMs,
@@ -293,7 +313,11 @@ export function spindlePlan(
   // For a fixed number of columns, the maximum bytes and number of seeks
   // per disk are non-increasing in the number of rows. Search the same
   // common rectangular grids that the packer can actually produce.
-  const bestTime = evaluate(oneRound);
+  // With short stroking, even drives beyond the single-round count can
+  // improve seek time by shortening the span on each drive.
+  const bestTime = evaluate(
+    near === undefined ? oneRound : bands ? [1, 4096] : [64, 64],
+  );
   let recommended: ReturnType<typeof evaluate> | undefined;
   const capacityFloor =
     copies * Math.ceil(packedBytes / copies / (hw.driveTB * 1e12));
@@ -355,7 +379,8 @@ export function spindlePlan(
     readBytes,
     packedBytes,
     fixedMs,
-    positioningMs,
+    positioningMs: (recommended ?? bestTime).positioningMs,
+    shortStroke: near !== undefined,
     controllerMs,
     tileCount,
     batchLimit,
@@ -372,6 +397,13 @@ export function driveTest(plan: ReturnType<typeof spindlePlan>) {
   }
   const seek = Math.floor(grid.seekBudgetMs * 1000) / 1000;
   const description =
+    (plan.shortStroke
+      ? "Short-stroke estimate assumes an idle head stays within " +
+        (grid.fraction * 100).toPrecision(3) +
+        "% of each drive. Estimated seek " +
+        grid.seekMs.toFixed(2) +
+        " ms. Verify contiguous placement and measure this span. "
+      : "") +
     "Each round of parallel reads must finish in under " +
     budget +
     " ms." +

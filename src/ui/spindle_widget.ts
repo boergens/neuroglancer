@@ -145,6 +145,8 @@ export class SpindleWidget extends RefCounted {
   private output = document.createElement("div");
   private inputs = new Map<keyof Hardware, HTMLInputElement>();
   private profile = document.createElement("select");
+  private shortStroke = document.createElement("input");
+  private near = document.createElement("input");
   private data: Volume[] = [];
   private signature = "";
   private controller?: AbortController;
@@ -175,6 +177,7 @@ export class SpindleWidget extends RefCounted {
         <button type="button" title="Estimate the browser's refresh interval from animation frames. A compositor or power-saving mode can cap this rate." class="refresh">Measure browser Hz</button>
       </div>
       <div class="settings"></div>
+      <div class="stroke"></div>
       <footer>Estimates cover random jumps at all zooms for isotropic 8-bit images in the current orthogonal panels. Each spindle serves one independent queue. The budget includes one refresh interval. OS scheduling, retries and display scanout can add delay.</footer>`;
     dialog.querySelector("section")!.append(output);
     dialog.querySelector("footer")!.before(this.comparison.element);
@@ -230,10 +233,36 @@ export class SpindleWidget extends RefCounted {
         this.render();
       });
     }
+    const stroke = dialog.querySelector(".stroke")!;
+    const { shortStroke, near } = this;
+    shortStroke.type = "checkbox";
+    near.type = "number";
+    near.step = "any";
+    near.min = "0.01";
+    near.value = "0.6";
+    const toggle = document.createElement("label");
+    toggle.append(shortStroke, " Estimate short stroking");
+    const seek = document.createElement("label");
+    seek.append("Minimum seek (ms)", near);
+    seek.hidden = true;
+    const explanation = document.createElement("small");
+    explanation.textContent =
+      "Experimental. Dedicate the entire drive to one contiguous file. Seek time varies with the square root of the fraction used.";
+    explanation.hidden = true;
+    stroke.append(toggle, seek, explanation);
+    this.registerEventListener(stroke, "input", () => {
+      this.userProfile = true;
+      profile.value = "custom";
+      seek.hidden = explanation.hidden = !shortStroke.checked;
+      this.render();
+    });
     this.registerEventListener(profile, "change", () => {
       this.userProfile = true;
       if (profile.value === "custom") return;
       const hw = profile.value === "fast" ? fastDrives : capacityDrives;
+      near.value = hw === fastDrives ? "0.6" : "1";
+      shortStroke.checked = false;
+      seek.hidden = explanation.hidden = true;
       for (const [k, input] of this.inputs) input.value = String(hw[k]);
       this.render();
     });
@@ -298,6 +327,7 @@ export class SpindleWidget extends RefCounted {
           );
           profile.value = capacity ? "capacity" : "fast";
           const hw = capacity ? capacityDrives : fastDrives;
+          near.value = capacity ? "1" : "0.6";
           for (const [k, input] of this.inputs) input.value = String(hw[k]);
         }
         this.render();
@@ -501,8 +531,9 @@ export class SpindleWidget extends RefCounted {
       if (this.dialog.open) this.dialog.close();
       return;
     }
-    const hw = { ...fastDrives };
+    const hw: Hardware = { ...fastDrives };
     for (const [key, input] of this.inputs) hw[key] = input.valueAsNumber;
+    if (this.shortStroke.checked) hw.nearSeekMs = this.near.valueAsNumber;
     output.replaceChildren();
     let count = 0;
     let warning = false;
@@ -587,9 +618,14 @@ export class SpindleWidget extends RefCounted {
         line(
           "p",
           driveLabel +
-            " for parallel reads. Even one round takes " +
-            bestTime.latencyMs.toFixed(1) +
-            " ms with these assumptions. Extra drives cannot shorten a single seek.",
+            " for parallel reads. " +
+            (plan.shortStroke
+              ? "Even the largest supported grid models " +
+                bestTime.latencyMs.toFixed(1) +
+                " ms."
+              : "Even one round takes " +
+                bestTime.latencyMs.toFixed(1) +
+                " ms with these assumptions. Extra drives cannot shorten a full seek."),
         );
         for (const smaller of [1024, 768, 512, 256]) {
           if (smaller >= Math.max(...blockShape(block)) || smaller % tile !== 0)
@@ -745,10 +781,11 @@ export class SpindleWidget extends RefCounted {
           (tooLarge
             ? " At least one stripe exceeds the chosen drive capacity."
             : "") +
-          (!missing && installed.rounds > 1
+          (!missing && (installed.rounds > 1 || plan.shortStroke)
             ? " Up to " +
               installed.rounds +
-              " reads per stripe (" +
+              (installed.rounds === 1 ? " read" : " reads") +
+              " per stripe (" +
               installed.latencyMs.toFixed(1) +
               " ms modeled on independent drives)."
             : "");

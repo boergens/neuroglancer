@@ -57,6 +57,8 @@ async function update() {
   const current = ++generation;
   results.hidden = true;
   status.hidden = false;
+  const stroke = field("shortStroke").checked;
+  id("stroke").hidden = field("nearSeekMs").disabled = !stroke;
   if (!form.checkValidity()) {
     status.textContent =
       "Check the highlighted values. Volume dimensions must be integers between 1 and 16,777,216.";
@@ -87,6 +89,13 @@ async function update() {
   const hardware: Hardware = { ...fastDrives };
   for (const key of Object.keys(hardware) as (keyof Hardware)[])
     hardware[key] = value(key);
+  if (stroke) {
+    hardware.nearSeekMs = value("nearSeekMs");
+    if (hardware.nearSeekMs > hardware.seekMs) {
+      status.textContent = "Minimum seek must be at most the full seek time.";
+      return;
+    }
+  }
   const copies = field("mirror").checked ? 2 : 1;
   const tiles = value("tile") ? [value("tile")] : [256, 128];
   const candidates: BlockOption[] = [];
@@ -129,7 +138,11 @@ async function update() {
     return;
   }
   const first = choices[0];
-  const floor = seekMs + 60000 / rpm + softwareMs + 1000 / refreshHz;
+  const floor =
+    (hardware.nearSeekMs ?? seekMs) +
+    60000 / rpm +
+    softwareMs +
+    1000 / refreshHz;
   id("comparison").textContent = first.onTime
     ? "Of " +
       tried +
@@ -142,7 +155,10 @@ async function update() {
         : "")
     : "None of the " +
       tried +
-      " layouts meets the target. The fastest that fits is shown." +
+      " layouts meets the target. " +
+      (stroke
+        ? "The example grid fits the volume and permits parallel reads."
+        : "The fastest that fits is shown.") +
       (floor >= targetMs
         ? " Even before transfer, one seek, rotation, viewer and refresh use " +
           floor.toFixed(2) +
@@ -271,6 +287,8 @@ form.oninput = (event) => {
     if (profile !== "custom") {
       const settings = profile === "fast" ? fastDrives : capacityDrives;
       for (const key of diskFields) field(key).value = String(settings[key]);
+      field("nearSeekMs").value = settings === fastDrives ? "0.6" : "1";
+      field("shortStroke").checked = false;
     } else form.querySelector("details")!.open = true;
   } else if (diskFields.some((k) => k === name)) {
     field("profile").value = "custom";

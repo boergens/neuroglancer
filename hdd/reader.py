@@ -43,7 +43,9 @@ LOG = logging.getLogger(__name__)
 
 
 class Spindle:
-    def __init__(self, path, size, disk, resources, direct, simulation, max_read):
+    def __init__(
+        self, path, size, disk, resources, direct, simulation, max_read, stroke
+    ):
         self.size = size
         self.disk = disk
         flags = os.O_RDONLY
@@ -68,6 +70,7 @@ class Spindle:
         self.head = self.rng.random()
         self.worst = simulation.endswith("-worst")
         self.profile = PROFILES.get(simulation.removesuffix("-worst"))
+        self.stroke = stroke
         self.reads = self.bytes = 0
         self.failures = 0
         self.service_ms = self.modeled_ms = self.backing_ms = 0.0
@@ -97,9 +100,11 @@ class Spindle:
         if self.profile:
             track = offset / self.size
             delay = self.profile.service_ms(
-                1 if self.worst else abs(self.head - track),
+                self.stroke * (1 if self.worst else abs(self.head - track)),
                 1 if self.worst else self.rng.random(),
-                1 if self.worst else track,
+                # Assume the slow, inner end of the disk. Reducing travel
+                # does not entitle the estimate to outer-track bandwidth.
+                1 if self.worst else 1 - self.stroke * (1 - track),
                 count,
             )
             self.modeled_ms += delay
@@ -208,7 +213,14 @@ def byte_span(tiles: list[Tile]) -> tuple[int, int]:
 
 
 class Reader:
-    def __init__(self, folder: Path, direct=False, simulation="none", read_from=None):
+    def __init__(
+        self,
+        folder: Path,
+        direct=False,
+        simulation="none",
+        read_from=None,
+        stroke_percent=None,
+    ):
         manifest, self.index = load_manifest(folder)
         self.folder = folder.resolve()
         self.batch = None
@@ -217,6 +229,14 @@ class Reader:
         if simulation != "none" and simulation.removesuffix("-worst") not in PROFILES:
             raise ValueError("Unknown drive profile")
         self.simulation = simulation
+        self.stroke_percent = stroke_percent
+        self.simulation_label = simulation
+        if stroke_percent is not None:
+            if simulation == "none" or not 0 < stroke_percent <= 100:
+                raise ValueError(
+                    "Use --stroke-percent above 0 and up to 100 with --simulate"
+                )
+            self.simulation_label += f" ({stroke_percent:g}% stroke)"
         self.direct = direct
         self.read_from = read_from
         if read_from not in (None, "primary", "mirror"):
@@ -244,6 +264,7 @@ class Reader:
                         direct,
                         simulation,
                         self.index.layout.max_block_bytes,
+                        1 if stroke_percent is None else stroke_percent / 100,
                     )
                 )
             self.resources = stack.pop_all()
@@ -352,7 +373,7 @@ class Reader:
 
     def stats(self):
         return {
-            "simulation": self.simulation,
+            "simulation": self.simulation_label,
             "direct": self.direct,
             "devices": self.devices,
             "topology": self.topology,

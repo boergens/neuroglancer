@@ -179,6 +179,7 @@ async def benchmark(args):
             direct=args.direct,
             simulation=args.simulate,
             read_from=args.read_from,
+            stroke_percent=args.stroke_percent,
         )
         stack.callback(reader.close)
         reader.enable_batches(args.engine)
@@ -311,6 +312,7 @@ async def benchmark(args):
             "topology": reader.topology,
             "independent_hdds_reported": reader.independent_hdds,
             "simulation": reader.simulation,
+            "stroke_percent": reader.stroke_percent,
             "direct": reader.direct,
             "seed": args.seed,
             "zoom": args.zoom,

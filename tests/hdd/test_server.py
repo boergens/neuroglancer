@@ -52,6 +52,21 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         self.http = AsyncHTTPClient(force_instance=True)
         self.addCleanup(self.http.close)
 
+    def test_limit_simulated_head_travel(self):
+        for bad in (0, -1, 101, float("nan")):
+            with self.assertRaisesRegex(ValueError, "stroke-percent"):
+                Reader(self.root, simulation="7200", stroke_percent=bad)
+        with self.assertRaisesRegex(ValueError, "simulate"):
+            Reader(self.root, stroke_percent=2)
+        reader = Reader(self.root, simulation="7200-worst", stroke_percent=4)
+        self.addCleanup(reader.close)
+        expected = (1 + 17 * 0.2) + 60000 / 7200 + 4096 / 108000
+        self.assertAlmostEqual(
+            reader.disks[0].modeled_time(4096, 4096) * 1000, expected
+        )
+        self.assertEqual(reader.stats()["simulation"], "7200-worst (4% stroke)")
+        self.assertFalse(reader.independent_hdds)
+
     async def connect(self):
         conn = await websocket_connect(
             HTTPRequest(

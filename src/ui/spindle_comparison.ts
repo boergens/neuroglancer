@@ -176,7 +176,7 @@ export class SpindleComparison {
               " ms to spare."
             : " All " +
               tried +
-              " layouts miss the target or exceed capacity. Showing the fastest that fits.");
+              " layouts miss the target or exceed capacity. Showing an example that fits.");
         choices = options.map(({ block, tile }) => [block, tile]);
       } else {
         const existing = choices.find(([b]) => blockArgument(b) === active);

@@ -60,7 +60,15 @@ try {
   assert(Number(await plan.getByLabel("Display Hz").inputValue()) > 0);
   await profile.selectOption("capacity");
   assert.match(await plan.locator("h3").textContent(), /Target out of reach/);
+  await plan.getByLabel("Estimate short stroking").check();
+  assert.match(
+    await plan.locator("article").textContent(),
+    /Short-stroke estimate/,
+  );
+  await plan.getByLabel("Minimum seek").fill("30");
+  assert.match(await plan.locator("article").textContent(), /full seek time/);
   await profile.selectOption("fast");
+  assert(await plan.getByLabel("Minimum seek").isHidden());
   assert.match(await plan.locator("h3").textContent(), /spindle/);
   await inputs.nth(0).fill("0");
   assert.match(await plan.locator("article").textContent(), /positive/i);

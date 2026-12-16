@@ -73,6 +73,17 @@
   font-size: 21px;
   cursor: pointer;
 }
+.neuroglancer-spindle-plan header {
+  position: sticky;
+  top: -20px;
+  margin: -20px -20px 0;
+  padding: 14px 20px 8px;
+  background: #1b1e22;
+  z-index: 1;
+}
+.neuroglancer-spindle-plan article > small {
+  display: block;
+}
 .neuroglancer-spindle-plan article {
   margin: 14px 0;
   padding: 14px;
@@ -134,6 +145,26 @@
 .neuroglancer-spindle-plan .measure {
   margin-bottom: 14px;
   font-size: 12px;
+}
+.neuroglancer-spindle-plan .stroke {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  margin: 0 0 12px;
+  flex-wrap: wrap;
+}
+.neuroglancer-spindle-plan .stroke input {
+  display: inline-block;
+  width: 70px;
+  vertical-align: middle;
+  margin: 0 4px;
+}
+.neuroglancer-spindle-plan .stroke input[type="checkbox"] {
+  width: auto;
+  margin-left: 0;
+}
+.neuroglancer-spindle-plan .stroke small {
+  flex: 1 1 220px;
 }
 .neuroglancer-spindle-plan .measure button {
   cursor: pointer;

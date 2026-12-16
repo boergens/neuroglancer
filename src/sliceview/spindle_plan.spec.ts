@@ -19,6 +19,65 @@ function panel(plane: Plane, width = 1920, height = 1080): PanelSize {
 const three = (["xy", "xz", "yz"] as Plane[]).map((p) => panel(p, 960, 540));
 
 describe("independent spindle planning", () => {
+  it("can limit head motion to the occupied fraction of a dedicated drive", () => {
+    const hardware = { ...capacityDrives, nearSeekMs: 1 };
+    const xy = compareBlockOptions(blockOptions(size, [panel("xy")], hardware));
+    expect(xy[0]).toMatchObject({
+      grid: [1, 7],
+      block: ["full", 256],
+      spindles: 7,
+      onTime: true,
+    });
+    expect(xy[0].latencyMs).toBeCloseTo(28.83, 2);
+    const plan = spindlePlan(size, three, ["full", 384], 128, hardware, [1, 2]);
+    expect(plan.recommended).toMatchObject({
+      spindles: 9,
+      maxBytes: 381188186112,
+    });
+    expect(plan.recommended!.seekMs).toBeCloseTo(3.474, 3);
+    expect(plan.recommended!.latencyMs).toBeCloseTo(28.47, 2);
+    expect(driveTest(plan)?.description).toContain("2.12%");
+    expect(plan.installed!.onTime).toBe(false);
+    expect(plan.installed!.seekMs).toBeGreaterThan(plan.recommended!.seekMs);
+    expect(() =>
+      spindlePlan(size, three, 768, 256, { ...hardware, nearSeekMs: 19 }),
+    ).toThrow(/full seek/);
+    const equal = spindlePlan(size, three, 768, 256, {
+      ...hardware,
+      nearSeekMs: 18,
+    });
+    expect(equal.recommended).toEqual(
+      spindlePlan(size, three, 768, 256, capacityDrives).recommended,
+    );
+  });
+  it("can allocate additional drives just to limit travel in both layouts", () => {
+    for (const block of [["full", 256] as ["full", number], 896]) {
+      const hardware = { ...capacityDrives, nearSeekMs: 1 };
+      const volume: Size = [20000, 20000, 20000];
+      const p = spindlePlan(volume, [panel("xy")], block, 128, hardware);
+      expect(p.recommended?.onTime).toBe(true);
+      expect(p.recommended!.spindles).toBeGreaterThan(p.blockCount);
+      expect(p.recommended!.spindles).toBeGreaterThan(p.capacityFloor);
+      const cap = typeof block === "number" ? 64 : 1;
+      for (let x = 1; x <= cap; x++) {
+        for (
+          let y = 1;
+          y <= (cap === 1 ? 4096 : 64) && x * y < p.recommended!.spindles;
+          y++
+        ) {
+          const installed = spindlePlan(
+            volume,
+            [panel("xy")],
+            block,
+            128,
+            hardware,
+            [x, y],
+          ).installed!;
+          expect(installed.fits && installed.onTime).toBe(false);
+        }
+      }
+    }
+  });
   it("translates the timing target into a disk budget and a reproducible probe", () => {
     const fast = spindlePlan(size, three, 768, 256, fastDrives);
     expect(driveTest(fast)?.command).toContain(
