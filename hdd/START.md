@@ -20,6 +20,8 @@ For a browser-only visit, install `hdd/requirements.txt` instead and omit `--nat
 
 ## Plan your installation
 
+Open `spindles.html` directly in a browser. It needs no installation or running server. Set the volume dimensions, layout, refresh rate and drive assumptions. Select a drive count to see its timing estimate, required space and packer command. On the actual machine, replace the example mount paths with independent disks.
+
 Open [the local guide](hdd/README.md) at **Size the array**. The earlier source-build steps are already done. Use the **HDD** dialog to compare layouts at your display resolution and drive speeds. A 30 ms result is a hardware target. The built-in tests stop at GPU completion and exclude display refresh and scanout.
 
 The optional terminal planner uses Node 24. The browser benchmarks also need `npm install` and `npx playwright install chromium` in this folder. For the TypeScript source, build instructions and full unit tests, see [the fork](https://github.com/boergens/neuroglancer/tree/instant-access). The archive's source revision is recorded in `REVISION`.

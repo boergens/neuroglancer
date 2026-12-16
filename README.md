@@ -7,7 +7,7 @@ The goal is a complete image within 30 ms. For the shortest path, choose **HDD â
 Try the planner with Node 24, even before installing dependencies.
 
 ```sh
-node hdd/plan.mjs --size 10000x10000x10000 --views xy,xz,yz --panel 960x540
+node hdd/plan.mjs --size 10000x10000x10000 --views xy,xz,yz --panel 960x540 --optimize
 ```
 
 Build the viewer and open a small generated volume on Linux or macOS. Open the local URL printed by the last command.
@@ -23,6 +23,8 @@ python -m hdd serve build/demo --native
 ```
 
 For browser-only use, install `hdd/requirements.txt` and omit `--native`. The local server binds to loopback. Linux users can add `--direct` to bypass the OS file cache when supported.
+
+After `npm ci`, run `python3 hdd/bundle.py --calculator-only spindles.html` to build an offline calculator. Open the HTML file directly to compare block layouts, change the drive assumptions and copy the pack command.
 
 ## Neuroglancer: Web-based volumetric data visualization
 

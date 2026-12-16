@@ -11,6 +11,31 @@ ROOT = Path(__file__).resolve().parents[1]
 PREFIX = "neuroglancer-hdd/"
 
 
+def calculator():
+    """One file, with the same TypeScript estimator as the toolbar and CLI."""
+    source = ROOT / "hdd" / "calculator"
+    script = subprocess.check_output(
+        [
+            "node",
+            "-e",
+            'require("esbuild").buildSync({entryPoints:["hdd/calculator/app.ts"],'
+            'bundle:true,target:"es2022",minify:true,legalComments:"none"});',
+        ],
+        cwd=ROOT,
+    ).decode()
+    html = (source / "index.html").read_text()
+    html = html.replace(
+        '<link rel="stylesheet" href="style.css" />',
+        "<style>" + (source / "style.css").read_text() + "</style>",
+    ).replace(
+        '<script type="module" src="./app.ts"></script>',
+        "<script>" + script + "</script>",
+    )
+    if 'src="./app.ts"' in html or 'href="style.css"' in html:
+        raise ValueError("Failed to inline the calculator resources")
+    return html
+
+
 def bundle(output):
     client = ROOT / "dist" / "client"
     if not (client / "index.html").is_file():
@@ -37,6 +62,7 @@ def bundle(output):
     revision = subprocess.check_output(
         ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
     ).strip()
+    page = calculator()
     with ZipFile(output, "x") as archive:
 
         def add(name, data):
@@ -45,6 +71,7 @@ def bundle(output):
             archive.writestr(info, data, compress_type=ZIP_DEFLATED, compresslevel=7)
 
         add("START.md", (ROOT / "hdd/START.md").read_bytes())
+        add("spindles.html", page)
         add("REVISION", revision + "\n")
         add("package.json", json.dumps(package, indent=2) + "\n")
         for path in sorted(files):
@@ -54,4 +81,15 @@ def bundle(output):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
-    bundle(parser.parse_args().output)
+    parser.add_argument(
+        "--calculator-only",
+        action="store_true",
+        help="Create a standalone HTML drive calculator",
+    )
+    args = parser.parse_args()
+    if args.calculator_only:
+        page = calculator()
+        with args.output.open("x", encoding="utf-8") as f:
+            f.write(page)
+    else:
+        bundle(args.output)

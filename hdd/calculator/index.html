@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Spindle calculator · Neuroglancer</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <header>
+      <svg
+        viewBox="0 0 32 32"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        width="32"
+        height="32"
+        aria-hidden="true"
+      >
+        <circle cx="16" cy="16" r="14" />
+        <circle cx="16" cy="16" r="4" />
+        <path d="M6 16A10 10 0 0 1 16 6M26 16A10 10 0 0 1 16 26M16 16L28 7" />
+      </svg>
+      <b>Neuroglancer</b> <span>Local sections</span>
+      <a
+        href="https://github.com/boergens/neuroglancer/blob/instant-access/hdd/README.md"
+        target="_blank"
+        rel="noreferrer"
+        >Setup &amp; measurements ↗</a
+      >
+    </header>
+    <main>
+      <h1>How many hard drives?</h1>
+      <p class="intro">
+        Estimate the spindles needed for random jumps through an 8-bit, 20 nm
+        volume. All calculations run locally.
+      </p>
+      <div class="layout">
+        <form>
+          <fieldset>
+            <legend>Volume in voxels</legend>
+            <div class="trio">
+              <label
+                >X<input
+                  name="x"
+                  type="number"
+                  required
+                  min="1"
+                  max="16777216"
+                  value="10000"
+              /></label>
+              <label
+                >Y<input
+                  name="y"
+                  type="number"
+                  required
+                  min="1"
+                  max="16777216"
+                  value="10000"
+              /></label>
+              <label
+                >Z<input
+                  name="z"
+                  type="number"
+                  required
+                  min="1"
+                  max="16777216"
+                  value="10000"
+              /></label>
+            </div>
+            <small id="volume"></small>
+          </fieldset>
+          <fieldset>
+            <legend>Display</legend>
+            <label
+              >Sections
+              <select name="layout">
+                <option value="three">XY, XZ, YZ in one window</option>
+                <option value="xy">XY fullscreen</option>
+                <option value="xz">XZ fullscreen</option>
+                <option value="yz">YZ fullscreen</option>
+                <option value="full">XY, XZ, YZ on separate displays</option>
+              </select>
+            </label>
+            <div class="trio">
+              <label
+                >Width (px)<input
+                  name="width"
+                  type="number"
+                  required
+                  min="2"
+                  max="16384"
+                  value="1920"
+              /></label>
+              <label
+                >Height (px)<input
+                  name="height"
+                  type="number"
+                  required
+                  min="2"
+                  max="16384"
+                  value="1080"
+              /></label>
+              <label
+                >Refresh (Hz)<input
+                  name="refreshHz"
+                  type="number"
+                  step="any"
+                  required
+                  min="1"
+                  value="240"
+              /></label>
+            </div>
+          </fieldset>
+          <fieldset>
+            <legend>Drive assumptions</legend>
+            <label
+              >Profile
+              <select name="profile">
+                <option value="fast">15,000 RPM · 0.9 TB</option>
+                <option value="capacity">7,200 RPM · 18 TB</option>
+                <option value="custom">Custom</option>
+              </select>
+            </label>
+            <div class="pair">
+              <label
+                >Target (ms)<input
+                  name="targetMs"
+                  type="number"
+                  step="any"
+                  required
+                  min="0.01"
+                  value="30"
+              /></label>
+              <label
+                >Viewer time (ms)<input
+                  name="softwareMs"
+                  type="number"
+                  step="any"
+                  required
+                  min="0.01"
+                  value="7"
+              /></label>
+            </div>
+            <label class="toggle"
+              ><input type="checkbox" name="mirror" /> Read two copies in
+              parallel</label
+            >
+            <details>
+              <summary>Disk and controller settings</summary>
+              <div class="pair" id="hardware">
+                <label
+                  >Usable TB / drive<input
+                    name="driveTB"
+                    type="number"
+                    required
+                    step="any"
+                    min="0.000001"
+                    value="0.9"
+                /></label>
+                <label
+                  >RPM<input
+                    name="rpm"
+                    type="number"
+                    required
+                    min="1"
+                    value="15000"
+                /></label>
+                <label
+                  >Full seek (ms)<input
+                    name="seekMs"
+                    type="number"
+                    required
+                    step="any"
+                    min="0.01"
+                    value="7"
+                /></label>
+                <label
+                  >Min. MB/s / drive<input
+                    name="rateMB"
+                    type="number"
+                    required
+                    step="any"
+                    min="0.01"
+                    value="210"
+                /></label>
+                <label
+                  >Controller GB/s<input
+                    name="controllerGB"
+                    type="number"
+                    required
+                    step="any"
+                    min="0.01"
+                    value="8"
+                /></label>
+                <label
+                  >Tile side (px)
+                  <select name="tile">
+                    <option value="">128 or 256</option>
+                    <option>256</option>
+                    <option>128</option>
+                  </select>
+                </label>
+              </div>
+            </details>
+          </fieldset>
+          <button type="reset">Reset example</button>
+        </form>
+        <section>
+          <p id="status" role="status">Calculating layouts…</p>
+          <div id="results" hidden>
+            <article>
+              <div class="headline" aria-live="polite">
+                <div><b id="count"></b><span id="unit">spindles</span></div>
+                <div><b id="time"></b><span>ms modeled</span></div>
+              </div>
+              <p id="margin"></p>
+              <p id="assembly"></p>
+              <div id="bar" aria-hidden="true"></div>
+              <ul id="parts"></ul>
+              <div id="storage" class="trio">
+                <div><span>Packed size</span><b></b></div>
+                <div><span>Fullest drive</span><b></b></div>
+                <div><span>Peak reads / drive</span><b></b></div>
+              </div>
+            </article>
+            <article>
+              <h2>Choose a layout</h2>
+              <p id="comparison"></p>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Drives</th>
+                      <th>Grid / view</th>
+                      <th>Block</th>
+                      <th>Tile</th>
+                      <th>Time</th>
+                    </tr>
+                  </thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+              <div class="command">
+                <h2>Pack this volume</h2>
+                <button id="copy" type="button">Copy command</button>
+              </div>
+              <pre><code></code></pre>
+              <small
+                >Use Bash and adjust the paths. Each mount directory must point
+                to a separate physical drive.</small
+              >
+            </article>
+          </div>
+          <aside>
+            <strong>Before buying disks</strong>
+            <p id="assumptions"></p>
+            Seek times are assumptions. This estimate allows one refresh
+            interval. Queued reads, retries and display scanout can add delay.
+            Measure on the actual array with <b>HDD → Time 48 jumps</b>.
+          </aside>
+        </section>
+      </div>
+    </main>
+    <script type="module" src="./app.ts"></script>
+  </body>
+</html>

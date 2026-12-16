@@ -48,6 +48,8 @@ For the microscopy example, install `tensorstore` in the same environment, run `
 
 ## Size the array
 
+The portable zip includes **spindles.html**. Open it in a browser to size an array before importing a dataset. To build just this file from the repository, run `npm ci` then `python3 hdd/bundle.py --calculator-only spindles.html`. It uses the same planner as Neuroglancer, works offline and needs no local server. Click a drive count to see the matching packer command. Test the controls with `node tests/hdd/calculator.mjs spindles.html` after installing Playwright Chromium.
+
 Click **HDD** on a visible 3D uint8 image, including an ordinary Precomputed source. For unpacked images the result assumes conversion to this format. The count changes with panel dimensions, resolution target, view axes and volume size. Plan for the largest layout you will use. Three sections in the four-panel layout use roughly half the window width and height each.
 
 Use **Measure browser Hz** to replace the 240 Hz assumption with the median browser frame rate over 32 refresh intervals. A compositor or power-saving mode can limit this rate. For fullscreen OpenGL, enter the physical display mode manually.

@@ -1,0 +1,282 @@
+// SPDX-License-Identifier: Apache-2.0
+
+import type {
+  BlockOption,
+  Hardware,
+  Plane,
+  Size,
+} from "../../src/sliceview/spindle_plan.js";
+import {
+  blockArgument,
+  blockOptions,
+  capacityDrives,
+  compareBlockOptions,
+  fastDrives,
+  spindlePlan,
+} from "../../src/sliceview/spindle_plan.js";
+
+const form = document.querySelector("form")!;
+const id = (key: string) => document.getElementById(key)!;
+const field = (name: string) =>
+  form.elements.namedItem(name) as HTMLInputElement;
+const value = (name: string) => Number(field(name).value);
+const results = id("results");
+const status = id("status");
+const code = document.querySelector("code")!;
+const copy = id("copy");
+const diskFields = [
+  "driveTB",
+  "rpm",
+  "seekMs",
+  "rateMB",
+  "controllerGB",
+] as const;
+
+function capacity(bytes: number) {
+  const k = Math.min(6, Math.floor(Math.log10(bytes) / 3));
+  const label = ["B", "KB", "MB", "GB", "TB", "PB", "EB"][k];
+  return Number((bytes / 1000 ** k).toPrecision(4)) + " " + label;
+}
+
+function diskPaths(first: number, count: number) {
+  const num = (n: number) => String(n).padStart(2, "0");
+  return (
+    "/mnt/disk" +
+    (count === 1
+      ? num(first)
+      : "{" + num(first) + ".." + num(first + count - 1) + "}")
+  );
+}
+
+let generation = 0;
+async function update() {
+  const current = ++generation;
+  results.hidden = true;
+  status.hidden = false;
+  if (!form.checkValidity()) {
+    status.textContent =
+      "Check the highlighted values. Volume dimensions must be integers between 1 and 16,777,216.";
+    id("volume").textContent = "";
+    return;
+  }
+  status.textContent = "Calculating layouts…";
+  const size: Size = [value("x"), value("y"), value("z")];
+  id("volume").textContent =
+    capacity(size[0] * size[1] * size[2]) +
+    " raw · " +
+    size.map((v) => v / 50).join(" × ") +
+    " µm";
+  const layout = field("layout").value;
+  const views: Plane[] =
+    layout === "three" || layout === "full"
+      ? ["xy", "xz", "yz"]
+      : [layout as Plane];
+  const divisor = layout === "three" ? 2 : 1;
+  const width = Math.ceil(value("width") / divisor);
+  const height = Math.ceil(value("height") / divisor);
+  const panels = views.map((plane) => ({
+    plane,
+    width,
+    height,
+    renderScaleTarget: 1,
+  }));
+  const hardware: Hardware = { ...fastDrives };
+  for (const key of Object.keys(hardware) as (keyof Hardware)[])
+    hardware[key] = value(key);
+  const copies = field("mirror").checked ? 2 : 1;
+  const tiles = value("tile") ? [value("tile")] : [256, 128];
+  const candidates: BlockOption[] = [];
+  let tried = 0;
+  let start = performance.now();
+  for (const item of blockOptions(size, panels, hardware, copies, tiles)) {
+    ++tried;
+    if (item) candidates.push(item);
+    if (performance.now() - start > 15) {
+      await new Promise<number>((resolve) => requestAnimationFrame(resolve));
+      if (current !== generation) return;
+      start = performance.now();
+    }
+  }
+  const choices = compareBlockOptions(candidates);
+  const {
+    seekMs,
+    rateMB,
+    controllerGB,
+    refreshHz,
+    driveTB,
+    rpm,
+    targetMs,
+    softwareMs,
+  } = hardware;
+  id("assumptions").textContent =
+    rpm.toLocaleString("en-US") +
+    " RPM, " +
+    driveTB +
+    " usable TB, " +
+    seekMs +
+    " ms full seek, " +
+    rateMB +
+    " MB/s per drive and " +
+    controllerGB +
+    " GB/s shared.";
+  if (!choices.length) {
+    status.textContent =
+      "No tested layout fits the available capacity and viewport. Check the volume, tile size and space per drive.";
+    return;
+  }
+  const first = choices[0];
+  const floor = seekMs + 60000 / rpm + softwareMs + 1000 / refreshHz;
+  id("comparison").textContent = first.onTime
+    ? "Of " +
+      tried +
+      " layouts, the smallest array meeting the target uses " +
+      first.spindles +
+      " " +
+      (first.spindles === 1 ? "drive." : "drives.") +
+      (choices.length > 1
+        ? " Select another row to trade more drives for time."
+        : "")
+    : "None of the " +
+      tried +
+      " layouts meets the target. The fastest that fits is shown." +
+      (floor >= targetMs
+        ? " Even before transfer, one seek, rotation, viewer and refresh use " +
+          floor.toFixed(2) +
+          " ms."
+        : "");
+  const rows = document.querySelector("tbody")!;
+  rows.replaceChildren();
+  const continuation = " \\\n  ";
+  function choose(item: BlockOption, tr: HTMLTableRowElement) {
+    const { block, tile, spindles, grid, latencyMs, maxBytes, onTime } = item;
+    const plan = spindlePlan(
+      size,
+      panels,
+      block,
+      tile,
+      hardware,
+      undefined,
+      copies,
+    );
+    const rec = plan.recommended!;
+    for (const row of rows.rows)
+      row.setAttribute("aria-selected", String(row === tr));
+    id("count").textContent = onTime ? String(spindles) : "Out of reach";
+    id("unit").textContent = onTime
+      ? spindles === 1
+        ? "spindle"
+        : "spindles"
+      : "";
+    id("time").textContent = latencyMs.toFixed(2);
+    results.classList.toggle("over", !onTime);
+    const delta = Math.abs(targetMs - latencyMs).toFixed(2);
+    id("margin").textContent = onTime
+      ? delta + " ms of margin to the " + targetMs + " ms target."
+      : "Even " +
+        spindles +
+        " drives miss the " +
+        targetMs +
+        " ms target by " +
+        delta +
+        " ms.";
+    id("assembly").textContent =
+      views.join(", ").toUpperCase() +
+      " at " +
+      width +
+      " × " +
+      height +
+      " px per panel. Use a " +
+      grid.join(" × ") +
+      " grid of " +
+      (copies === 2 ? "drive pairs" : "independent drives") +
+      " per view. ";
+    const costs: [string, number, string][] = [
+      ["Seek + rotation", plan.positioningMs * rec.rounds, "#68d9c3"],
+      ["Transfer", rec.transferMs, "#88a7fb"],
+      ["Viewer", softwareMs, "#d1a9ff"],
+      ["Refresh", 1000 / refreshHz, "#e5c481"],
+    ];
+    const bar = id("bar"),
+      parts = id("parts");
+    bar.replaceChildren();
+    parts.replaceChildren();
+    for (const [label, duration, color] of costs) {
+      const segment = document.createElement("i");
+      const line = document.createElement("li");
+      segment.style.flexGrow = String(duration);
+      segment.style.setProperty("--color", color);
+      line.style.setProperty("--color", color);
+      line.textContent = label + " " + duration.toFixed(2) + " ms";
+      bar.append(segment);
+      parts.append(line);
+    }
+    const storage = [
+      capacity(plan.packedBytes + 4096 * spindles),
+      capacity(maxBytes),
+      String(rec.rounds),
+    ];
+    id("storage")
+      .querySelectorAll("b")
+      .forEach((b, i) => (b.textContent = storage[i]));
+    const drives = spindles / copies;
+    code.textContent =
+      "python -m hdd pack input.npy volume-hdd --voxel-nm 20 --views " +
+      views.join(",") +
+      continuation +
+      "--grid " +
+      grid.join("x") +
+      " --block " +
+      blockArgument(block) +
+      " --tile " +
+      tile +
+      continuation +
+      "--drives " +
+      diskPaths(1, drives) +
+      (copies === 2 ? " --mirror-drives " + diskPaths(drives + 1, drives) : "");
+    copy.textContent = "Copy command";
+  }
+  for (const item of choices) {
+    const tr = rows.insertRow();
+    tr.onclick = () => choose(item, tr);
+    const button = document.createElement("button");
+    button.textContent = String(item.spindles);
+    button.setAttribute("aria-label", "Plan for " + item.spindles + " drives");
+    tr.insertCell().append(button);
+    tr.insertCell().textContent = item.grid.join(" × ");
+    tr.insertCell().textContent = Array.isArray(item.block)
+      ? item.block.join("×")
+      : item.block + "²";
+    tr.insertCell().textContent = item.tile + "²";
+    tr.insertCell().textContent = item.latencyMs.toFixed(2) + " ms";
+  }
+  choose(first, rows.rows[0]);
+  results.hidden = false;
+  status.hidden = true;
+}
+
+form.onsubmit = (event) => event.preventDefault();
+form.oninput = (event) => {
+  const name = (event.target as HTMLInputElement).name;
+  if (name === "profile") {
+    const profile = field("profile").value;
+    if (profile !== "custom") {
+      const settings = profile === "fast" ? fastDrives : capacityDrives;
+      for (const key of diskFields) field(key).value = String(settings[key]);
+    } else form.querySelector("details")!.open = true;
+  } else if (diskFields.some((k) => k === name)) {
+    field("profile").value = "custom";
+  }
+  void update();
+};
+// The browser restores default input values after dispatching the reset event.
+form.onreset = () => requestAnimationFrame(() => void update());
+copy.onclick = async () => {
+  try {
+    await navigator.clipboard.writeText(code.textContent!);
+    copy.textContent = "Copied";
+  } catch {
+    window.getSelection()?.selectAllChildren(code);
+    copy.textContent = "Selected for copying";
+  }
+};
+void update();
