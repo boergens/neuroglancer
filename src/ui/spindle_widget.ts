@@ -21,6 +21,7 @@ import {
   isBand,
   panelAxes,
   pyramid,
+  simulatedSpan,
   spindlePlan,
   viewerBudgets,
 } from "#src/sliceview/spindle_plan.js";
@@ -142,6 +143,7 @@ function showPlacement(
   article: HTMLElement,
   disk: DiskLayout,
   plan: ReturnType<typeof spindlePlan>,
+  fixedSpanBytes?: number,
 ) {
   const p = disk.placement;
   if (!p) return false;
@@ -149,7 +151,7 @@ function showPlacement(
   const unknown = p.unknown > 0;
   const span =
     plan.probe?.spanBytes ??
-    (plan.shortStroke ? installed!.maxBytes : undefined);
+    (plan.shortStroke ? installed!.maxBytes : fixedSpanBytes);
   const wide = span !== undefined && p.maxSpanBytes > span;
   const larger = p.breaks > 0 && p.guardBytes && maxReadBytes > p.readBytes;
   const risk = !!(unknown || wide || larger || p.uncovered);
@@ -218,6 +220,13 @@ const controls: [HardwareField, string][] = [
   ["refreshHz", "Display Hz"],
 ];
 
+const driveFields = new Set<HardwareField>([
+  "driveTB",
+  "rpm",
+  "seekMs",
+  "rateMB",
+]);
+
 /** A per-volume estimate that is recomputed on layout or layer changes. */
 export class SpindleWidget extends RefCounted {
   readonly jump: SectionJump;
@@ -228,6 +237,7 @@ export class SpindleWidget extends RefCounted {
   private drive = new DriveProbeInput(() => this.render());
   private profile = document.createElement("select");
   private shortStroke = document.createElement("input");
+  private simulationNote = document.createElement("small");
   private scanout = document.createElement("input");
   private near = document.createElement("input");
   private data: Volume[] = [];
@@ -313,6 +323,7 @@ export class SpindleWidget extends RefCounted {
     profile.add(new Option("15,000 RPM SAS", "fast"));
     profile.add(new Option("7,200 RPM HDD", "capacity"));
     profile.add(new Option("Custom", "custom"));
+    const simulated = new Option("Simulated span", "simulated");
     dialog.querySelector(".profile")!.append(profile);
     for (const [key, label] of controls) {
       const l = document.createElement("label");
@@ -326,8 +337,10 @@ export class SpindleWidget extends RefCounted {
       this.inputs.set(key, input);
       dialog.querySelector(".settings")!.append(l);
       this.registerEventListener(input, "input", () => {
-        this.userProfile = true;
-        profile.value = "custom";
+        if (driveFields.has(key)) {
+          this.userProfile = true;
+          profile.value = "custom";
+        }
         this.render();
       });
     }
@@ -350,7 +363,7 @@ export class SpindleWidget extends RefCounted {
     const scan = document.createElement("label");
     this.scanout.type = "checkbox";
     scan.append(this.scanout, " Add one interval for scanout");
-    stroke.append(scan, toggle, seek, explanation);
+    stroke.append(scan, toggle, seek, explanation, this.simulationNote);
     stroke.after(this.drive.element);
     this.registerEventListener(stroke, "input", (event) => {
       if (event.target !== this.scanout) {
@@ -360,14 +373,19 @@ export class SpindleWidget extends RefCounted {
       seek.hidden = explanation.hidden = !shortStroke.checked;
       this.render();
     });
-    this.registerEventListener(profile, "change", () => {
-      this.userProfile = true;
-      if (profile.value === "custom") return;
-      const hw = profile.value === "fast" ? fastDrives : capacityDrives;
-      near.value = hw === fastDrives ? "0.6" : "1";
+    const setDrives = (hw: Hardware) => {
+      near.value = hw.rpm === fastDrives.rpm ? "0.6" : "1";
       shortStroke.checked = false;
       seek.hidden = explanation.hidden = true;
-      for (const [k, input] of this.inputs) input.value = String(hw[k]);
+      for (const key of driveFields)
+        this.inputs.get(key)!.value = String(hw[key]);
+    };
+    let span: Hardware | undefined;
+    this.registerEventListener(profile, "change", () => {
+      this.userProfile = profile.value !== "simulated";
+      if (profile.value === "simulated" && span) setDrives(span);
+      else if (profile.value === "fast") setDrives(fastDrives);
+      else if (profile.value === "capacity") setDrives(capacityDrives);
       this.render();
     });
     const refresh = dialog.querySelector<HTMLButtonElement>(".refresh")!;
@@ -435,14 +453,23 @@ export class SpindleWidget extends RefCounted {
         } else {
           this.jump.update();
         }
+        const disk = volume?.disk;
+        simulated.remove();
+        span = undefined;
+        if (disk?.strokePercent !== undefined) {
+          span = simulatedSpan(disk.simulation, disk.strokePercent);
+          profile.add(simulated, 0);
+          this.simulationNote.textContent =
+            "Simulation uses " +
+            disk.strokePercent +
+            "% of each drive. Capacity and full seek apply to this fixed span. Choose a full drive profile to model a different span.";
+        }
         if (!this.userProfile) {
           const capacity = data.some((v) =>
             v.disk?.simulation.startsWith("7200"),
           );
-          profile.value = capacity ? "capacity" : "fast";
-          const hw = capacity ? capacityDrives : fastDrives;
-          near.value = capacity ? "1" : "0.6";
-          for (const [k, input] of this.inputs) input.value = String(hw[k]);
+          profile.value = span ? "simulated" : capacity ? "capacity" : "fast";
+          setDrives(span ?? (capacity ? capacityDrives : fastDrives));
         }
         this.render();
       }),
@@ -754,13 +781,12 @@ export class SpindleWidget extends RefCounted {
   private render() {
     const { element, data, output } = this;
     const measured = !!this.drive.value;
-    this.profile.disabled =
-      this.shortStroke.disabled =
-      this.near.disabled =
-        measured;
+    const fixedSpan = this.profile.value === "simulated";
+    this.simulationNote.hidden = measured || !fixedSpan;
+    this.profile.disabled = measured;
+    this.shortStroke.disabled = this.near.disabled = measured || fixedSpan;
     for (const [key, input] of this.inputs)
-      input.disabled =
-        measured && ["rpm", "seekMs", "rateMB", "driveTB"].includes(key);
+      input.disabled = measured && driveFields.has(key);
     this.benchmark.hidden = true;
     this.comparison.update();
     this.present.hidden = true;
@@ -972,7 +998,9 @@ export class SpindleWidget extends RefCounted {
         "small",
         costs.map(([l, t]) => l + " " + t.toFixed(1) + " ms").join("   ·   "),
       );
-      const probe = driveTest(plan)!;
+      const spanBytes =
+        fixedSpan && !measured ? Math.round(hw.driveTB * 1e12) : undefined;
+      const probe = driveTest(plan, spanBytes)!;
       line("p", probe.description);
       if (probe.command) {
         const details = document.createElement("details");
@@ -1077,7 +1105,7 @@ export class SpindleWidget extends RefCounted {
                   " MiB RAM budget.",
           );
         }
-        const placementRisk = showPlacement(article, disk, plan);
+        const placementRisk = showPlacement(article, disk, plan, spanBytes);
         advisory ||= problem || placementRisk;
       } else {
         line(

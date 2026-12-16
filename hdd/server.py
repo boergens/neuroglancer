@@ -90,6 +90,8 @@ class Info(LocalOnly, tornado.web.RequestHandler):
                 "native": self.settings["native"],
                 "diskBytes": self.reader.index.lengths,
             }
+            if self.reader.stroke_percent is not None:
+                info[FORMAT]["strokePercent"] = self.reader.stroke_percent
             if self.settings["overview_mib"]:
                 from .overview import overview_levels
 

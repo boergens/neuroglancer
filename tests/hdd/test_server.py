@@ -52,7 +52,7 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         self.http = AsyncHTTPClient(force_instance=True)
         self.addCleanup(self.http.close)
 
-    def test_limit_simulated_head_travel(self):
+    async def test_limit_simulated_head_travel(self):
         for bad in (0, -1, 101, float("nan")):
             with self.assertRaisesRegex(ValueError, "stroke-percent"):
                 Reader(self.root, simulation="7200", stroke_percent=bad)
@@ -65,6 +65,11 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
             reader.disks[0].modeled_time(4096, 4096) * 1000, expected
         )
         self.assertEqual(reader.stats()["simulation"], "7200-worst (4% stroke)")
+        server, url = listen(reader, self.root / "viewer")
+        self.addAsyncCleanup(server.close_all_connections)
+        self.addCleanup(server.stop)
+        response = await self.http.fetch(f"{url}volume/{reader.dataset_id}/info")
+        self.assertEqual(json.loads(response.body)[FORMAT]["strokePercent"], 4)
         self.assertFalse(reader.independent_hdds)
 
     async def connect(self):
@@ -96,6 +101,7 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(info[FORMAT]["grid"], [2, 1])
         self.assertEqual(info[FORMAT]["diskBytes"], self.reader.index.lengths)
         self.assertEqual(info[FORMAT]["simulation"], "15k-worst")
+        self.assertNotIn("strokePercent", info[FORMAT])
         self.assertNotIn("overview", info[FORMAT])
         self.assertNotIn("files", info[FORMAT])
         stock = self.base.replace("/volume/", "/stock/")

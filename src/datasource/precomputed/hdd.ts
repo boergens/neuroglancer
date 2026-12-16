@@ -18,6 +18,7 @@ export interface DiskLayout {
   native?: string;
   overview?: { budgetMiB: number; first: number; bytes: number };
   simulation: string;
+  strokePercent?: number;
   io: string;
   devices: number;
   copies: number;

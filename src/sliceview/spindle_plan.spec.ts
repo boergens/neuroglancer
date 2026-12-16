@@ -10,6 +10,7 @@ import {
   largestStripeBytes,
   optimizedLayouts,
   pyramid,
+  simulatedSpan,
   spindlePlan,
   viewerBudgets,
 } from "#src/sliceview/spindle_plan.js";
@@ -21,6 +22,26 @@ function panel(plane: Plane, width = 1920, height = 1080): PanelSize {
 const three = (["xy", "xz", "yz"] as Plane[]).map((p) => panel(p, 960, 540));
 
 describe("independent spindle planning", () => {
+  it("matches the fixed travel used for test packs without scaling seek twice", () => {
+    const hw = simulatedSpan("7200-worst (0.58% stroke)", 0.58);
+    expect(hw).toEqual({ ...capacityDrives, seekMs: 2.295, driveTB: 0.1044 });
+    expect(simulatedSpan("15k (25% stroke)", 25)).toEqual({
+      ...fastDrives,
+      seekMs: 3.8,
+      driveTB: 0.225,
+    });
+    expect(simulatedSpan("7200", 100)).toEqual(capacityDrives);
+    expect(() => simulatedSpan("15k", 101)).toThrow(/travel/);
+    const layouts = optimizedLayouts(size, [panel("xy")], {
+      ...hw,
+      displayIntervals: 2,
+    });
+    expect(compareBlockOptions([...layouts])[0]).toMatchObject({
+      spindles: 11,
+      onTime: true,
+    });
+  });
+
   it("includes narrow bands in the extended search and honors a fixed width", () => {
     const hw = { ...capacityDrives, nearSeekMs: 1, displayIntervals: 2 };
     const xy = [panel("xy")];

@@ -223,6 +223,8 @@ For the 1 TB example, using 18 TB drives with 1 ms minimum seek, 18 ms full seek
 
 Add `--include-scanout` for the last two rows. Percentages here round up to hundredths of a percent. These layouts use very little of each drive. On a 1 mm cube, the same one-interval search estimates 38 and 93 spindles respectively, within 0.1 ms of the target. Those cases use much larger fractions of each disk. Do not buy a system based on this extrapolation. Measure the proposed span on actual drives with the generated probe command and allow additional margin.
 
+To try a small test pack with the travel limit of a larger array, run `python -m hdd serve PACK --simulate 7200 --stroke-percent 0.58`. When this is the only visible image, **HDD** starts on **Simulated span**. It budgets the full 0.58% of 18 TB (104.4 GB and 2.295 ms seek), even if the pack is smaller. The suggested probe and audit commands use that span too. Select **7,200 RPM HDD** to restore full travel, then check **Estimate short stroking** to calculate the fraction from the actual volume size. Switching drive profiles keeps your target time, viewer budget, controller speed and refresh rate. Drive settings in the dialog change the estimate only. To change the simulated delays restart the server with different options.
+
 ## Pack your own data
 
 Use a new output directory. Keep the input immutable. Use the packer options printed by the planner. For the nine-spindle band example, mount one independent filesystem per HDD and supply existing directories in order. This Bash example assumes `/mnt/disk01` through `/mnt/disk09`.
@@ -432,6 +434,8 @@ An additional stress test forced every drive to wait the longest simulated seek 
 |  7,200 |  1.28% | 15 three panels |        29.993 |                 0 |
 
 The 15,000 storage jumps and their RAM replays passed 8,100,000 pixel checks. Storage counters matched 47,543,943,168 bytes. There were 1,022 guard reads, zero known splits and at most one read per stripe. A separate check of the packer used `tests/hdd/verify_demo.py --count 512 --direct` on each volume.
+
+**Allow for GPU contention.** I repeated the near-transition test while the shared GPU was busy. The 15,000 RPM runs used full travel and the 7,200 RPM runs used the limited spans above. Each of the four layouts had 300 jumps with variable seek and rotation delays and 300 with maximum delays. All 2,400 used one read per active drive and passed their RAM comparisons. With both display intervals, **7 of 1,200** variable-delay jumps and **128 of 1,200** maximum-delay jumps missed 30 ms. The worst total was 37.08 ms. On the seven-drive layout the measured viewer overhead reached 10.92 ms, well above the planner's 7 ms default. Measure with your usual workload running before sizing the array.
 
 To reproduce the first row, create an XY demo with `--size 6144x4096x512 --views xy --grid 1x7 --block fullx246 --tile 82`, put the stripe files on separate disks, then run
 

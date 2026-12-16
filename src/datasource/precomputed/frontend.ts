@@ -817,6 +817,15 @@ async function getVolumeDataSource(
         };
       }),
       simulation: verifyString(disk.simulation),
+      strokePercent: verifyOptionalObjectProperty(
+        disk,
+        "strokePercent",
+        (raw) => {
+          const percent = verifyFinitePositiveFloat(raw);
+          if (percent > 100) throw new Error("Simulated travel exceeds 100%");
+          return percent;
+        },
+      ),
       io: verifyString(disk.io),
       devices: verifyPositiveInt(disk.devices),
       copies: disk.copies === 2 ? 2 : 1,

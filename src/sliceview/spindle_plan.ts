@@ -107,6 +107,26 @@ export const capacityDrives: Hardware = {
   driveTB: 18,
 };
 
+/** Match a fixed simulated travel limit in hdd/reader.py. The entire
+ * reserved span is charged even when a smaller pack is used for testing.
+ * The layout-dependent nearSeekMs model is a separate alternative.
+ */
+export function simulatedSpan(simulation: string, percent: number) {
+  if (!(percent > 0 && percent <= 100))
+    throw new Error("Choose simulated travel above 0 and up to 100 percent.");
+  const capacity = simulation.startsWith("7200");
+  const hw = capacity ? capacityDrives : fastDrives;
+  // Work in microseconds so e.g. a 25% span at 15k RPM rounds to 3800.
+  const near = capacity ? 1000 : 600;
+  const share = percent / 100;
+  const seek = near + (hw.seekMs * 1000 - near) * Math.sqrt(share);
+  return {
+    ...hw,
+    driveTB: Number((hw.driveTB * share).toPrecision(12)),
+    seekMs: Math.ceil(seek) / 1000,
+  };
+}
+
 function align(n: number) {
   return Math.ceil(n / 4096) * 4096;
 }
@@ -432,7 +452,10 @@ export function spindlePlan(
 }
 
 /** Translate the timing model into a read-only test on a candidate drive. */
-export function driveTest(plan: ReturnType<typeof spindlePlan>) {
+export function driveTest(
+  plan: ReturnType<typeof spindlePlan>,
+  fixedSpanBytes = 0,
+) {
   const grid = plan.recommended;
   if (!grid) return;
   const budget = Math.floor(grid.readBudgetMs * 1000) / 1000;
@@ -473,7 +496,7 @@ export function driveTest(plan: ReturnType<typeof spindlePlan>) {
         seek +
         " ms."
       : " The modeled transfer and rotation leave no time for a seek.");
-  const span = Math.max(grid.maxBytes, 20 * plan.maxReadBytes);
+  const span = Math.max(grid.maxBytes, 20 * plan.maxReadBytes, fixedSpanBytes);
   const command =
     "python -m hdd probe /path/to/existing-file --read-bytes " +
     plan.maxReadBytes +

@@ -100,6 +100,36 @@ try {
   const scanout = plan.getByLabel("Add one interval for scanout");
   const profile = plan.getByLabel("Drive profile");
   const initialProfile = await profile.inputValue();
+  if (process.env.NG_HDD_TEST_STROKE) {
+    const travel = Number(process.env.NG_HDD_TEST_STROKE);
+    assert.equal(initialProfile, "simulated");
+    const rpm = Number(await plan.getByLabel("RPM").inputValue());
+    const expected = rpm === 7200 ? 18 : 0.9;
+    const near = rpm === 7200 ? 1 : 0.6;
+    const seek =
+      near + ((rpm === 7200 ? 18 : 7) - near) * Math.sqrt(travel / 100);
+    const limit = Number(await plan.getByLabel("Usable TB").inputValue());
+    assert(Math.abs(limit - (expected * travel) / 100) < 1e-10);
+    assert.equal(
+      Number(await plan.getByLabel("Full seek").inputValue()),
+      Math.ceil(Number((seek * 1000).toPrecision(12))) / 1000,
+    );
+    assert(await plan.getByLabel("Estimate short stroking").isDisabled());
+    const bytes = Math.round(limit * 1e12);
+    assert(
+      (await probe.locator("code").textContent()).includes(
+        "--span-bytes " + bytes,
+      ),
+    );
+    assert(
+      (await placement.locator("code").first().textContent()).includes(
+        "--max-span-bytes " + bytes,
+      ),
+    );
+    assert(
+      await plan.getByText("Simulation uses", { exact: false }).isVisible(),
+    );
+  }
   await scanout.check();
   assert.equal(await profile.inputValue(), initialProfile);
   assert.match(
@@ -136,9 +166,12 @@ try {
     () =>
       !document.querySelector(".neuroglancer-spindle-plan .refresh").disabled,
   );
-  assert.equal(await profile.inputValue(), "custom");
-  assert(Number(await plan.getByLabel("Display Hz").inputValue()) > 0);
+  assert.equal(await profile.inputValue(), initialProfile);
+  const hz = await plan.getByLabel("Display Hz").inputValue();
+  assert(Number(hz) > 0);
   await profile.selectOption("capacity");
+  assert.equal(await plan.getByLabel("Display Hz").inputValue(), hz);
+  await plan.getByLabel("Display Hz").fill("240");
   assert.match(await plan.locator("h3").textContent(), /Target out of reach/);
   await plan.getByLabel("Estimate short stroking").check();
   assert.match(
