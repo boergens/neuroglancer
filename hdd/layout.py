@@ -259,6 +259,7 @@ class Index:
         self.lengths = [ALIGNMENT] * layout.disks  # one header per file
         nx, ny = layout.grid
         w, h = layout.block_shape
+        self._tile_geometry = w, h, layout.tile_size, layout.tile_height
         for size in self.sizes:
             stripes = []
             for view in layout.views:
@@ -294,23 +295,22 @@ class Index:
             disk = view_index * nx * ny + y * nx + x
         return self.stripes[level][disk].block(disk, col, row, plane)
 
-    def tile(self, level: int, view_index: int, position: XYZ) -> Tile:
+    def tile(self, level: int, view_index: int, position: XYZ, lookup=None) -> Tile:
         """Resolve a validated chunk grid position to a bounded byte span."""
         if not 0 <= level < len(self.sizes) or not 0 <= view_index < len(
             self.layout.views
         ):
             raise ValueError("Unknown scale or view")
         u, v, n = AXES[self.layout.views[view_index]]
-        bw, bh = self.layout.block_shape
-        t = self.layout.tile_size
-        x, y, z = position[u] * t, position[v] * self.layout.tile_height, position[n]
+        bw, bh, t, th = self._tile_geometry
+        x, y, z = position[u] * t, position[v] * th, position[n]
         size = self.sizes[level]
         if not (0 <= x < size[u] and 0 <= y < size[v] and 0 <= z < size[n]):
             raise ValueError("Outside the volume")
         bx, tx = divmod(x, bw)
         by, ty = divmod(y, bh)
-        block = self.block(level, view_index, bx, by, z)
-        w, h = min(t, block.width - tx), min(self.layout.tile_height, block.height - ty)
+        block = (lookup or self.block)(level, view_index, bx, by, z)
+        w, h = min(t, block.width - tx), min(th, block.height - ty)
         return Tile(block, ty * block.width + tx * h, w * h)
 
     def bounds(self, panel_width: int, panel_height: int) -> dict:

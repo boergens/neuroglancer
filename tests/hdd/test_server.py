@@ -14,7 +14,7 @@ import numpy as np
 from tornado.httpclient import AsyncHTTPClient, HTTPRequest
 from tornado.websocket import websocket_connect
 
-from hdd.layout import FORMAT, Layout
+from hdd.layout import FORMAT, MAX_PENDING, Layout
 from hdd.pack import pack
 from hdd.reader import Reader
 from hdd.server import listen, requests
@@ -222,6 +222,47 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
             self.assertGreater(stats["modeled_ms"][i], 11)
             self.assertGreaterEqual(stats["service_ms"][i], stats["modeled_ms"][i])
 
+    async def test_binary_tiles_share_blocks(self):
+        conn = await self.connect()
+        idx = self.reader.index
+        with patch.object(idx, "block", wraps=idx.block) as lookup:
+            await conn.write_message(
+                struct.pack("<I", 0)
+                + struct.pack("<IBBIII", 1, 0, 0, 0, 0, 2)
+                + struct.pack("<IBBIII", 0xFFFFFFFF, 0, 0, 1, 1, 2),
+                binary=True,
+            )
+            data = parse(await asyncio.wait_for(conn.read_message(), 3))
+            self.assertEqual(data[1], self.volume[2, :64, :64].tobytes())
+            self.assertEqual(data[0xFFFFFFFF], self.volume[2, 64:128, 64:128].tobytes())
+            self.assertEqual(lookup.call_count, 1)
+            await conn.write_message(
+                struct.pack("<IIBBIII", 0, 1, 0, 0, 0, 1, 2), binary=True
+            )
+            data = parse(await asyncio.wait_for(conn.read_message(), 3))
+            self.assertEqual(data[1], self.volume[2, 64:128, :64].tobytes())
+            self.assertEqual(lookup.call_count, 2)
+
+    async def test_reject_invalid_binary_before_io(self):
+        valid = struct.pack("<IBBIII", 17, 0, 0, 0, 1, 2)
+        header = struct.pack("<I", 0)
+        for invalid in (
+            b"",
+            header[:3],
+            struct.pack("<I", 1),
+            struct.pack("<I", 0xFFFFFFFF),
+            header + valid[:-1],
+            header + valid * 2,
+            header + valid * (MAX_PENDING + 1),
+            header + struct.pack("<IBBIII", 12, 0, 0, 0, 0, 1 << 24),
+            header + struct.pack("<IBBIII", 12, 0, 3, 0, 0, 2),
+        ):
+            conn = await self.connect()
+            await conn.write_message(invalid, binary=True)
+            self.assertIsNone(await asyncio.wait_for(conn.read_message(), 3))
+            self.assertEqual(conn.close_code, 1008)
+        self.assertEqual(sum(self.reader.stats()["reads"]), 0)
+
     async def test_cancel_part_and_all_of_block(self):
         conn = await self.connect()
         started = asyncio.Event()
@@ -238,7 +279,10 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
             {"read": [[1, 0, 0, 0, 0, 1], [2, 0, 0, 1, 0, 1], [3, 0, 0, 2, 0, 1]]}
         )
         await asyncio.wait_for(started.wait(), 3)
-        conn.write_message({"cancel": [1, 3], "read": [[4, 0, 0, 2, 0, 2]]})
+        conn.write_message(
+            struct.pack("<III", 2, 1, 3) + struct.pack("<IBBIII", 4, 0, 0, 2, 0, 2),
+            binary=True,
+        )
         # The new batch reached the server before we release the I/O.
         started.clear()
         await asyncio.wait_for(started.wait(), 3)

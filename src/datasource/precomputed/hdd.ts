@@ -90,6 +90,31 @@ interface Request {
   sent: boolean;
 }
 
+// A little-endian cancel count and IDs followed by 18-byte read records.
+// The pack has up to 24 scale steps and three orthogonal views. The
+// remaining four fields need the full uint32 range. See hdd/server.py.
+function requestFrame(read: number[][], cancel: number[]) {
+  let i = 4;
+  const frame = new DataView(
+    new ArrayBuffer(i + cancel.length * 4 + read.length * 18),
+  );
+  frame.setUint32(0, cancel.length, true);
+  for (const id of cancel) {
+    frame.setUint32(i, id, true);
+    i += 4;
+  }
+  for (const [id, level, view, x, y, z] of read) {
+    frame.setUint32(i, id, true);
+    frame.setUint8(i + 4, level);
+    frame.setUint8(i + 5, view);
+    frame.setUint32(i + 6, x, true);
+    frame.setUint32(i + 10, y, true);
+    frame.setUint32(i + 14, z, true);
+    i += 18;
+  }
+  return frame.buffer;
+}
+
 /** One shared connection for the scales and panels of a local volume. */
 export class DiskConnection extends RefCounted {
   private socket: WebSocket | undefined;
@@ -191,8 +216,7 @@ export class DiskConnection extends RefCounted {
       request.sent = true;
     }
     if (!read.length && !this.cancel.length) return;
-    const batch = { read, cancel: this.cancel };
-    this.socket.send(JSON.stringify(batch));
+    this.socket.send(requestFrame(read, this.cancel));
     this.cancel.length = 0;
   }
 

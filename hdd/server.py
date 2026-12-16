@@ -10,6 +10,7 @@ import sys
 import urllib.parse
 from collections import defaultdict
 from dataclasses import asdict
+from functools import cache
 from pathlib import Path
 
 import tornado.httpserver
@@ -23,6 +24,8 @@ from .reader import Reader
 from .sections import Camera
 
 LOG = logging.getLogger(__name__)
+# Cancel count, cancelled IDs, then records of (id, level, view, x, y, z).
+READ = struct.Struct("<IBBIII")
 
 
 class LocalOnly:
@@ -226,14 +229,36 @@ class PrecomputedTile(LocalOnly, tornado.web.RequestHandler):
         raise tornado.web.HTTPError(404)
 
 
+def binary_requests(message):
+    if len(message) < 4:
+        raise ValueError("Missing cancellation count")
+    n = struct.unpack_from("<I", message)[0]
+    offset = 4 + n * 4
+    size = len(message) - offset
+    if (
+        n > MAX_PENDING
+        or size < 0
+        or size > MAX_PENDING * READ.size
+        or size % READ.size
+    ):
+        raise ValueError("Invalid tile request length")
+    return struct.unpack_from(f"<{n}I", message, 4), list(
+        READ.iter_unpack(memoryview(message)[offset:])
+    )
+
+
 def requests(index, entries):
     """Group tiles into at most one read per physical plane block."""
     groups = defaultdict(list)
     if not isinstance(entries, list) or len(entries) > index.layout.batch_limit:
         raise ValueError("Invalid batch size")
     seen = set()
+    # Hundreds of tiles may share just a handful of blocks. Discard the
+    # address cache after this message, even if the connection stays open.
+    lookup = cache(index.block)
     for entry in entries:
-        if (
+        # Only the fixed-width binary decoder can supply tuples.
+        if not isinstance(entry, tuple) and (
             not isinstance(entry, list)
             or len(entry) != 6
             or not all(type(v) is int and 0 <= v <= 0xFFFFFFFF for v in entry)
@@ -243,7 +268,7 @@ def requests(index, entries):
         if key in seen:
             raise ValueError("Repeated id")
         seen.add(key)
-        tile = index.tile(level, view, (x, y, z))
+        tile = index.tile(level, view, (x, y, z), lookup)
         groups[tile.block].append((key, tile))
     return groups
 
@@ -255,16 +280,23 @@ class Tiles(LocalOnly, tornado.websocket.WebSocketHandler):
 
     def on_message(self, message):
         try:
-            msg = json.loads(message)
-            if not isinstance(msg, dict):
-                raise ValueError("Expected an object")
-            cancel = msg.get("cancel", [])
-            if (
-                not isinstance(cancel, list)
-                or len(cancel) > MAX_PENDING
-                or any(type(k) is not int or not 0 <= k <= 0xFFFFFFFF for k in cancel)
-            ):
-                raise ValueError("Invalid cancellation")
+            if isinstance(message, bytes):
+                cancel, entries = binary_requests(message)
+            else:
+                # Older clients use the original JSON request format.
+                msg = json.loads(message)
+                if not isinstance(msg, dict):
+                    raise ValueError("Expected an object")
+                cancel = msg.get("cancel", [])
+                if (
+                    not isinstance(cancel, list)
+                    or len(cancel) > MAX_PENDING
+                    or any(
+                        type(k) is not int or not 0 <= k <= 0xFFFFFFFF for k in cancel
+                    )
+                ):
+                    raise ValueError("Invalid cancellation")
+                entries = msg.get("read", [])
             for key in cancel:
                 job = self.pending.pop(key, None)
                 if job is not None:
@@ -272,7 +304,6 @@ class Tiles(LocalOnly, tornado.websocket.WebSocketHandler):
                     keys.remove(key)
                     if not keys:
                         task.cancel()
-            entries = msg.get("read", [])
             groups = requests(self.reader.index, entries)
             if len(self.pending) + len(
                 entries

@@ -59,7 +59,7 @@ describe("local disk transport", () => {
     }
   });
   it("batches one pass, cancels stale reads and ignores late results", async () => {
-    const send = vi.fn<(message: string) => void>();
+    const send = vi.fn<(message: ArrayBuffer) => void>();
     class MockWebSocket {
       static OPEN = 1;
       readyState = 1;
@@ -81,13 +81,23 @@ describe("local disk transport", () => {
       const b = disk.read(src, Float32Array.of(1, 1, 7), c2.signal);
       await Promise.resolve();
       expect(send).toHaveBeenCalledTimes(1);
-      expect(JSON.parse(send.mock.calls[0][0]).read).toEqual([
-        [1, 1, 0, 0, 1, 7],
-        [2, 1, 0, 1, 1, 7],
-      ]);
+      const first = new DataView(send.mock.calls[0][0]);
+      expect(first.byteLength).toBe(4 + 2 * 18);
+      expect(first.getUint32(0, true)).toBe(0);
+      for (let i = 0; i < 2; ++i) {
+        const at = 4 + i * 18;
+        expect(first.getUint32(at, true)).toBe(i + 1);
+        expect(first.getUint8(at + 4)).toBe(1);
+        expect(first.getUint8(at + 5)).toBe(0);
+        expect(first.getUint32(at + 6, true)).toBe(i);
+        expect(first.getUint32(at + 10, true)).toBe(1);
+        expect(first.getUint32(at + 14, true)).toBe(7);
+      }
       c1.abort();
       await expect(a).rejects.toMatchObject({ name: "AbortError" });
-      expect(JSON.parse(send.mock.calls[1][0]).cancel).toEqual([1]);
+      expect(new Uint8Array(send.mock.calls[1][0])).toEqual(
+        Uint8Array.of(1, 0, 0, 0, 1, 0, 0, 0),
+      );
       socket.onmessage({ data: frame(1, [3]).buffer });
       socket.onmessage({ data: frame(2, [4]).buffer });
       expect(new Uint8Array(await b)).toEqual(Uint8Array.of(4));
