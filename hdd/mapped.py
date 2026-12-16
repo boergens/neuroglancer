@@ -100,6 +100,15 @@ class Slot:
         gl.glDeleteBuffers(1, c.byref(self.handle))
 
 
+class Window:
+    """Page-aligned AIO destination within one shared texture buffer."""
+
+    def __init__(self, buffer, offset, size):
+        self.data = (c.c_ubyte * size).from_buffer(buffer.data, offset)
+        self.padding = buffer.padding + offset
+        self.use = buffer.use
+
+
 class MappedPool:
     """Allocate per visible region, independent of the number of spindles."""
 
@@ -108,6 +117,7 @@ class MappedPool:
         self.reader = reader
         self.gl = functions(ctx)
         self.slots = []
+        self.shared = None
         self.max_regions = 0
         self.key = None
         self.fence = None
@@ -131,7 +141,7 @@ class MappedPool:
             if status not in (ALREADY_SIGNALED, CONDITION_SATISFIED):
                 self.ctx.finish()
 
-    def prepare(self, index, views, screen):
+    def prepare(self, index, views, screen, *, group_above):
         self.wait()
         if self.key == (views, screen):
             return
@@ -151,10 +161,23 @@ class MappedPool:
             regions * (3 if self.reader.copies == 2 else 1),
             POOL_BYTES // (size + ALIGNMENT),
         )
-        if size + ALIGNMENT <= self.ctx.info["GL_MAX_TEXTURE_BUFFER_SIZE"]:
+        max_bytes = self.ctx.info["GL_MAX_TEXTURE_BUFFER_SIZE"]
+        if size + ALIGNMENT <= max_bytes:
             try:
-                for _ in range(count):
-                    self.slots.append(Slot(self.ctx, self.gl, size))
+                # Sharing a texture lets the GPU draw many small regions
+                # together. Keep separate slots for smaller batches and
+                # drivers with a more restrictive texture buffer limit.
+                if (
+                    min(regions, count // self.reader.copies) > group_above
+                    and count * size + ALIGNMENT <= max_bytes
+                ):
+                    self.shared = Slot(self.ctx, self.gl, count * size)
+                    self.slots = [
+                        Window(self.shared, i * size, size) for i in range(count)
+                    ]
+                else:
+                    for _ in range(count):
+                        self.slots.append(Slot(self.ctx, self.gl, size))
             except BaseException:
                 self.release()
                 raise
@@ -170,7 +193,12 @@ class MappedPool:
     def release(self):
         self.reader.drain_mirrors()
         self.wait()
-        while self.slots:
-            self.slots.pop().release()
+        if self.shared is not None:
+            self.slots.clear()
+            self.shared.release()
+            self.shared = None
+        else:
+            while self.slots:
+                self.slots.pop().release()
         self.max_regions = 0
         self.key = None

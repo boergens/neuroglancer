@@ -10,6 +10,7 @@ normal axis and the vertical axis. A window can seek into a band anywhere.
 """
 
 from dataclasses import dataclass
+from functools import cached_property
 from math import ceil
 from typing import NamedTuple
 
@@ -65,18 +66,20 @@ class Stripe:
         full, tail = divmod(self.width, self.block_width)
         return full * align(self.block_width * h) + align(tail * h)
 
+    @cached_property
+    def row_stride(self) -> int:
+        return self.row_bytes(self.block_height)
+
     @property
     def end(self) -> int:
         full, tail = divmod(self.height, self.block_height)
-        return self.base + self.depth * (
-            full * self.row_bytes(self.block_height) + self.row_bytes(tail)
-        )
+        return self.base + self.depth * (full * self.row_stride + self.row_bytes(tail))
 
     def block(self, disk: int, col: int, row: int, plane: int) -> Block:
         w, h = self.block_width, self.block_height
         width = min(w, self.width - col * w)
         height = min(h, self.height - row * h)
-        before = row * self.row_bytes(h) + col * align(w * height)
+        before = row * self.row_stride + col * align(w * height)
         offset = self.base + before * self.depth + plane * align(width * height)
         return Block(disk, offset, width, height)
 
@@ -254,6 +257,7 @@ class Index:
 
     def __init__(self, layout: Layout):
         self.layout = layout
+        self.bands = layout.bands
         self.sizes = list(layout.levels())
         self.stripes: list[list[Stripe | BandStripe]] = []
         self.lengths = [ALIGNMENT] * layout.disks  # one header per file
@@ -286,7 +290,7 @@ class Index:
 
     def block(self, level: int, view_index: int, bx: int, by: int, plane: int) -> Block:
         nx, ny = self.layout.grid
-        if self.layout.bands:
+        if self.bands:
             col, row = 0, by
             disk = view_index * ny + (plane - by) % ny
         else:

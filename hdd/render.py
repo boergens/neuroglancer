@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Upload packed sections without reformatting them on the CPU."""
 
+import struct
 import time
 from collections import Counter
 from contextlib import aclosing
@@ -25,6 +26,35 @@ void main() {
 }
 """
 
+# Nonoverlapping rectangles, with edges at integer framebuffer coordinates.
+# The uniform array uses 3 ivec4s per rectangle, or 768 components.
+BATCH_SIZE = 64
+BATCH_VERTEX = (
+    f"#version 330\n#define BATCH_SIZE {BATCH_SIZE}\n"
+    + """
+uniform ivec4 regions[3 * BATCH_SIZE];
+uniform vec2 screenSize;
+flat out ivec2 blockSize;
+flat out int skip;
+flat out int firstColumn;
+flat out int axisRow;
+flat out int transposed;
+void main() {
+  int i = gl_InstanceID * 3;
+  ivec4 bounds = regions[i];
+  ivec2 corner = ivec2(gl_VertexID & 1, gl_VertexID >> 1);
+  vec2 pixel = vec2(bounds.xy + corner * bounds.zw);
+  gl_Position = vec4(2.0 * pixel / screenSize - 1.0, 0.0, 1.0);
+  ivec4 block = regions[i+1];
+  blockSize = block.xy;
+  skip = block.z;
+  firstColumn = block.w;
+  axisRow = regions[i+2].x;
+  transposed = regions[i+2].y;
+}
+"""
+)
+
 # Resolve the on-disk tile layout in the fragment shader. Coordinates are
 # relative to this block so precision at the far end of a large volume is
 # independent of absolute position.
@@ -34,13 +64,18 @@ uniform usamplerBuffer pixels;
 #else
 uniform usampler2D pixels;
 #endif
+#ifdef BATCH
+#define REGION flat in
+#else
+#define REGION uniform
+#endif
 uniform ivec2 tileSize;
-uniform ivec2 blockSize;
-uniform int skip;
-uniform int firstColumn;
+REGION ivec2 blockSize;
+REGION int skip;
+REGION int firstColumn;
 uniform isampler2D addresses;
-uniform int axisRow;
-uniform bool transposed;
+REGION int axisRow;
+REGION int transposed;
 out vec4 color;
 void main() {
   ivec2 screen = ivec2(gl_FragCoord.xy);
@@ -53,7 +88,7 @@ void main() {
      ? origin.y * blockSize.x + origin.x * size.y
      : (origin.x - firstColumn) * blockSize.y;
   offset -= skip;
-  offset += transposed ? delta.x * size.y + delta.y : delta.y * size.x + delta.x;
+  offset += transposed != 0 ? delta.x * size.y + delta.y : delta.y * size.x + delta.x;
 #ifdef MAPPED
   uint value = texelFetch(pixels, offset).r;
 #else
@@ -62,6 +97,57 @@ void main() {
   color = vec4(vec3(float(value) / 255.0), 1.0);
 }
 """
+
+
+class RegionBatch:
+    """Draw completed reads together when they share a mapped texture."""
+
+    record = struct.Struct("=10i8x")
+
+    def __init__(self, ctx, layout):
+        self.ctx = ctx
+        self.data = bytearray(self.record.size * BATCH_SIZE)
+        self.program = ctx.program(
+            vertex_shader=BATCH_VERTEX,
+            fragment_shader="#version 330\n#define MAPPED\n#define BATCH\n" + FRAGMENT,
+        )
+        self.program["pixels"].value = 0
+        self.program["addresses"].value = 1
+        self.program["tileSize"].value = layout.tile_size, layout.tile_height
+        self.vao = ctx.vertex_array(self.program, [])
+
+    def begin(self, texture, screen):
+        self.count = 0
+        texture.use()
+        self.program["screenSize"].value = screen
+
+    def add(self, region, skip, first):
+        self.record.pack_into(
+            self.data,
+            self.count * self.record.size,
+            *region.scissor,
+            region.block.width,
+            region.block.height,
+            skip,
+            first,
+            region.axis_row,
+            region.panel.view == "yz",
+        )
+        self.count += 1
+        if self.count == BATCH_SIZE:
+            self.flush()
+
+    def flush(self):
+        if self.count:
+            self.program["regions"].write(self.data)
+            self.vao.render(
+                mode=self.ctx.TRIANGLE_STRIP, vertices=4, instances=self.count
+            )
+            self.count = 0
+
+    def release(self):
+        self.vao.release()
+        self.program.release()
 
 
 class SectionRenderer:
@@ -73,12 +159,15 @@ class SectionRenderer:
         self.index = reader.index
         self.pool = None
         self.mapped = False
+        self.region_batch = None
         if mapped:
             from .mapped import MappedPool
 
             if not reader.batch:
                 raise ValueError("Mapped reads require --direct and Linux AIO")
             self.pool = MappedPool(ctx, reader)
+            if reader.batch.capacity > MAX_TEXTURES:
+                self.region_batch = RegionBatch(ctx, self.index.layout)
         self.programs = {}
         for use_buffer in [False, True] if mapped else [False]:
             prefix = "#version 330\n" + ("#define MAPPED\n" if use_buffer else "")
@@ -108,30 +197,35 @@ class SectionRenderer:
             tex.release()
         if self.pool:
             self.pool.release()
+        if self.region_batch:
+            self.region_batch.release()
         for program, vao in self.programs.values():
             vao.release()
             program.release()
 
-    def draw_region(self, slot, region: Region, skip):
-        ctx = self.ctx
-        if self.mapped:
-            self.pool.slots[slot].use()
-        else:
-            self.textures[slot].use(0)
-        ctx.scissor = region.scissor
-        uniforms, vao = self.programs[self.mapped]
-        uniforms["blockSize"].value = region.block.width, region.block.height
-        uniforms["axisRow"].value = region.axis_row
-        uniforms["transposed"].value = region.panel.view == "yz"
+    def draw_region(self, slot, region: Region, skip, batch):
+        first = -1
         if self.index.layout.bands:
             # Band offsets can exceed 32 bits. Address the window relative
             # to the tile column containing its first aligned byte.
             tile = self.index.layout.tile_size
             first = skip // region.block.height // tile * tile
-            uniforms["firstColumn"].value = first
             skip -= first * region.block.height
         if self.mapped:
             skip -= self.pool.slots[slot].padding
+            if batch:
+                batch.add(region, skip, first)
+                return
+            self.pool.slots[slot].use()
+        else:
+            self.textures[slot].use(0)
+        self.ctx.scissor = region.scissor
+        uniforms, vao = self.programs[self.mapped]
+        uniforms["blockSize"].value = region.block.width, region.block.height
+        uniforms["axisRow"].value = region.axis_row
+        uniforms["transposed"].value = region.panel.view == "yz"
+        if first >= 0:
+            uniforms["firstColumn"].value = first
         uniforms["skip"].value = skip
         vao.render(vertices=3)
 
@@ -153,7 +247,9 @@ class SectionRenderer:
             if self.pool.key != (camera.views, target.size):
                 # Changing the display geometry can replace the mapped pool.
                 self.resident.clear()
-            self.pool.prepare(self.index, camera.views, target.size)
+            self.pool.prepare(
+                self.index, camera.views, target.size, group_above=MAX_TEXTURES
+            )
         cached, missing = [], []
         next_frame = {}
         # When a large frame follows an ordinary upload, start it afresh.
@@ -188,6 +284,11 @@ class SectionRenderer:
         if slots is None:
             slots = list(range(MAX_TEXTURES))
         keep = self.mapped or fits_textures
+        batch = (
+            self.region_batch
+            if self.mapped and not fits_textures and self.pool.shared
+            else None
+        )
         counts = Counter(r.block.disk for r in missing)
         for _, (slot, _, _) in cached:
             slots.remove(slot)
@@ -235,8 +336,10 @@ class SectionRenderer:
             ctx.scissor = None
             ctx.disable(ctx.BLEND | ctx.DEPTH_TEST)
             target.clear(0, 0, 0, 1)
+            if batch:
+                batch.begin(self.pool.shared, target.size)
             for r, (slot, begin, _) in cached:
-                self.draw_region(slot, r, begin)
+                self.draw_region(slot, r, begin, batch)
 
         try:
             i = 0
@@ -257,7 +360,7 @@ class SectionRenderer:
                             viewport=(0, 0, ALIGNMENT, len(data) // ALIGNMENT),
                             alignment=1,
                         )
-                    self.draw_region(slot, region, region.start)
+                    self.draw_region(slot, region, region.start, batch)
                     if keep:
                         next_frame[region.block] = (
                             slot,
@@ -265,6 +368,8 @@ class SectionRenderer:
                             region.start + region.count,
                         )
                     i += 1
+                if batch:
+                    batch.flush()
         finally:
             if self.mapped:
                 # A failed or cancelled frame can also have pending draws.

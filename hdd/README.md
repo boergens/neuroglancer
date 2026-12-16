@@ -633,6 +633,28 @@ I tested the example on two NVMe devices with an NVIDIA L4 under load. The table
 
 All 8,000 frames passed their pixel checks. The kernel counted 22,361,014,272 bytes, exactly the scheduled amount. The image, paired RAM and available resident redraws passed 9,193,905 sampled pixel checks. The 15-read layout gave the fewest misses in this comparison. It used about 2.82 GB of written test ranges per trial across files with a combined logical size of 428.61 TB. Its median paired delay above CPU RAM was 12.59 ms. More concurrent reads shortened transfers but cost extra time to schedule and draw. Change or remove `--read-limit` to see that tradeoff on your hardware.
 
+#### Hundreds of simultaneous reads
+
+On a layout with many small blocks the viewer can spend more time scheduling reads and drawing rectangles than the planner allows. With `--mapped` the fullscreen renderer can now put multiple page-aligned destinations in a single OpenGL buffer. For more than 32 visible regions it draws up to 64 rectangles per call when the shared allocation fits. It still waits for every visible region before presenting the frame.
+
+I compared separate draws with grouped draws on a 1 mm cube using the sparse test above, two seeds (52418 and 13221), 72 jumps per workload and 312 logical drives. Both versions read at most 245 regions in these trials. Grouping reduced median time to GPU completion from 24.08 to 21.32 ms and p95 from 30.21 to 26.10 ms. With two 240 Hz display intervals the number missing 30 ms fell from 451 to 258 out of 576. The renderer also caches stripe row sizes and skips redundant tile calculations for single-tile blocks.
+
+I then tested the current renderer with seed 41213 and 125 jumps per workload. These are sparse 50,000³ files, three 960 × 540 panels and the same two NVMe devices. Median L4 utilization was 82–85%. The first eight rows use `--profile 7200 --near-seek-ms 1`, 18 TB per logical drive. Each row uses a fresh plan with its own `--refresh-hz` and optional `--read-limit`. The last row uses full travel and 0.9 TB per drive. Every plan assumes 7 ms of viewer time. The p95 column ends at GPU completion. The last two columns add two display intervals.
+
+|    RPM |  Hz | Read limit | Drives | Peak reads |      p95 | Max + display | Misses out of 500 |
+| -----: | --: | ---------: | -----: | ---------: | -------: | ------------: | ----------------: |
+|  7,200 | 240 |       none |    312 |        245 | 26.33 ms |      38.10 ms |               262 |
+|  7,200 | 240 |         39 |    348 |         39 | 22.88 ms |      34.61 ms |                75 |
+|  7,200 | 240 |         21 |    525 |         21 | 22.76 ms |      33.08 ms |                97 |
+|  7,200 | 240 |         15 |    861 |         15 | 22.79 ms |      35.86 ms |                70 |
+|  7,200 | 360 |       none |    126 |        105 | 25.59 ms |      36.95 ms |                78 |
+|  7,200 | 360 |         39 |    132 |         39 | 25.19 ms |      36.94 ms |                63 |
+|  7,200 | 360 |         21 |    168 |         21 | 24.99 ms |      33.30 ms |                47 |
+|  7,200 | 360 |         15 |    219 |         15 | 24.58 ms |      33.69 ms |                30 |
+| 15,000 | 240 |       none |    477 |         39 | 18.92 ms |      29.13 ms |                 0 |
+
+All 4,500 jumps passed the image checks, including the paired RAM and resident redraws (5,467,500 sampled pixels). The kernel counted 12,253,286,400 bytes, exactly the requested total. The 7,200 RPM estimates in this example leave almost no slack. Viewer time alone reached 12.07 ms at p95 for the 312-drive layout. Increasing the count without measuring the viewer can still leave many misses. A pass in a 500-jump simulation also cannot establish a worst-case bound on real hardware.
+
 ### How much margin do extra drives give?
 
 I tested the four band layouts above on a shared Linux host with one **NVMe** device, direct reads, simulated 15,000 RPM drive timings and an NVIDIA L4. XY used a 6144 × 4096 × 384 image, the three-view tests used 2304³ and both used a 1920 × 1080 offscreen target. Each row has 1,000 jumps. The mixed runs include edges and all scales. Peak runs force full seeks, full revolutions and inner-track speeds on **every** logical drive for each jump just below a scale change. Each drive issued at most one read per jump.

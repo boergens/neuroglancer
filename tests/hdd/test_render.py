@@ -320,6 +320,54 @@ class RenderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(wide["reused"], 0)
         self.assertEqual((await draw(416.25, 1, True))["reads"], 36)
 
+    async def test_instanced_yz_and_mirror_reuse(self):
+        # Non-square viewport, reversed horizontal axis and more than
+        # one group of draws. Each read may win from either destination.
+        try:
+            ctx = moderngl.create_standalone_context(backend="egl")
+        except Exception as exc:
+            self.skipTest("No EGL device: " + str(exc))
+        self.addCleanup(ctx.release)
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        layout = Layout((5, 205, 257), (10, 10), 16, 8, ("yz",))
+        data = np.random.default_rng(85).integers(
+            256, size=layout.size[::-1], dtype=np.uint8
+        )
+        pack(data, folder, layout, mirror_drives=[folder] * layout.disks)
+        reader = self.mapped_reader(ctx, folder)
+        renderer = SectionRenderer(ctx, reader, mapped=True)
+        self.addCleanup(renderer.release)
+        frames = []
+        for plane, shift, zoom in [
+            (2, 0, 1),
+            (2, 16, 1),
+            (2, 16, 0.34),
+            (2, 16, 1),
+            (1, 0, 1),
+            (1, 0, 1),
+            (3, 0, 1),
+            (3, 0, 1.31),
+            (0, 0, 1),
+        ]:
+            target = ctx.simple_framebuffer((127, 129))
+            self.addCleanup(target.release)
+            camera = Camera((plane + 0.5, 91.25, 127.25 + shift), zoom, layout.views)
+            row = await renderer.frame(camera, target, reuse=True, finish=False)
+            self.assertEqual(row["mapped"], zoom != 1.31)
+            frames.append((target, camera, row))
+        if ctx.info["GL_MAX_TEXTURE_BUFFER_SIZE"] >= 301 * 4096:
+            self.assertIsNotNone(renderer.pool.shared)
+        self.assertEqual(frames[0][2]["reads"], 72)
+        self.assertGreater(frames[1][2]["reused"], 60)
+        self.assertEqual(frames[5][2]["reused"], 72)
+        for target, camera, _ in frames:
+            pixels = np.frombuffer(target.read(components=1), dtype=np.uint8)
+            np.testing.assert_array_equal(
+                pixels.reshape(129, 127)[::-1],
+                reference(layout.size, [data], camera, *target.size),
+            )
+        self.assertEqual(ctx.error, "GL_NO_ERROR")
+
     async def test_mapped_mirrors_resize_and_fallback(self):
         await self.check_render(("full", 64), (1, 2), mapped=True, mirrored=True)
 

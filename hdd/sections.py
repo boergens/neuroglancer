@@ -173,6 +173,7 @@ def visible_regions(
     layout = index.layout
     bw, bh = layout.block_shape
     tile = layout.tile_size
+    single_tile = bw == bh == tile
     for i, panel in enumerate(panels(camera.views, width, height)):
         u, v, n = AXES[panel.view]
 
@@ -197,10 +198,15 @@ def visible_regions(
         for by, y0, y1, y, h in ys:
             for bx, x0, x1, x, w in xs:
                 block = index.block(level, view, bx, by, plane)
+                if single_tile:
+                    # The whole record is needed. Avoid resolving the same
+                    # tile twice on layouts with hundreds of small blocks.
+                    yield Region(panel, block, 0, block.stride, 2 * i, (x, y, w, h))
+                    continue
 
                 # Include all the intervening tiles in one continuous read.
                 def tile_range(tx, ty):
-                    if layout.bands:
+                    if index.bands:
                         # The first and last columns can be cropped to the
                         # actual texels displayed, down to the alignment limit.
                         col = tx // tile * tile
