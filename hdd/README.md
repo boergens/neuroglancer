@@ -605,6 +605,34 @@ Expand **Jumps by pyramid level** on a mixed-scale run to see slow jumps at each
 
 To build the tool separately, run `python3 hdd/bundle.py --latency-only latency.html` after `npm ci`. Run `node tests/hdd/latency.mjs latency.html` with Playwright Chromium installed to exercise import, comparison, saving and reopening.
 
+### Test the addresses of a large volume
+
+The [address test](../tests/hdd/address_test.py) exercises the **actual layout, file lengths and byte offsets** of a large plan on a machine too small to store the whole image. It generates a specific camera sequence and writes only the byte ranges that will be read. The contents are synthetic grayscale bytes. The program checks the planned read sizes, verifies there are no holes in the requested ranges, counts direct storage I/O and checks GPU pixels against the bytes from each read. It deletes the temporary files when finished.
+
+This is a software scaling test. The rest of each file is sparse. It cannot establish physical placement, head travel, achievable throughput on a real array or support for other positions in those temporary files. The timing report labels such a run **Sparse address test**. For hardware measurements use [a trial on real files](#test-a-layout-before-packing) or [the final pack](#check-an-actual-array-in-one-run).
+
+For example, try three views of a 1 mm cube at 20 nm (50,000³, 125 TB raw). Use Linux with EGL, libaio, mapped buffers and one or more scratch directories on filesystems supporting sparse files, `SEEK_HOLE` and direct reads. The test accepts one copy and the standard 15,000 or 7,200 RPM profiles. It simulates maximum seek, rotation and transfer delays over the planned span. Use a new JSON output name for each run.
+
+```bash
+node hdd/plan.mjs --size 50000x50000x50000 --views xy,xz,yz --panel 960x540 \
+  --optimize --read-limit 15 --json > large-plan.json
+PYTHONPATH=. python tests/hdd/address_test.py large-plan.json \
+  --count 250 --seed 6548 --scratch /tmp --output addresses.json
+```
+
+This runs 1,000 jumps across four workloads. The test needs about 3 GB of temporary data plus filesystem overhead for this example. The file descriptor limit must accommodate one file per logical spindle and the viewer. Increase the limit as needed on larger arrays.
+
+I tested the example on two NVMe devices with an NVIDIA L4 under load. The table compares two trials per layout, each with 1,000 jumps. The second pass used seed 6789 and reversed the order of the layouts. Median GPU utilization ranged from 85% to 87%. All plans had 477 logical drives for capacity. The peak reads column is the most reads issued for one jump, across all three panels. Times include GPU completion. The last two columns include two 240 Hz intervals as well.
+
+| Version                                                                 | Band × tile | Peak reads | Mapped frames |   Median |      p95 | Max + display | Misses out of 2,000 |
+| ----------------------------------------------------------------------- | ----------: | ---------: | ------------: | -------: | -------: | ------------: | ------------------: |
+| [32-slot limit](https://github.com/boergens/neuroglancer/tree/56ac0358) |     64 × 64 |         39 |           701 | 17.09 ms | 21.00 ms |      38.36 ms |                  63 |
+| [Byte limit](https://github.com/boergens/neuroglancer/tree/aad61201)    |     64 × 64 |         39 |         2,000 | 16.21 ms | 19.85 ms |      32.93 ms |                  21 |
+| Byte limit                                                              |    188 × 94 |         15 |         2,000 | 16.45 ms | 19.72 ms |      30.39 ms |                   4 |
+| Byte limit                                                              |    370 × 74 |          9 |         2,000 | 17.50 ms | 20.81 ms |      32.82 ms |                  28 |
+
+All 8,000 frames passed their pixel checks. The kernel counted 22,361,014,272 bytes, exactly the scheduled amount. The image, paired RAM and available resident redraws passed 9,193,905 sampled pixel checks. The 15-read layout gave the fewest misses in this comparison. It used about 2.82 GB of written test ranges per trial across files with a combined logical size of 428.61 TB. Its median paired delay above CPU RAM was 12.59 ms. More concurrent reads shortened transfers but cost extra time to schedule and draw. Change or remove `--read-limit` to see that tradeoff on your hardware.
+
 ### How much margin do extra drives give?
 
 I tested the four band layouts above on a shared Linux host with one **NVMe** device, direct reads, simulated 15,000 RPM drive timings and an NVIDIA L4. XY used a 6144 × 4096 × 384 image, the three-view tests used 2304³ and both used a 1920 × 1080 offscreen target. Each row has 1,000 jumps. The mixed runs include edges and all scales. Peak runs force full seeks, full revolutions and inner-track speeds on **every** logical drive for each jump just below a scale change. Each drive issued at most one read per jump.

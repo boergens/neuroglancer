@@ -42,6 +42,7 @@ try {
       {
         screen: [1920, 1080],
         simulation: "15k",
+        address_test: { filled_bytes: 1e9, volume_bytes: 1e12 },
         direct: true,
         count: 4,
         zoom: "suite",
@@ -84,6 +85,10 @@ try {
   assert.match(
     await page.locator("#conditions").textContent(),
     /Simulated 15,000 RPM/,
+  );
+  assert.match(
+    await page.locator("#conditions").textContent(),
+    /Sparse address test, only scheduled ranges written .* 7 test files/,
   );
   assert.match(await page.locator("#on-time").textContent(), /3 of 4/);
   assert.match(await page.locator("#difference").textContent(), /\+22.00 ms/);

@@ -33,6 +33,7 @@ interface Summary {
   stroke_percent?: number;
   direct?: boolean;
   trial_files?: boolean;
+  address_test?: { filled_bytes?: number; volume_bytes?: number };
   copies?: number;
   physical_files?: number;
   stripes?: number;
@@ -105,8 +106,12 @@ function hardware(s: Summary) {
   const t = s.io?.topology ?? s.topology;
   const stored = [
     direct ? "Direct I/O" : "Buffered or unknown I/O",
+    s.address_test ? "Sparse address test, only scheduled ranges written" : "",
     s.trial_files ? "Layout trial on existing files, no packed volume" : "",
-    files ? files + (s.trial_files ? " test files" : " pack files") : "",
+    files
+      ? files +
+        (s.trial_files || s.address_test ? " test files" : " pack files")
+      : "",
     t
       ? t.rotating +
         " rotating and " +
@@ -124,7 +129,7 @@ function hardware(s: Summary) {
     stored.push(s.disk.partialFirstFrames + " partial first frames");
   const simulated = !!sim && sim !== "none";
   let status =
-    physical && direct && accounted && !simulated
+    physical && direct && accounted && !simulated && !s.address_test
       ? "Independent HDDs reported by the OS"
       : "Physical HDD timing unverified";
   if (simulated) {
