@@ -6,6 +6,7 @@ import { Buffer } from "node:buffer";
 import process from "node:process";
 import { pathToFileURL } from "node:url";
 import { chromium } from "playwright";
+import { driveFixture } from "./probe-fixture.mjs";
 const [file, capture] = process.argv.slice(2);
 const browser = await chromium.launch();
 try {
@@ -27,6 +28,32 @@ try {
     assert.equal(await page.locator("#time").textContent(), time);
   };
   await check("6", "27.10");
+  const drive = page.locator(".drive-probe");
+  await drive.locator("summary").click();
+  const loadProbe = async (options, pattern) => {
+    await drive.locator("input").setInputFiles(driveFixture(options));
+    await drive.locator("p").filter({ hasText: pattern }).waitFor();
+  };
+  await loadProbe({}, /12\.000 ms/);
+  await check("9", "23.69");
+  assert(await input("profile").isDisabled());
+  assert.match(await page.locator("#budget").textContent(), /9 active drives/);
+  await loadProbe({ span: 120e9 }, /120000000000/);
+  await check("30", "23.54");
+  await loadProbe({ time: 20 }, /20\.000 ms/);
+  await check("Out of reach", "31.54");
+  await loadProbe({ read: 12288 }, /12288 bytes/);
+  await page
+    .locator("#status")
+    .filter({ hasText: "No layout fits the measured read size" })
+    .waitFor();
+  await loadProbe({ rotating: false }, /independent rotating/);
+  await check("6", "27.10");
+  await loadProbe({}, /12\.000 ms/);
+  await drive.getByRole("button", { name: "Use drive profile" }).click();
+  assert(await input("rpm").isEnabled());
+  await check("6", "27.10");
+  await drive.locator("summary").click();
   await input("scanout").check();
   await check("9", "28.85");
   assert.match(

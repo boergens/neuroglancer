@@ -38,6 +38,8 @@ Open `spindles.html` directly in a browser. It needs no installation or running 
 
 Open `latency.html` to inspect saved jump times. For example, record `python -m hdd benchmark demo --direct --verify --compare-ram --output jumps.json` on Linux with an EGL GPU, then choose **Add measurements** and select `jumps.json`. You can change the deadline and refresh rate without repeating the test. In `spindles.html`, expand **Use measured viewer time** and choose the same JSON file. **Use max** sizes your array with the slowest recorded viewer overhead. **Use p95** uses its 95th percentile.
 
+Choose **Use a measured HDD read time → Open drive test** to estimate from the saved `drive-test.json`. This uses the slowest measured round within the tested read size and file span. **Use drive profile** restores the manual settings. Check the full array on the actual computer before relying on the result.
+
 Open [the local guide](hdd/README.md) at **Size the array**. The earlier source-build steps are already done. Use the **HDD** dialog to compare layouts at your display resolution and drive speeds. A 30 ms result is a hardware target. The built-in tests stop at GPU completion and exclude display refresh and scanout.
 
 To test real disks, run the following on Linux with EGL, changing the pack, screen and refresh rate to match your installation. Add `--mapped` if you use it in the local window. Open the resulting file in `latency.html`. This runs 1,000 jumps in each of four workloads. It returns a failure status if the OS cannot confirm independent HDDs and storage reads, or a jump misses the budget including the two display intervals.

@@ -6,6 +6,7 @@ import console from "node:console";
 import process from "node:process";
 import { URL } from "node:url";
 import { chromium } from "playwright";
+import { driveFixture } from "./probe-fixture.mjs";
 
 const [url, screenshot] = process.argv.slice(2);
 if (new URL(url).hostname !== "127.0.0.1")
@@ -107,6 +108,28 @@ try {
   );
   await scanout.uncheck();
   await probe.locator("summary").click();
+  const drive = plan.locator(".drive-probe");
+  await drive.locator("summary").click();
+  await drive
+    .locator("input")
+    .setInputFiles(driveFixture({ read: 4 * 1024 * 1024 }));
+  await drive.locator("p").filter({ hasText: "12.000 ms" }).waitFor();
+  assert(await profile.isDisabled());
+  assert.match(
+    await plan.locator("article").textContent(),
+    /slowest tested read/,
+  );
+  await drive
+    .locator("input")
+    .setInputFiles(driveFixture({ read: 4 * 1024 * 1024, span: 120e9 }));
+  await drive.locator("p").filter({ hasText: "120000000000 bytes" }).waitFor();
+  assert.match(
+    await placement.locator("code").first().textContent(),
+    /--max-span-bytes 120000000000/,
+  );
+  await drive.getByRole("button", { name: "Use drive profile" }).click();
+  assert(await profile.isEnabled());
+  await drive.locator("summary").click();
   const inputs = plan.locator("input");
   await plan.getByRole("button", { name: "Measure browser Hz" }).click();
   await page.waitForFunction(

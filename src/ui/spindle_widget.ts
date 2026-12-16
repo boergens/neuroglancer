@@ -5,6 +5,7 @@ import type { DiskLayout } from "#src/datasource/precomputed/hdd.js";
 import { SliceViewPanel } from "#src/sliceview/panel.js";
 import type {
   Hardware,
+  HardwareField,
   PanelSize,
   Plane,
   Size,
@@ -26,6 +27,7 @@ import {
 import { SliceViewVolumeRenderLayer } from "#src/sliceview/volume/renderlayer.js";
 import { SpindleComparison } from "#src/ui/spindle_comparison.js";
 import { SectionJump } from "#src/ui/spindle_jump.js";
+import { DriveProbeInput } from "#src/ui/spindle_probe_input.js";
 import type { Sample } from "#src/ui/spindle_timing.js";
 import {
   measuredBandPlan,
@@ -145,7 +147,10 @@ function showPlacement(
   if (!p) return false;
   const { maxReadBytes, installed } = plan;
   const unknown = p.unknown > 0;
-  const wide = plan.shortStroke && p.maxSpanBytes > installed!.maxBytes;
+  const span =
+    plan.probe?.spanBytes ??
+    (plan.shortStroke ? installed!.maxBytes : undefined);
+  const wide = span !== undefined && p.maxSpanBytes > span;
   const larger = p.breaks > 0 && p.guardBytes && maxReadBytes > p.readBytes;
   const risk = !!(unknown || wide || larger || p.uncovered);
   const note = document.createElement("p");
@@ -153,7 +158,9 @@ function showPlacement(
   note.textContent = unknown
     ? "The OS could not verify placement of every file. A read could require extra seeks."
     : wide
-      ? "Files span more disk space than the short-stroke model allows. Check placement before relying on this estimate."
+      ? plan.probe
+        ? "The files extend beyond the tested disk span. Check placement or probe a larger span."
+        : "Files span more disk space than the short-stroke model allows. Check placement before relying on this estimate."
       : larger
         ? "This view can exceed the guarded read size. Check placement for this display."
         : p.uncovered
@@ -185,7 +192,7 @@ function showPlacement(
     "python -m hdd audit PACK --read-bytes " +
     maxReadBytes +
     " --require-contiguous" +
-    (plan.shortStroke ? " --max-span-bytes " + installed!.maxBytes : "");
+    (span === undefined ? "" : " --max-span-bytes " + span);
   details.append(title, text, command);
   if (p.uncovered && !p.guardBytes && !unknown) {
     const tip = document.createElement("p");
@@ -200,7 +207,7 @@ function showPlacement(
   return risk;
 }
 
-const controls: [keyof Hardware, string][] = [
+const controls: [HardwareField, string][] = [
   ["targetMs", "Target (ms)"],
   ["driveTB", "Usable TB / drive"],
   ["rpm", "RPM"],
@@ -217,7 +224,8 @@ export class SpindleWidget extends RefCounted {
   element = document.createElement("button");
   private dialog = document.createElement("dialog");
   private output = document.createElement("div");
-  private inputs = new Map<keyof Hardware, HTMLInputElement>();
+  private inputs = new Map<HardwareField, HTMLInputElement>();
+  private drive = new DriveProbeInput(() => this.render());
   private profile = document.createElement("select");
   private shortStroke = document.createElement("input");
   private scanout = document.createElement("input");
@@ -343,6 +351,7 @@ export class SpindleWidget extends RefCounted {
     this.scanout.type = "checkbox";
     scan.append(this.scanout, " Add one interval for scanout");
     stroke.append(scan, toggle, seek, explanation);
+    stroke.after(this.drive.element);
     this.registerEventListener(stroke, "input", (event) => {
       if (event.target !== this.scanout) {
         this.userProfile = true;
@@ -734,14 +743,24 @@ export class SpindleWidget extends RefCounted {
 
   private hardware() {
     const hw: Hardware = { ...fastDrives };
-    for (const [key, input] of this.inputs) hw[key] = input.valueAsNumber;
-    if (this.shortStroke.checked) hw.nearSeekMs = this.near.valueAsNumber;
+    for (const [key, input] of this.inputs)
+      if (!input.disabled) hw[key] = input.valueAsNumber;
+    if (this.drive.value) hw.probe = this.drive.value;
+    else if (this.shortStroke.checked) hw.nearSeekMs = this.near.valueAsNumber;
     if (this.scanout.checked) hw.displayIntervals = 2;
     return hw;
   }
 
   private render() {
     const { element, data, output } = this;
+    const measured = !!this.drive.value;
+    this.profile.disabled =
+      this.shortStroke.disabled =
+      this.near.disabled =
+        measured;
+    for (const [key, input] of this.inputs)
+      input.disabled =
+        measured && ["rpm", "seekMs", "rateMB", "driveTB"].includes(key);
     this.benchmark.hidden = true;
     this.comparison.update();
     this.present.hidden = true;
@@ -790,6 +809,28 @@ export class SpindleWidget extends RefCounted {
         ({ block, tile } = disk
           ? { block: disk.blockSize, tile: volume.tile }
           : initialLayout(size, panels, hw));
+        if (data.length === 1)
+          this.comparison.update({
+            size,
+            panels,
+            tile,
+            block,
+            hardware: hw,
+            copies,
+          });
+        if (
+          disk &&
+          data.length === 1 &&
+          panels.every((p) => disk.views.includes(p.plane))
+        ) {
+          this.benchmark.hidden = false;
+          this.present.hidden = !disk.native;
+          this.present.textContent =
+            disk.native === "fullscreen"
+              ? "Open fullscreen"
+              : "Open local window";
+          this.levels = pyramid(size, tile).length;
+        }
         plan = spindlePlan(size, panels, block, tile, hw, disk?.grid, copies);
       } catch (e) {
         line("p", (e as Error).message);
@@ -797,32 +838,12 @@ export class SpindleWidget extends RefCounted {
         continue;
       }
       const { recommended: rec, bestTime } = plan;
-      if (data.length === 1)
-        this.comparison.update({
-          size,
-          panels,
-          tile,
-          block,
-          hardware: hw,
-          copies,
-        });
-      if (
-        disk &&
-        data.length === 1 &&
-        panels.every((p) => disk.views.includes(p.plane))
-      ) {
-        this.benchmark.hidden = false;
-        this.present.hidden = !disk.native;
-        this.present.textContent =
-          disk.native === "fullscreen"
-            ? "Open fullscreen"
-            : "Open local window";
-        this.levels = plan.levels;
-      }
       if (!rec) {
         line(
           "p",
-          "No supported grid fits this volume and viewport. Increase the usable drive capacity or reduce the panel size.",
+          measured
+            ? "No grid fits within the tested span. Try a larger test file or another block size."
+            : "No supported grid fits this volume and viewport. Increase the usable drive capacity or reduce the panel size.",
         );
         warning = true;
         continue;
@@ -840,15 +861,17 @@ export class SpindleWidget extends RefCounted {
           "p",
           driveLabel +
             " for parallel reads. " +
-            (plan.shortStroke
-              ? "Even the largest supported grid models " +
-                bestTime.latencyMs.toFixed(1) +
-                " ms."
-              : "Even one round takes " +
-                bestTime.latencyMs.toFixed(1) +
-                " ms with these assumptions. Extra drives cannot shorten a full seek."),
+            (measured
+              ? "The measured read and remaining costs exceed the target."
+              : plan.shortStroke
+                ? "Even the largest supported grid models " +
+                  bestTime.latencyMs.toFixed(1) +
+                  " ms."
+                : "Even one round takes " +
+                  bestTime.latencyMs.toFixed(1) +
+                  " ms with these assumptions. Extra drives cannot shorten a full seek."),
         );
-        for (const smaller of [1024, 768, 512, 256]) {
+        for (const smaller of measured ? [] : [1024, 768, 512, 256]) {
           if (smaller >= Math.max(...blockShape(block)) || smaller % tile !== 0)
             continue;
           const alt = spindlePlan(
@@ -894,6 +917,13 @@ export class SpindleWidget extends RefCounted {
           " read" +
           (rec.rounds === 1 ? "" : "s") +
           " per drive. " +
+          (rec.activeDrives < drives
+            ? "Up to " +
+              rec.activeDrives +
+              " of the " +
+              drives +
+              " drives read on a single jump. "
+            : "") +
           bytes(plan.packedBytes + 4096 * drives) +
           " packed, " +
           bytes(rec.maxBytes) +
@@ -918,8 +948,11 @@ export class SpindleWidget extends RefCounted {
           (plan.capacityFloor === 1 ? " drive." : " drives."),
       );
       const costs = [
-        ["Seek + rotation", plan.positioningMs * rec.rounds],
-        ["Transfer", rec.transferMs],
+        [
+          measured ? "Drive test" : "Seek + rotation",
+          plan.positioningMs * rec.rounds,
+        ],
+        [measured ? "Extra traffic" : "Transfer", rec.transferMs],
         [
           this.scanout.checked
             ? "Viewer + refresh + scanout"
@@ -982,7 +1015,9 @@ export class SpindleWidget extends RefCounted {
             (topology.multiDevice ? " A stripe spans multiple drives." : "")
           : "";
         const installed = plan.installed!;
-        const tooLarge = Math.max(...disk.diskBytes) > hw.driveTB * 1e12;
+        const tooLarge =
+          Math.max(...disk.diskBytes) >
+          (hw.probe?.spanBytes ?? hw.driveTB * 1e12);
         const details =
           "Open pack uses " +
           disk.grid.join(" × ") +
@@ -1005,7 +1040,9 @@ export class SpindleWidget extends RefCounted {
           (shared ? " Shared devices can serialize reads." : "") +
           (missing ? " Repack to include the missing views." : "") +
           (tooLarge
-            ? " At least one stripe exceeds the chosen drive capacity."
+            ? measured
+              ? " At least one stripe exceeds the tested span."
+              : " At least one stripe exceeds the chosen drive capacity."
             : "") +
           (!missing && (installed.rounds > 1 || plan.shortStroke)
             ? " Up to " +

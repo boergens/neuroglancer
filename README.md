@@ -32,7 +32,7 @@ For browser-only use, install `hdd/requirements.txt` and omit `--native`. The lo
 
 After `npm ci`, run `python3 hdd/bundle.py --calculator-only spindles.html` to build an offline calculator. Open the HTML file directly to compare block layouts, change the drive assumptions and copy the pack command.
 
-With the array installed, [check all four workloads in one run](hdd/README.md#check-an-actual-array-in-one-run). The calculator can use your measured viewer time. The [offline timing report](hdd/README.md#inspect-recorded-jumps) breaks down the misses by workload and resolution level.
+[Test a drive before packing](hdd/README.md#screen-a-drive-before-packing), then choose **Use a measured HDD read time** in the calculator or HDD dialog. With the array installed, [check all four workloads in one run](hdd/README.md#check-an-actual-array-in-one-run). The calculator can also use your measured viewer time. The [offline timing report](hdd/README.md#inspect-recorded-jumps) breaks down the misses by workload and resolution level.
 
 ## Neuroglancer: Web-based volumetric data visualization
 

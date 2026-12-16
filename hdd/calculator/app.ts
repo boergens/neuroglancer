@@ -5,6 +5,7 @@ import { readTimings } from "./timing.js";
 import type {
   BlockOption,
   Hardware,
+  HardwareField,
   Plane,
   Size,
 } from "../../src/sliceview/spindle_plan.js";
@@ -21,6 +22,8 @@ import {
   spindlePlan,
   tileLabel,
 } from "../../src/sliceview/spindle_plan.js";
+import { probeSummary } from "../../src/sliceview/spindle_probe.js";
+import { DriveProbeInput } from "../../src/ui/spindle_probe_input.js";
 
 const form = document.querySelector("form")!;
 const id = (key: string) => document.getElementById(key)!;
@@ -61,11 +64,23 @@ function diskPaths(first: number, count: number) {
 }
 
 let generation = 0;
+const drive = new DriveProbeInput(() => void update());
+id("disk-settings").before(drive.element);
 async function update() {
   const current = ++generation;
   results.hidden = true;
   status.hidden = false;
-  const stroke = field("shortStroke").checked;
+  const measured = drive.value;
+  for (const key of [
+    "profile",
+    "driveTB",
+    "rpm",
+    "rateMB",
+    "seekMs",
+    "shortStroke",
+  ])
+    field(key).disabled = !!measured;
+  const stroke = !measured && field("shortStroke").checked;
   id("stroke").hidden = field("nearSeekMs").disabled = !stroke;
   if (!form.checkValidity()) {
     status.textContent =
@@ -96,8 +111,9 @@ async function update() {
     renderScaleTarget: 1,
   }));
   const hardware: Hardware = { ...fastDrives };
-  for (const key of Object.keys(hardware) as (keyof Hardware)[])
-    hardware[key] = value(key);
+  for (const key of Object.keys(hardware) as HardwareField[])
+    if (!field(key).disabled) hardware[key] = value(key);
+  if (measured) hardware.probe = measured;
   const scanout = field("scanout").checked;
   if (scanout) hardware.displayIntervals = 2;
   const displayMs = displayBudgetMs(hardware);
@@ -132,27 +148,32 @@ async function update() {
   const { seekMs, rateMB, controllerGB, driveTB, rpm, targetMs, softwareMs } =
     hardware;
   id("assumptions").textContent =
-    rpm.toLocaleString("en-US") +
-    " RPM, " +
-    driveTB +
-    " usable TB, " +
-    seekMs +
-    " ms full seek, " +
-    rateMB +
-    " MB/s per drive and " +
+    (measured
+      ? probeSummary(measured) + " "
+      : rpm.toLocaleString("en-US") +
+        " RPM, " +
+        driveTB +
+        " usable TB, " +
+        seekMs +
+        " ms full seek, " +
+        rateMB +
+        " MB/s per drive. ") +
     controllerGB +
     " GB/s shared. " +
     (scanout
       ? "Two display intervals cover refresh and scanout."
       : "One display interval covers the wait for refresh.");
   if (!choices.length) {
-    status.textContent =
-      "No tested layout fits the available capacity and viewport. Check the volume, tile size and space per drive.";
+    status.textContent = measured
+      ? "No layout fits the measured read size, span and viewport. Test a larger read size or span."
+      : "No tested layout fits the available capacity and viewport. Check the volume, tile size and space per drive.";
     return;
   }
   const first = choices[0];
   const floor =
-    (hardware.nearSeekMs ?? seekMs) + 60000 / rpm + softwareMs + displayMs;
+    (measured?.roundMs ?? (hardware.nearSeekMs ?? seekMs) + 60000 / rpm) +
+    softwareMs +
+    displayMs;
   id("comparison").textContent = first.onTime
     ? "Of " +
       tried +
@@ -170,7 +191,9 @@ async function update() {
         ? "The example grid fits the volume and permits parallel reads."
         : "The fastest that fits is shown.") +
       (floor >= targetMs
-        ? " Even before transfer, one seek, rotation, viewer and display use " +
+        ? (measured
+            ? " One tested round, viewer and display use "
+            : " Even before transfer, one seek, rotation, viewer and display use ") +
           floor.toFixed(2) +
           " ms."
         : "");
@@ -224,12 +247,23 @@ async function update() {
       " grid of " +
       (copies === 2 ? "drive pairs" : "independent drives") +
       " per view." +
+      (rec.activeDrives < spindles
+        ? " Up to " +
+          rec.activeDrives +
+          " of the " +
+          spindles +
+          " drives read on a single jump."
+        : "") +
       (isBand(block)
         ? " Each band spans the dataset width. The viewer reads just the visible columns."
         : "");
     const costs: [string, number, string][] = [
-      ["Seek + rotation", plan.positioningMs * rec.rounds, "#68d9c3"],
-      ["Transfer", rec.transferMs, "#88a7fb"],
+      [
+        measured ? "Drive test" : "Seek + rotation",
+        plan.positioningMs * rec.rounds,
+        "#68d9c3",
+      ],
+      [measured ? "Extra traffic" : "Transfer", rec.transferMs, "#88a7fb"],
       ["Viewer", softwareMs, "#d1a9ff"],
       [scanout ? "Refresh + scanout" : "Refresh", displayMs, "#e5c481"],
     ];
@@ -389,6 +423,8 @@ form.oninput = (event) => {
 // The browser restores default input values after dispatching the reset event.
 form.onreset = () => {
   clearSource();
+  drive.clear();
+  drive.element.open = false;
   ++trialGeneration;
   trialStatus.hidden = budgets.hidden = true;
   (id("timings") as HTMLDetailsElement).open = false;

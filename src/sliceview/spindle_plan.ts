@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
+import type { DriveProbe } from "#src/sliceview/spindle_probe.js";
+
 // The units in this file are decimal MB/s and TB, and milliseconds.
 // The viewer and hdd/layout.py both use XYZ coordinates.
 export type Size = [number, number, number];
@@ -44,6 +46,7 @@ export interface PanelSize {
 }
 
 export interface Hardware {
+  probe?: DriveProbe;
   rpm: number;
   seekMs: number;
   // Optional. Limit travel to the space occupied by a single contiguous
@@ -58,6 +61,8 @@ export interface Hardware {
   displayIntervals?: number;
   targetMs: number;
 }
+
+export type HardwareField = Exclude<keyof Hardware, "probe">;
 
 export function displayBudgetMs({
   refreshHz,
@@ -168,6 +173,7 @@ export function pyramid(size: Size, tile: number) {
 }
 
 export class BatchLimitError extends Error {}
+export class ProbeLimitError extends BatchLimitError {}
 
 export function spindlePlan(
   size: Size,
@@ -180,13 +186,15 @@ export function spindlePlan(
 ) {
   if (copies !== 1 && copies !== 2)
     throw new Error("Use one or two copies per stripe.");
+  const { probe, ...settings } = hardware;
   if (
     !panels.length ||
-    !Object.values(hardware).every((x) => Number.isFinite(x) && x > 0)
+    !Object.values(settings).every((x) => Number.isFinite(x) && x > 0)
   ) {
     throw new Error("Enter positive drive and timing values.");
   }
   if (
+    !probe &&
     hardware.nearSeekMs !== undefined &&
     hardware.nearSeekMs > hardware.seekMs
   )
@@ -235,7 +243,8 @@ export function spindlePlan(
   const sizes = pyramid(size, tile);
   const hw = hardware;
   const fixedMs = hw.softwareMs + displayBudgetMs(hw);
-  const near = hw.nearSeekMs;
+  const near = probe ? undefined : hw.nearSeekMs;
+  const capacity = probe?.spanBytes ?? hw.driveTB * 1e12;
   const views = [...new Set(panels.map((p) => p.plane))];
   if (views.length !== panels.length)
     throw new Error("Use one panel per orthogonal plane.");
@@ -281,6 +290,14 @@ export function spindlePlan(
   }
   const blockCount = loads.reduce((s, p) => s + p.x * p.y, 0);
   const maxReadBytes = Math.max(...loads.map((p) => p.bytes));
+  if (probe && maxReadBytes > probe.readBytes)
+    throw new ProbeLimitError(
+      "This layout needs reads up to " +
+        maxReadBytes +
+        " bytes. The drive test covered " +
+        probe.readBytes +
+        " bytes. Test larger reads or search for smaller blocks.",
+    );
   // Budget the full transfer from each copy. The earlier completion can
   // shorten a wait but cannot improve the worst-case seek bound.
   const readBytes = copies * loads.reduce((s, p) => s + p.x * p.y * p.bytes, 0);
@@ -304,25 +321,38 @@ export function spindlePlan(
     // The linear byte fraction is only a proxy for radial arm distance.
     // A square-root curve is illustrative. Do not assume that the unused
     // tracks help if other I/O can take the head outside the chosen range.
-    const fraction = maxBytes / (hw.driveTB * 1e12);
-    const seekMs =
-      near === undefined
+    const fraction = maxBytes / capacity;
+    const seekMs = probe
+      ? 0
+      : near === undefined
         ? hw.seekMs
         : near + (hw.seekMs - near) * Math.sqrt(Math.min(1, fraction));
-    const positioningMs = seekMs + 60000 / hw.rpm;
+    const positioningMs = probe?.roundMs ?? seekMs + 60000 / hw.rpm;
     const rounds = Math.max(
       ...loads.map((p) => Math.ceil(p.x / nx) * Math.ceil(p.y / ny)),
     );
-    const transferMs = Math.max(
-      controllerMs,
-      (rounds * maxReadBytes) / (hw.rateMB * 1000),
-    );
+    // A measured round already includes dispatch, seek, rotation, and
+    // transfer. Charge the shared controller for all bytes in excess of
+    // one such round. Apply the observed duration even to smaller reads.
+    const transferMs = probe
+      ? Math.max(
+          0,
+          (readBytes - probe.drives * probe.readBytes) /
+            (hw.controllerGB * 1e6),
+        )
+      : Math.max(controllerMs, (rounds * maxReadBytes) / (hw.rateMB * 1000));
     const latencyMs = positioningMs * rounds + transferMs + fixedMs;
-    const readBudgetMs = (hw.targetMs - fixedMs) / rounds;
-    const seekBudgetMs = readBudgetMs - transferMs / rounds - 60000 / hw.rpm;
+    const readBudgetMs =
+      (hw.targetMs - fixedMs - (probe ? transferMs : 0)) / rounds;
+    const seekBudgetMs = probe
+      ? 0
+      : readBudgetMs - transferMs / rounds - 60000 / hw.rpm;
     return {
       grid,
       spindles,
+      activeDrives:
+        copies *
+        loads.reduce((s, p) => s + Math.min(p.x, nx) * Math.min(p.y, ny), 0),
       maxBytes,
       fraction,
       seekMs,
@@ -332,7 +362,7 @@ export function spindlePlan(
       latencyMs,
       readBudgetMs,
       seekBudgetMs,
-      fits: maxBytes <= hw.driveTB * 1e12,
+      fits: maxBytes <= capacity,
       onTime: latencyMs < hw.targetMs,
     };
   }
@@ -348,8 +378,7 @@ export function spindlePlan(
     near === undefined ? oneRound : bands ? [1, 4096] : [64, 64],
   );
   let recommended: ReturnType<typeof evaluate> | undefined;
-  const capacityFloor =
-    copies * Math.ceil(packedBytes / copies / (hw.driveTB * 1e12));
+  const capacityFloor = copies * Math.ceil(packedBytes / copies / capacity);
   const maxRows = bands ? 4096 : 64;
   for (let x = 1; x <= (bands ? 1 : 64); ++x) {
     if (recommended && x * views.length * copies > recommended.spindles) break;
@@ -395,6 +424,7 @@ export function spindlePlan(
     fixedMs,
     positioningMs: (recommended ?? bestTime).positioningMs,
     shortStroke: near !== undefined,
+    probe,
     controllerMs,
     tileCount,
     batchLimit,
@@ -406,6 +436,23 @@ export function driveTest(plan: ReturnType<typeof spindlePlan>) {
   const grid = plan.recommended;
   if (!grid) return;
   const budget = Math.floor(grid.readBudgetMs * 1000) / 1000;
+  if (plan.probe) {
+    return {
+      description:
+        "Using the slowest tested read for each round, including transfer. " +
+        (grid.activeDrives > plan.probe.drives
+          ? "This assumes " +
+            grid.activeDrives +
+            " active drives can match the test on " +
+            plan.probe.drives +
+            ". "
+          : "") +
+        (budget > 0
+          ? "Each round has " + budget + " ms. "
+          : "The remaining budget cannot cover a disk read. ") +
+        "Test the full array to check the estimate.",
+    };
+  }
   if (budget <= 0) {
     return { description: "Viewer and refresh leave no time for disk reads." };
   }
@@ -435,7 +482,8 @@ export function driveTest(plan: ReturnType<typeof spindlePlan>) {
     " --budget-ms " +
     budget +
     " --require-hdd --require-target" +
-    (plan.shortStroke ? " --require-contiguous" : "");
+    (plan.shortStroke ? " --require-contiguous" : "") +
+    " --output drive-test.json";
   return { description, command };
 }
 

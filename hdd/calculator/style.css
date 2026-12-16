@@ -183,6 +183,7 @@ button:hover {
 }
 #load,
 #timings,
+.drive-probe,
 #timings button {
   margin-top: 12px;
 }
@@ -192,8 +193,20 @@ button:hover {
   overflow-wrap: anywhere;
 }
 #source.error,
+.drive-probe .error,
 #trial-status.error {
   color: var(--warn);
+}
+.drive-probe {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.drive-probe button {
+  margin: 0 5px 7px 0;
+}
+input:disabled,
+select:disabled {
+  opacity: 0.55;
 }
 small[hidden] {
   display: none;

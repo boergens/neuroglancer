@@ -41,7 +41,11 @@ def bundle(output):
     client = ROOT / "dist" / "client"
     if not (client / "index.html").is_file():
         raise FileNotFoundError("Build the viewer first with npm run build.")
-    files = [ROOT / "LICENSE", ROOT / "src/sliceview/spindle_plan.ts"]
+    files = [
+        ROOT / "LICENSE",
+        ROOT / "src/sliceview/spindle_plan.ts",
+        ROOT / "src/sliceview/spindle_probe.ts",
+    ]
     for folder in (ROOT / "hdd", ROOT / "tests/hdd"):
         files.extend(
             p

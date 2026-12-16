@@ -267,6 +267,19 @@
 .neuroglancer-spindle-plan .stroke small {
   flex: 1 1 220px;
 }
+.neuroglancer-spindle-plan input:disabled,
+.neuroglancer-spindle-plan select:disabled {
+  opacity: 0.55;
+}
+.neuroglancer-spindle-plan .drive-probe {
+  font-size: 13px;
+  margin-top: 12px;
+  overflow-wrap: anywhere;
+}
+.neuroglancer-spindle-plan .drive-probe [hidden] {
+  display: none;
+}
+.neuroglancer-spindle-plan .drive-probe button,
 .neuroglancer-spindle-plan .measure button {
   cursor: pointer;
   font:
@@ -279,6 +292,7 @@
   padding: 6px 10px;
   margin: 0 8px 6px 0;
 }
+.neuroglancer-spindle-plan .drive-probe button:hover,
 .neuroglancer-spindle-plan .measure button:hover {
   background: #28504e;
 }

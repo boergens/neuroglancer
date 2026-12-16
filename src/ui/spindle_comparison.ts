@@ -9,6 +9,7 @@ import type {
 } from "#src/sliceview/spindle_plan.js";
 import {
   BatchLimitError,
+  ProbeLimitError,
   blockArgument,
   blockLabel,
   compareBlockOptions,
@@ -163,8 +164,9 @@ export class SpindleComparison {
         }
         const options = compareBlockOptions(candidates);
         if (!options.length) {
-          message.textContent =
-            "No supported layout in the search fits this volume and display.";
+          message.textContent = hardware.probe
+            ? "No layout fits the measured span, read size and viewport."
+            : "No supported layout in the search fits this volume and display.";
           return;
         }
         const first = options[0];
@@ -205,7 +207,10 @@ export class SpindleComparison {
         } catch (error) {
           // A small tile may exceed the batch limit on a high-DPI screen.
           if (!(error instanceof BatchLimitError)) throw error;
-          reason = "Too many tiles per jump";
+          reason =
+            error instanceof ProbeLimitError
+              ? "Read exceeds drive test"
+              : "Too many tiles per jump";
         }
         const tr = body.insertRow();
         if (!grid) {

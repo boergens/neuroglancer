@@ -172,10 +172,24 @@ The planner shows the **time available for each round of parallel reads** and a 
 
 ```sh
 python -m hdd probe /path/to/existing-file --span-bytes 250000000000 \
-  --read-bytes 589824 --budget-ms 18.833 --require-hdd --require-target
+  --read-bytes 589824 --budget-ms 18.833 --require-hdd --require-target \
+  --output drive-test.json
 ```
 
 The probe alternates unique direct reads between the first and last tenths of the span. It tests up to 1,000 rounds by default. The minimum file span is 20 read lengths. Do not use a sparse or unwritten file. For a controller test pass multiple filenames, one per drive. A round finishes when all drives finish, including dispatch overhead. The report gives per-file timing, round timing and missed deadlines. Use `--output path.json` for individual samples in a new file. The test fails if available kernel counters show fewer bytes fetched from storage than requested. `--require-hdd` requires counters and an independent rotating device per file as reported by Linux. `--require-target` fails on any missed round.
+
+#### Size an array from a drive test
+
+Choose **Use a measured HDD read time → Open drive test** in the HDD dialog or offline calculator. Open the JSON file from the probe. Choose **Use drive profile** to return to manual inputs. The command line accepts the same file.
+
+```sh
+node hdd/plan.mjs --size 10000x10000x10000 --views xy,xz,yz --panel 960x540 \
+  --probe drive-test.json --optimize --include-scanout
+```
+
+The importer checks for a complete direct-read report, independent rotating drives reported by Linux and sufficient storage I/O counters. It uses the **slowest recorded parallel round** in place of assumed seek, rotation and transfer time. Each file must fit in the smallest tested span. Each read must fit in the tested byte count. The search excludes layouts that require larger reads. It charges the measured maximum even for smaller reads. If the estimated total bytes exceed the traffic in one probe round, the excess is charged at the shared controller rate. It then adds the viewer and display budgets. The controller, viewer and display settings remain editable.
+
+The read pattern, controller load and physical placement still matter. A jump can require fewer active heads than installed drives, especially for large volumes. The estimate warns when more drives will be active than were tested. Use one test file per spindle to exercise parallel seeks and the controller. Match the intended disk area and recheck the mapped span with `audit`. A fast sample on one drive leaves the slowest drive in a larger array untested. A completed probe saves its data even if the latency check fails, so you can change the budget and see how far the measurements missed it. A finite test cannot bound future drive delays.
 
 For example, a 768² read at 108 MB/s takes 5.46 ms, and a revolution at 7,200 RPM takes 8.33 ms. With a 7 ms viewer and a 240 Hz display, the 30 ms budget leaves **about 5.04 ms for the seek**. The default 18 ms assumption misses this even with unlimited drives. One experiment is to dedicate a narrow band of each drive to the data. [Short stroking](https://www.oracle.com/webfolder/s/delivery_production/docs/FY16h1/doc27/Horison-storage-outlook-2016.pdf#page=14) limits head travel at the cost of usable capacity. [Measured disk geometry](https://blog.stuffedcow.net/2019/09/hard-disk-geometry-microbenchmarking/) illustrates why file offsets alone cannot establish seek time.
 

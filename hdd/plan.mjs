@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // This CLI runs exactly the same planner as the toolbar. It needs only Node.
 import console from "node:console";
+import { readFileSync, statSync } from "node:fs";
 import process from "node:process";
 import { parseArgs } from "node:util";
 import {
@@ -12,6 +13,10 @@ import {
   capacityDrives,
   spindlePlan,
 } from "../src/sliceview/spindle_plan.ts";
+import {
+  probeSummary,
+  readDriveProbe,
+} from "../src/sliceview/spindle_probe.ts";
 
 const help = `Estimate independent spindles for an 8-bit isotropic volume.
   node hdd/plan.mjs --size 10000x10000x10000 --panel 960x540 --views xy,xz,yz
@@ -27,6 +32,8 @@ const help = `Estimate independent spindles for an 8-bit isotropic volume.
   --grid 4x3               also evaluate this grid per view
   --mirrored               race two copies on separate drives
   --profile 15k|7200       select a starting profile (default 15k)
+  --probe FILE             use the slowest round and tested span from an
+                           HDD probe JSON in place of speed and capacity
   --target-ms 30           strict latency target
   --refresh-hz 240         display refresh
   --include-scanout        add a second display interval for scanout
@@ -78,6 +85,7 @@ function main() {
       tile: { type: "string" },
       optimize: { type: "boolean" },
       profile: { type: "string", default: "15k" },
+      probe: { type: "string" },
       help: { type: "boolean", short: "h" },
       json: { type: "boolean" },
       ...Object.fromEntries(
@@ -98,6 +106,12 @@ function main() {
   if (a["include-scanout"]) hardware.displayIntervals = 2;
   for (const [arg, key] of Object.entries(overrides))
     if (a[arg] !== undefined) hardware[key] = Number(a[arg]);
+  if (a.probe !== undefined) {
+    const file = statSync(a.probe);
+    if (!file.isFile() || file.size > 64 * 1024 ** 2)
+      throw new Error("Choose a drive report up to 64 MiB.");
+    hardware.probe = readDriveProbe(JSON.parse(readFileSync(a.probe, "utf8")));
+  }
   const copies = a.mirrored ? 2 : 1;
   let alternatives;
   if (a.optimize) {
@@ -116,7 +130,9 @@ function main() {
     );
     if (!alternatives.length)
       throw new Error(
-        "No layout in the search fits the pack files and viewport.",
+        hardware.probe
+          ? "No layout fits the measured span, read size and viewport."
+          : "No layout in the search fits the pack files and viewport.",
       );
   }
   const block =
@@ -177,6 +193,7 @@ function main() {
       " levels",
   );
   if (rec) {
+    if (hardware.probe) console.log(probeSummary(hardware.probe));
     if (plan.shortStroke)
       console.log(
         "Experimental short-stroke model. Seek time varies with the square root of the fullest drive's occupied fraction.",
@@ -187,7 +204,9 @@ function main() {
         rec.grid.join(" × ") +
         (a.mirrored ? " pairs per view), " : " per view), ") +
         rec.rounds +
-        " read(s) per drive at peak",
+        " read(s) per drive at peak, up to " +
+        rec.activeDrives +
+        " drives active per jump",
     );
     console.log(
       rec.latencyMs.toFixed(2) +
