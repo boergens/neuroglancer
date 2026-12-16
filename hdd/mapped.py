@@ -108,6 +108,7 @@ class MappedPool:
         self.reader = reader
         self.gl = functions(ctx)
         self.slots = []
+        self.max_regions = 0
         self.key = None
         self.fence = None
 
@@ -130,15 +131,17 @@ class MappedPool:
             if status not in (ALREADY_SIGNALED, CONDITION_SATISFIED):
                 self.ctx.finish()
 
-    def prepare(self, index, views, screen, limit):
+    def prepare(self, index, views, screen):
         self.wait()
         if self.key == (views, screen):
             return
         self.release()
         bounds = [index.bounds(p.width, p.height) for p in panels(views, *screen)]
         size = max(b["max_bytes_per_read"] for b in bounds)
+        # Do not apply the ordinary texture cache's 32-slot limit. Many
+        # small reads fit the same byte budget on large or high-DPI arrays.
         regions = min(
-            limit,
+            self.reader.batch.capacity,
             index.layout.disks,
             sum(b["max_blocks_per_panel"] for b in bounds),
         )
@@ -155,6 +158,7 @@ class MappedPool:
             except BaseException:
                 self.release()
                 raise
+        self.max_regions = min(regions, len(self.slots) // self.reader.copies)
         self.key = (views, screen)
 
     def available(self):
@@ -168,4 +172,5 @@ class MappedPool:
         self.wait()
         while self.slots:
             self.slots.pop().release()
+        self.max_regions = 0
         self.key = None

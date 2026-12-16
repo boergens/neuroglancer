@@ -276,6 +276,50 @@ class RenderTests(unittest.IsolatedAsyncioTestCase):
     async def test_mapped_reuse(self):
         await self.check_reuse(mapped=True)
 
+    async def test_many_small_reads_and_fallback(self):
+        # A screen may cross more bands than fit the ordinary texture
+        # cache. They can still fit comfortably in the mapped byte budget.
+        try:
+            ctx = moderngl.create_standalone_context(backend="egl")
+        except Exception as exc:
+            self.skipTest("No EGL device: " + str(exc))
+        self.addCleanup(ctx.release)
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        layout = Layout((121, 912, 3), (1, 40), ("full", 16), 16, ("xy",))
+        data = np.random.default_rng(534).integers(
+            256, size=layout.size[::-1], dtype=np.uint8
+        )
+        pack(data, folder, layout)
+        reader = self.mapped_reader(ctx, folder)
+        renderer = SectionRenderer(ctx, reader, mapped=True)
+        self.addCleanup(renderer.release)
+        target = ctx.simple_framebuffer((116, 560))
+        self.addCleanup(target.release)
+
+        async def draw(y, zoom, mapped):
+            camera = Camera((60.5, y, 1.5), zoom, ("xy",))
+            row = await renderer.frame(camera, target, reuse=True)
+            self.assertEqual(row["mapped"], mapped)
+            pixels = np.frombuffer(target.read(components=1), dtype=np.uint8)
+            np.testing.assert_array_equal(
+                pixels.reshape(560, 116)[::-1],
+                reference(layout.size, [data], camera, *target.size),
+            )
+            self.assertEqual(ctx.error, "GL_NO_ERROR")
+            return row
+
+        first = await draw(400.25, 1, True)
+        self.assertEqual(first["reads"], 36)
+        self.assertEqual((await draw(400.25, 1, True))["reads"], 0)
+        shifted = await draw(416.25, 1, True)
+        self.assertEqual((shifted["reads"], shifted["reused"]), (1, 35))
+        # More than 40 bands force a serial read on some drives. No
+        # partial hits from the mapped pool may survive this transition.
+        wide = await draw(416.25, 1.25, False)
+        self.assertGreater(wide["reads"], 40)
+        self.assertEqual(wide["reused"], 0)
+        self.assertEqual((await draw(416.25, 1, True))["reads"], 36)
+
     async def test_mapped_mirrors_resize_and_fallback(self):
         await self.check_render(("full", 64), (1, 2), mapped=True, mirrored=True)
 

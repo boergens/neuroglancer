@@ -331,7 +331,11 @@ async def benchmark(args):
                         row["ram_verified_pixels"] = check_pixels(
                             index, camera, target, captured
                         )
-                if args.compare_resident and i >= 0 and row["reads"] <= MAX_TEXTURES:
+                if (
+                    args.compare_resident
+                    and i >= 0
+                    and (row["mapped"] or row["reads"] <= MAX_TEXTURES)
+                ):
                     resident = await timed_frame(
                         renderer, camera, target, output, overlay, reuse=True
                     )
@@ -491,7 +495,9 @@ async def benchmark(args):
             report[key] = {
                 "count": len(resident_times),
                 "skipped_over_texture_limit": len(rows) - len(resident_times),
-                "max_blocks": MAX_TEXTURES,
+                "max_blocks": max(
+                    MAX_TEXTURES, renderer.pool.max_regions if renderer.pool else 0
+                ),
                 "elapsed_ms": distribution(resident_times) if resident_times else None,
                 "verified_pixels": sum(
                     r.get("resident_verified_pixels", 0) for r in rows

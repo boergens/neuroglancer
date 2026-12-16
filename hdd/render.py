@@ -148,16 +148,19 @@ class SectionRenderer:
         regions = list(
             visible_regions(self.index, camera, width, height, self.addresses)
         )
-        keep = len(regions) <= MAX_TEXTURES
+        fits_textures = len(regions) <= MAX_TEXTURES
         if self.pool:
             if self.pool.key != (camera.views, target.size):
                 # Changing the display geometry can replace the mapped pool.
                 self.resident.clear()
-            self.pool.prepare(self.index, camera.views, target.size, MAX_TEXTURES)
+            self.pool.prepare(self.index, camera.views, target.size)
         cached, missing = [], []
         next_frame = {}
+        # When a large frame follows an ordinary upload, start it afresh.
+        # Its pieces cannot mix mapped and ordinary textures.
+        reuse = reuse and (self.mapped or fits_textures)
         for r in regions:
-            hit = self.resident.get(r.block) if keep and reuse else None
+            hit = self.resident.get(r.block) if reuse else None
             if hit and hit[1] <= r.start and r.start + r.count <= hit[2]:
                 cached.append((r, hit))
                 next_frame[r.block] = hit
@@ -171,9 +174,7 @@ class SectionRenderer:
             # still be in flight, or may already be free for a new read.
             if missing and (self.mapped or not cached):
                 self.mapped = (
-                    keep
-                    and len(missing) * self.reader.copies + len(cached)
-                    <= len(available)
+                    len(missing) * self.reader.copies + len(cached) <= len(available)
                     and self.reader.can_batch(missing)
                     and all(r.count <= len(self.pool.slots[0].data) for r in missing)
                 )
@@ -186,6 +187,7 @@ class SectionRenderer:
                 slots = available
         if slots is None:
             slots = list(range(MAX_TEXTURES))
+        keep = self.mapped or fits_textures
         counts = Counter(r.block.disk for r in missing)
         for _, (slot, _, _) in cached:
             slots.remove(slot)
