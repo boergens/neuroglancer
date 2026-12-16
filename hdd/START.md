@@ -10,15 +10,17 @@ Use a POSIX shell. Package installation needs internet access. Viewing a local p
 python3 -m venv env
 . env/bin/activate
 python -m pip install -r hdd/requirements-native.txt
-python -m hdd demo demo --grid 1x1
+python -m hdd demo demo --grid 1x3 --block fullx384 --tile 128
 python -m hdd serve demo --native
 ```
 
-Open the printed loopback URL. **HDD** in the Neuroglancer toolbar shows the estimated drive count. For a local OpenGL 3.3 window choose **Open fullscreen**, then **J** to enter X Y Z and an optional zoom in voxels per pixel. **Shift+R** jumps randomly, **T** times 48 jumps and **Esc** returns to the browser. The server terminal stays open until you press Ctrl+C.
+Open the printed loopback URL. **HDD** in the Neuroglancer toolbar shows the estimated drive count. For a local OpenGL 3.3 window choose **Open fullscreen**, then **J** to enter X Y Z and an optional zoom in voxels per pixel. **Shift+R** jumps randomly, **T** times 48 jumps, **Shift+T** stresses the peak number of reads and **Esc** returns to the browser. The server terminal stays open until you press Ctrl+C.
 
 For a browser-only visit, install `hdd/requirements.txt` instead and omit `--native`. On Linux, add `--direct` to bypass the OS file cache on supported filesystems. The demo uses one filesystem, so it cannot test parallel head movement.
 
 ## Plan your installation
+
+For a 10,000³ volume (1 TB raw), one 1920 × 1080 display and a 240 Hz refresh rate, start testing seven independent 15,000 RPM drives for XY or nine for three orthogonal panels. The model finds smaller arrays with less margin. The demo stores all nine files on one filesystem so you can try it before assigning drives.
 
 Open `spindles.html` directly in a browser. It needs no installation or running server. Set the volume dimensions, layout, refresh rate and drive assumptions. Select a drive count to see its timing estimate, required space and packer command. On Linux, expand **Test a candidate drive before packing** to check the read budget on existing data. On the actual machine, replace the example mount paths with independent disks.
 

@@ -512,6 +512,7 @@ try {
   };
   // Keep the initial shader compilation and layout out of per-jump timings.
   await page.evaluate(navigate, anchor);
+  const initial = await stats();
   for (let i = 0; i < +args.count; ++i) {
     const level = i % metadata.scales.length;
     let zoom =
@@ -539,6 +540,20 @@ try {
     }
   }
   const io = await stats();
+  // Count all server reads during navigation, including returns to the anchor
+  // and superseded views. A direct flag alone can be misleading on a RAM disk.
+  const requestedBytes = io.bytes.reduce(
+    (sum, bytes, i) => sum + bytes - initial.bytes[i],
+    0,
+  );
+  const kernelReadBytes =
+    initial.kernel_read_bytes == null || io.kernel_read_bytes == null
+      ? null
+      : io.kernel_read_bytes - initial.kernel_read_bytes;
+  const storageIoAccounted =
+    kernelReadBytes === null
+      ? null
+      : requestedBytes > 0 && kernelReadBytes >= requestedBytes;
   const physical = !!(
     io.direct &&
     io.simulation === "none" &&
@@ -565,6 +580,9 @@ try {
       devices: io.devices,
       copies: io.copies ?? 1,
       readErrors: io.read_errors,
+      requestedBytes,
+      kernelReadBytes,
+      storageIoAccounted,
       topology: io.topology,
       independentHddsReported: physical,
     },
@@ -582,7 +600,8 @@ try {
         [summary.disk, summary.cached].some(
           (r) => r?.modeledMissesWithRefresh ?? r?.misses,
         ))) ||
-    (args["require-hdd"] && !physical) ||
+    (args["require-hdd"] &&
+      (!physical || !storageIoAccounted || !summary.disk || io.read_errors)) ||
     (args.strict &&
       (!summary.disk ||
         summary.disk.partialFirstFrames ||

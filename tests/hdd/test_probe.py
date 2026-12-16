@@ -93,6 +93,7 @@ class ProbeTests(unittest.TestCase):
             {"count": 51},
             {"count": 0},
             {"read_bytes": 5000},
+            {"read_bytes": (64 << 20) + 4096},
             {"span_bytes": len(self.data) + 1},
             {"span_bytes": 19 * 4096},
             {"budget_ms": float("nan")},

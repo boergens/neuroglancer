@@ -46,11 +46,11 @@ try {
     "--size",
     "256x192x65",
     "--block",
-    "128",
+    mode === "window" ? "128" : "fullx128",
     "--tile",
     "64",
     "--grid",
-    "2x2",
+    mode === "window" ? "2x2" : "1x2",
   ]);
   server = spawn(
     python,

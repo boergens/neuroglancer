@@ -24,9 +24,10 @@ void main() {
 # independent of absolute position.
 FRAGMENT = """#version 330
 uniform usampler2D pixels;
-uniform int tileSize;
+uniform ivec2 tileSize;
 uniform ivec2 blockSize;
 uniform int skip;
+uniform int firstColumn;
 uniform isampler2D addresses;
 uniform int axisRow;
 uniform bool transposed;
@@ -36,9 +37,12 @@ void main() {
   ivec2 point = ivec2(texelFetch(addresses, ivec2(screen.x, axisRow), 0).r,
                       texelFetch(addresses, ivec2(screen.y, axisRow+1), 0).r);
   ivec2 origin = (point / tileSize) * tileSize;
-  ivec2 size = min(ivec2(tileSize), blockSize - origin);
+  ivec2 size = min(tileSize, blockSize - origin);
   ivec2 delta = point - origin;
-  int offset = origin.y * blockSize.x + origin.x * size.y - skip;
+  int offset = firstColumn < 0
+     ? origin.y * blockSize.x + origin.x * size.y
+     : (origin.x - firstColumn) * blockSize.y;
+  offset -= skip;
   offset += transposed ? delta.x * size.y + delta.y : delta.y * size.x + delta.x;
   uint value = texelFetch(pixels, ivec2(offset & 4095, offset >> 12), 0).r;
   color = vec4(vec3(float(value) / 255.0), 1.0);
@@ -59,7 +63,11 @@ class SectionRenderer:
         self.program["addresses"].value = 1
         self.addresses = None
         self.axes = None
-        self.program["tileSize"].value = self.index.layout.tile_size
+        self.program["tileSize"].value = (
+            self.index.layout.tile_size,
+            self.index.layout.tile_height,
+        )
+        self.program["firstColumn"].value = -1
         # Reuse texture storage across jumps. Each row holds one aligned page.
         self.rows = self.index.layout.max_block_bytes // ALIGNMENT
         self.textures = []
@@ -82,6 +90,13 @@ class SectionRenderer:
         uniforms["blockSize"].value = region.block.width, region.block.height
         uniforms["axisRow"].value = region.axis_row
         uniforms["transposed"].value = region.panel.view == "yz"
+        if self.index.layout.bands:
+            # Band offsets can exceed 32 bits. Address the window relative
+            # to the tile column containing its first aligned byte.
+            tile = self.index.layout.tile_size
+            first = skip // region.block.height // tile * tile
+            uniforms["firstColumn"].value = first
+            skip -= first * region.block.height
         uniforms["skip"].value = skip
         self.vao.render(vertices=3)
 
@@ -123,10 +138,25 @@ class SectionRenderer:
                     self.axes.release()
                 self.axes = ctx.texture((length, rows), 1, dtype="i4")
                 self.axes.filter = ctx.NEAREST, ctx.NEAREST
-            while len(self.textures) < min(len(regions), MAX_TEXTURES):
-                tex = ctx.texture((ALIGNMENT, self.rows), 1, dtype="u1")
+            # A band can be many GB wide. Only grow textures for the
+            # visible byte range. Never replace a slot held by a cache hit.
+            texture_rows = self.rows
+            if self.index.layout.bands and missing:
+                pages = max(r.count for r in missing) // ALIGNMENT
+                texture_rows = min(self.rows, 1 << (pages - 1).bit_length())
+            for slot in slots[: len(missing)]:
+                if (
+                    slot < len(self.textures)
+                    and self.textures[slot].height >= texture_rows
+                ):
+                    continue
+                tex = ctx.texture((ALIGNMENT, texture_rows), 1, dtype="u1")
                 tex.filter = ctx.NEAREST, ctx.NEAREST
-                self.textures.append(tex)
+                if slot < len(self.textures):
+                    self.textures[slot].release()
+                    self.textures[slot] = tex
+                else:
+                    self.textures.append(tex)
             self.axes.write(self.addresses)
             self.axes.use(1)
             target.use()

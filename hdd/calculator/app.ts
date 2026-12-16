@@ -8,12 +8,15 @@ import type {
 } from "../../src/sliceview/spindle_plan.js";
 import {
   blockArgument,
+  blockLabel,
   blockOptions,
   capacityDrives,
   compareBlockOptions,
   driveTest,
   fastDrives,
+  isBand,
   spindlePlan,
+  tileLabel,
 } from "../../src/sliceview/spindle_plan.js";
 
 const form = document.querySelector("form")!;
@@ -194,7 +197,10 @@ async function update() {
       grid.join(" × ") +
       " grid of " +
       (copies === 2 ? "drive pairs" : "independent drives") +
-      " per view. ";
+      " per view." +
+      (isBand(block)
+        ? " Each band spans the dataset width. The viewer reads just the visible columns."
+        : "");
     const costs: [string, number, string][] = [
       ["Seek + rotation", plan.positioningMs * rec.rounds, "#68d9c3"],
       ["Transfer", rec.transferMs, "#88a7fb"],
@@ -248,10 +254,8 @@ async function update() {
     button.setAttribute("aria-label", "Plan for " + item.spindles + " drives");
     tr.insertCell().append(button);
     tr.insertCell().textContent = item.grid.join(" × ");
-    tr.insertCell().textContent = Array.isArray(item.block)
-      ? item.block.join("×")
-      : item.block + "²";
-    tr.insertCell().textContent = item.tile + "²";
+    tr.insertCell().textContent = blockLabel(item.block);
+    tr.insertCell().textContent = tileLabel(item.block, item.tile);
     tr.insertCell().textContent = item.latencyMs.toFixed(2) + " ms";
   }
   choose(first, rows.rows[0]);

@@ -64,3 +64,14 @@ def independent_rotating(info, count):
         and info["nonRotating"] == 0
         and info["rotating"] == count
     )
+
+
+def io_bytes():
+    """Linux storage-layer bytes, distinct from bytes returned to userspace."""
+    try:
+        for line in Path("/proc/self/io").read_text().splitlines():
+            if line.startswith("read_bytes:"):
+                return int(line.split()[1])
+    except (OSError, ValueError, IndexError):
+        pass
+    return None

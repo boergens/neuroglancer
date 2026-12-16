@@ -8,7 +8,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
+from verify_demo import verify as verify_demo
 
+from hdd.__main__ import TestPattern
 from hdd.layout import ALIGNMENT, Index, Layout
 from hdd.pack import check_file, cubes, load_manifest, pack, transfer_cube
 
@@ -21,6 +23,24 @@ def reference_half(a):
 
 
 class PackTests(unittest.TestCase):
+    def test_check_demo_against_independent_pattern(self):
+        # Both the periodic reduction and the final replicated voxel matter.
+        layout = Layout((521, 19, 21), (1, 2), ("full", 32), 16)
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            pack(TestPattern(layout.size), root, layout)
+            report = verify_demo(root, 8, 4717, direct=False)
+            self.assertEqual(
+                report["sampled_tiles"], 8 * len(list(layout.levels())) * 3
+            )
+            manifest, index = load_manifest(root)
+            tile = index.tile(0, 0, (0, 0, 0))
+            with (root / manifest["files"][tile.block.disk]).open("r+b") as f:
+                f.seek(tile.block.offset + tile.start)
+                f.write(b"\xff")
+            with self.assertRaisesRegex(ValueError, "Incorrect demo tile"):
+                verify_demo(root, 8, 4717, direct=False)
+
     def test_parallel_transpose_and_recovery(self):
         # The first cube is over 8 MiB. Other cubes clip X, Y and the
         # final batch of X samples gathered for the YZ transpose.
@@ -84,6 +104,27 @@ class PackTests(unittest.TestCase):
         for block in ((8,), (8, 0), (7, 8), (8, 7), (8, 10), (8, 2052), (8, 8, 8)):
             with self.assertRaises(ValueError):
                 Layout(data.shape[::-1], (1, 1), block, 4)
+
+    def test_full_width_bands(self):
+        # Exercise clipped rows, partial columns, independent working
+        # regions and full-width bands wider than the packer's buffers.
+        for size, tile, h, views in (
+            ((1111, 11, 2107), 32, 64, ("xy", "xz", "yz")),
+            ((8351, 13, 7), 128, 256, ("xy",)),
+            ((17, 81, 93), 5, 10, ("yz",)),
+            ((13, 109, 195), 32, 96, ("xz", "yz")),
+        ):
+            with self.subTest(size=size), tempfile.TemporaryDirectory() as name:
+                data = np.random.default_rng(27).integers(
+                    256, size=size[::-1], dtype=np.uint8
+                )
+                root = Path(name)
+                layout = Layout(size, (1, 5), ("full", h), tile, views)
+                pack(data, root, layout)
+                self.verify(root, data)
+        for grid in ((2, 2), (1, 0), (1, 4097)):
+            with self.assertRaises(ValueError):
+                Layout((32, 32, 32), grid, ("full", 64), 32)
 
     def verify(self, root, data):
         manifest, index = load_manifest(root)

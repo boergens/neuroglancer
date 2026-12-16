@@ -4,6 +4,8 @@ This fork adds fast random jumps through isotropic 8-bit image volumes. It packs
 
 The goal is a complete image within 30 ms. For the shortest path, choose **HDD → Open fullscreen** to jump through the same pack in a local OpenGL window. Press **J** for coordinates, **Shift+R** for a random jump and **Esc** to return to Neuroglancer. The [setup and measurements guide](hdd/README.md) covers the drive layout, timing model and measured misses. No physical array has been verified to meet 30 ms on every jump. The upstream web demo below runs the original viewer.
 
+**How many drives?** For a 10,000³ image (1 TB raw) at 1920 × 1080 and 240 Hz, the planner estimates at least four 15,000 RPM drives for one XY view or six for three orthogonal panels. I would test **seven or nine** respectively for more time to absorb slow reads. [Check the assumptions and packing options](hdd/README.md#how-many-spindles) for your screen and volume. A 1 mm cube at 20 nm already needs 125 TB before packing.
+
 Try the planner with Node 24, even before installing dependencies.
 
 ```sh
@@ -18,7 +20,7 @@ npm run build
 python3 -m venv build/hdd-env
 . build/hdd-env/bin/activate
 python -m pip install -r hdd/requirements-native.txt
-python -m hdd demo build/demo --grid 1x1
+python -m hdd demo build/demo --grid 1x3 --block fullx384 --tile 128
 python -m hdd serve build/demo --native
 ```
 

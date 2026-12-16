@@ -82,6 +82,11 @@ try {
     await comparison.locator("code").textContent(),
     /--block 1536x768 /,
   );
+  await comparison.getByRole("button", { name: "Band 384" }).click();
+  assert.match(
+    await comparison.locator("code").textContent(),
+    /--block fullx384 --tile /,
+  );
   const copies = comparison.getByLabel("Copies per stripe");
   await copies.selectOption("1");
   const drives = () => comparison.locator("tr.chosen td").nth(3).textContent();
@@ -95,7 +100,7 @@ try {
   await copies.selectOption("0");
   await comparison.getByRole("button", { name: "Find fewest drives" }).click();
   await comparison.locator("tr.chosen").waitFor();
-  assert.match(await comparison.locator("small").textContent(), /320 layouts/);
+  assert.match(await comparison.locator("small").textContent(), /344 layouts/);
   assert(Number(await drives()) > 0);
   await comparison.getByRole("button", { name: "Show examples" }).click();
   await comparison.locator("input").nth(1).fill("-1");
@@ -152,6 +157,31 @@ try {
   await page.keyboard.press("Escape");
   assert.equal(await plan.isVisible(), false);
   await page.waitForFunction(() => window.viewer.isReady());
+  // The same data without opt-in metadata should get a conversion estimate
+  // and ordinary Precomputed reading, with no local timing or launch controls.
+  const start = new URL(
+    (await page.request.get(url, { maxRedirects: 0 })).headers().location,
+    url,
+  );
+  const state = JSON.parse(decodeURIComponent(start.hash.slice(2)));
+  state.layers[0].source = state.layers[0].source.replace(
+    "/volume/",
+    "/stock/",
+  );
+  start.hash = "#!" + encodeURIComponent(JSON.stringify(state));
+  await page.goto("about:blank");
+  await page.goto(start.href);
+  await page.waitForFunction(
+    () =>
+      window.viewer?.isReady() &&
+      [...viewer.display.panels].some((p) => p.sliceView?.visibleLayers.size),
+  );
+  await widget.click();
+  assert.match(
+    await plan.locator("article").textContent(),
+    /assumes repacking/,
+  );
+  assert(await test.isHidden());
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

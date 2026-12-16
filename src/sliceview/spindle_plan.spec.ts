@@ -43,13 +43,13 @@ describe("independent spindle planning", () => {
   });
   it("keeps faster alternatives to the smallest array and explains unreachable targets", () => {
     const options = [...blockOptions(size, [panel("xy")], fastDrives)];
-    expect(options).toHaveLength(320);
+    expect(options).toHaveLength(344);
     const choices = compareBlockOptions(options);
     expect(choices[0]).toMatchObject({
-      spindles: 8,
-      block: [896, 1536],
+      spindles: 4,
+      block: ["full", 512],
       tile: 128,
-      grid: [4, 2],
+      grid: [1, 4],
       onTime: true,
     });
     for (let i = 1; i < choices.length; ++i) {
@@ -60,8 +60,8 @@ describe("independent spindle planning", () => {
       blockOptions(size, three, fastDrives, 2, [256]),
     );
     expect(largeTiles[0]).toMatchObject({
-      spindles: 24,
-      block: [1536, 768],
+      spindles: 12,
+      block: ["full", 768],
       tile: 256,
       onTime: true,
     });
@@ -98,6 +98,72 @@ describe("independent spindle planning", () => {
       spindlePlan(size, [panel("xy", 7680, 4320)], 1024, 256, fastDrives)
         .tileCount,
     ).toBeLessThanOrEqual(2048);
+  });
+
+  it("uses full-width bands to read only visible columns on independent drives", () => {
+    const single = spindlePlan(
+      size,
+      [panel("xy")],
+      ["full", 512],
+      128,
+      fastDrives,
+      [1, 3],
+    );
+    expect(single.recommended).toMatchObject({
+      grid: [1, 4],
+      rounds: 1,
+      maxBytes: 285735886848,
+      onTime: true,
+    });
+    expect(single.installed?.rounds).toBe(2);
+    expect(single.packedBytes + 4096 * 4).toBe(1142940254208);
+    expect(single.maxReadBytes).toBe(1445888);
+    const triple = spindlePlan(size, three, ["full", 384], 128, fastDrives);
+    expect(triple.recommended).toMatchObject({
+      grid: [1, 3],
+      spindles: 9,
+      maxBytes: 381188186112,
+      rounds: 1,
+    });
+    expect(triple.maxReadBytes).toBe(593920);
+    expect(triple.packedBytes + 4096 * 9).toBe(3430671630336);
+    expect(() =>
+      spindlePlan(size, three, ["full", 384], 128, fastDrives, [2, 2]),
+    ).toThrow(/grid/);
+    const large = spindlePlan(
+      [50000, 50000, 50000],
+      three,
+      ["full", 384],
+      128,
+      fastDrives,
+    );
+    expect(large.recommended?.grid[1]).toBeGreaterThan(64);
+    expect(large.recommended?.maxBytes).toBeLessThanOrEqual(9e11);
+  });
+
+  it("computes the fullest band drive exactly including clipped corners", () => {
+    for (const dims of [
+      [1, 11, 7],
+      [211, 193, 79],
+      [543, 129, 12],
+      [77, 41, 1],
+    ] as Size[]) {
+      const sizes = pyramid(dims, 16);
+      for (let d = 1; d <= 24; d++) {
+        const bytes = Array<number>(d).fill(4096);
+        for (const [x, y, z] of sizes) {
+          for (let row = 0; row * 48 < y; row++) {
+            for (let plane = 0; plane < z; plane++) {
+              bytes[(plane + d - (row % d)) % d] +=
+                4096 * Math.ceil((x * Math.min(48, y - 48 * row)) / 4096);
+            }
+          }
+        }
+        expect(largestStripeBytes(sizes, "xy", ["full", 48], [1, d])).toBe(
+          Math.max(...bytes),
+        );
+      }
+    }
   });
 
   it("recognizes when even a single read cannot meet the target", () => {

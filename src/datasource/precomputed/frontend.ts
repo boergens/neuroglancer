@@ -796,11 +796,13 @@ async function getVolumeDataSource(
         verifyPositiveInt,
       ),
       blockSize: Array.isArray(disk.blockSize)
-        ? parseFixedLengthArray(
-            [0, 0] as [number, number],
-            disk.blockSize,
-            verifyPositiveInt,
-          )
+        ? disk.blockSize.length === 2 && disk.blockSize[0] === "full"
+          ? ["full", verifyPositiveInt(disk.blockSize[1])]
+          : parseFixedLengthArray(
+              [0, 0] as [number, number],
+              disk.blockSize,
+              verifyPositiveInt,
+            )
         : verifyPositiveInt(disk.blockSize),
       views: verifyStringArray(disk.views),
       diskBytes: parseArray(disk.diskBytes, verifyPositiveInt),

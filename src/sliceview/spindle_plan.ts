@@ -4,14 +4,29 @@
 // The viewer and hdd/layout.py both use XYZ coordinates.
 export type Size = [number, number, number];
 export type Grid = [number, number];
-export type BlockSize = number | [number, number];
+export type BlockSize = number | [number | "full", number];
+
+export function isBand(block: BlockSize) {
+  return Array.isArray(block) && block[0] === "full";
+}
 
 export function blockShape(block: BlockSize): [number, number] {
-  return Array.isArray(block) ? block : [block, block];
+  if (!Array.isArray(block)) return [block, block];
+  return [block[0] === "full" ? 2 ** 24 : block[0], block[1]];
 }
 
 export function blockArgument(block: BlockSize) {
   return Array.isArray(block) ? block.join("x") : String(block);
+}
+
+export function blockLabel(block: BlockSize) {
+  if (isBand(block)) return "Band " + blockShape(block)[1];
+  return Array.isArray(block) ? block.join("×") : block + "²";
+}
+
+export function tileLabel(block: BlockSize, tile: number) {
+  const height = blockShape(block)[1];
+  return isBand(block) && tile !== height ? tile + "×" + height : tile + "²";
 }
 
 export const panelAxes = {
@@ -80,6 +95,21 @@ export function largestStripeBytes(
   const [bw, bh] = blockShape(block);
   let total = 4096;
   for (const size of sizes) {
+    if (isBand(block)) {
+      // For row j of plane k use drive (k - j) mod ny. Complete
+      // cycles are balanced. Drive zero gets the largest overlap
+      // of the remaining rows with the remaining planes, including
+      // the shorter final row if there are more planes than rows.
+      const rows = Math.floor(size[v] / bh);
+      const q = Math.floor(size[n] / ny);
+      const r = size[n] % ny;
+      const full =
+        rows * q + Math.floor(rows / ny) * r + Math.min(rows % ny, r);
+      const partial = q + Number(rows % ny < r);
+      total +=
+        full * align(size[u] * bh) + partial * align(size[u] * (size[v] % bh));
+      continue;
+    }
     const w = longestStripe(size[u], bw, nx);
     const h = longestStripe(size[v], bh, ny);
     const row = (height: number) =>
@@ -139,16 +169,19 @@ export function spindlePlan(
     throw new Error("Invalid panel dimensions or resolution target.");
   }
   const shape = blockShape(block);
+  const bands = isBand(block);
   if (
     shape.length !== 2 ||
-    shape.some(
-      (side) =>
-        !Number.isInteger(side) ||
-        side <= 0 ||
-        side > 2048 ||
-        side % 2 ||
-        side % tile,
-    )
+    shape
+      .slice(bands ? 1 : 0)
+      .some(
+        (side) =>
+          !Number.isInteger(side) ||
+          side <= 0 ||
+          side > 2048 ||
+          side % 2 ||
+          side % tile,
+      )
   ) {
     throw new Error(
       "Each block side must be even, at most 2048 and a multiple of the tile side.",
@@ -158,7 +191,10 @@ export function spindlePlan(
   if (
     installed &&
     (installed.length !== 2 ||
-      installed.some((x) => !Number.isInteger(x) || x < 1 || x > 64))
+      installed.some(
+        (x) => !Number.isInteger(x) || x < 1 || x > (bands ? 4096 : 64),
+      ) ||
+      (bands && installed[0] !== 1))
   ) {
     throw new Error("Invalid spindle grid.");
   }
@@ -179,20 +215,29 @@ export function spindlePlan(
       Math.min(Math.ceil(n / step), 1 + Math.ceil((pixels * ratio) / step));
     const x = count(size[u], width, bw);
     const y = count(size[v], height, bh);
-    const tileRows = count(size[v], height, tile);
-    const tiles = count(size[u], width, tile) * tileRows;
+    const tileRows = bands ? y : count(size[v], height, tile);
+    const tileColumns = count(size[u], width, tile);
+    const tiles = tileColumns * tileRows;
     // A coalesced read lies inside both the physical block and the band
     // of requested tile rows, including all intervening columns. Even at
     // a clipped right edge its first byte rounds back by at most 4095.
     const w = Math.min(bw, size[u]);
     const h = Math.min(bh, size[v]);
-    const bytes = Math.min(align(w * h), align(w * tileRows * tile + 4095));
+    const span = bands ? tileColumns * tile * h : w * tileRows * tile;
+    const bytes = Math.min(align(w * h), align(span + 4095));
+    if (bands && bytes > 64 * 1024 ** 2)
+      throw new BatchLimitError(
+        "This window exceeds the 64 MiB band read limit.",
+      );
     return { x, y, bytes, tiles };
   });
   // Mirror Layout.batch_limit in hdd/layout.py. Splitting a block between
   // batches could require a second seek, even with a wide enough grid.
   const tileCount = loads.reduce((s, p) => s + p.tiles, 0);
-  const batchLimit = Math.min(2048, Math.floor((128 << 20) / tile ** 2));
+  const batchLimit = Math.min(
+    2048,
+    Math.floor((128 << 20) / (tile * (bands ? bh : tile))),
+  );
   if (tileCount > batchLimit) {
     throw new BatchLimitError(
       "This viewport can exceed the local batch limit of " +
@@ -209,7 +254,7 @@ export function spindlePlan(
   const packedBytes =
     copies *
     views.reduce(
-      (s, p) => s + largestStripeBytes(sizes, p, shape, [1, 1]) - 4096,
+      (s, p) => s + largestStripeBytes(sizes, p, block, [1, 1]) - 4096,
       0,
     );
   const oneRound: Grid = [
@@ -220,7 +265,7 @@ export function spindlePlan(
     const [nx, ny] = grid;
     const spindles = nx * ny * views.length * copies;
     const maxBytes = Math.max(
-      ...views.map((p) => largestStripeBytes(sizes, p, shape, grid)),
+      ...views.map((p) => largestStripeBytes(sizes, p, block, grid)),
     );
     const rounds = Math.max(
       ...loads.map((p) => Math.ceil(p.x / nx) * Math.ceil(p.y / ny)),
@@ -250,7 +295,25 @@ export function spindlePlan(
   // common rectangular grids that the packer can actually produce.
   const bestTime = evaluate(oneRound);
   let recommended: ReturnType<typeof evaluate> | undefined;
-  for (let x = 1; x <= 64; ++x) {
+  const capacityFloor =
+    copies * Math.ceil(packedBytes / copies / (hw.driveTB * 1e12));
+  if (bands) {
+    const lower = Math.max(
+      1,
+      Math.ceil(capacityFloor / (views.length * copies)),
+    );
+    for (let y = lower; y <= 4096; ++y) {
+      const candidate = evaluate([1, y]);
+      if (
+        candidate.fits &&
+        (bestTime.onTime ? candidate.onTime : candidate.rounds === 1)
+      ) {
+        recommended = candidate;
+        break;
+      }
+    }
+  }
+  for (let x = 1; !bands && x <= 64; ++x) {
     if (recommended && x * views.length * copies > recommended.spindles) break;
     let lo = 1,
       hi = 65;
@@ -284,8 +347,7 @@ export function spindlePlan(
     bestTime,
     installed: installed && evaluate(installed),
     levels: sizes.length,
-    capacityFloor:
-      copies * Math.ceil(packedBytes / copies / (hw.driveTB * 1e12)),
+    capacityFloor,
     views,
     copies,
     blockCount,
@@ -348,14 +410,15 @@ export function* blockOptions(
   hardware: Hardware,
   copies = 1,
   tiles = [256, 128],
+  bandsOnly = false,
 ): Generator<BlockOption | undefined> {
   for (const tile of tiles) {
     if (!Number.isInteger(tile) || tile < 64 || tile > 2048)
       throw new Error("Use a tile size from 64 to 2048 for the layout search.");
     const step = tile % 2 ? tile * 2 : tile;
-    for (let w = step; w <= 2048; w += step) {
+    for (let w = 0; w <= (bandsOnly ? 0 : 2048); w += step) {
       for (let h = step; h <= 2048; h += step) {
-        const block: BlockSize = w === h ? w : [w, h];
+        const block: BlockSize = w === h ? w : [w || "full", h];
         let result: BlockOption | undefined;
         try {
           const plan = spindlePlan(
@@ -388,6 +451,34 @@ export function* blockOptions(
       }
     }
   }
+}
+
+/** Fast initial estimate for a volume with no existing pack. The user
+ * can run the wider search separately without slowing ordinary navigation.
+ */
+export function initialLayout(
+  size: Size,
+  panels: PanelSize[],
+  hardware: Hardware,
+) {
+  const choices = compareBlockOptions(
+    blockOptions(size, panels, hardware, 1, [256, 128], true),
+  );
+  const first = choices[0];
+  if (first?.onTime) return first;
+  // At high display resolutions a full band can take too long to transfer.
+  // Retain a conventional block candidate even if the band search failed.
+  const tile = 256;
+  const block = 768;
+  let fallback;
+  try {
+    fallback = spindlePlan(size, panels, block, tile, hardware).recommended;
+  } catch (error) {
+    if (!(error instanceof BatchLimitError)) throw error;
+  }
+  return first && (!fallback || first.latencyMs < fallback.latencyMs)
+    ? first
+    : { block, tile };
 }
 
 /** Fewest on-time drives first, then only configurations that reduce latency.

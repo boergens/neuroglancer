@@ -331,6 +331,18 @@ class Reader:
 
     async def read(self, block: Block, tiles: list[Tile]):
         start, count = byte_span(tiles)
+        if count > self.index.layout.max_block_bytes:
+            # A browser can ask for two remote tiles in the same long band,
+            # e.g. in several unrelated panels. Bound both the physical span
+            # and the direct buffer in this case, preserving request order.
+            if len(tiles) < 2:
+                raise ValueError("Single tile exceeds the read buffer")
+            ordered = sorted(tiles, key=lambda t: t.start)
+            mid = len(ordered) // 2
+            data = {}
+            for half in (ordered[:mid], ordered[mid:]):
+                data.update(zip(half, await self.read(block, half)))
+            return [data[t] for t in tiles]
         disk = self.disks[block.disk]
         data = await disk.submit(
             asyncio.get_running_loop(), block.offset + start, count

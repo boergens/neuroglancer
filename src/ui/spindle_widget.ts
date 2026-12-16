@@ -15,6 +15,8 @@ import {
   capacityDrives,
   driveTest,
   fastDrives,
+  initialLayout,
+  isBand,
   panelAxes,
   spindlePlan,
 } from "#src/sliceview/spindle_plan.js";
@@ -69,7 +71,7 @@ function volumes(viewer: Viewer) {
           name: managed.name,
           size: [upper[0] - lower[0], upper[1] - lower[1], upper[2] - lower[2]],
           disk,
-          tile: disk ? Math.max(...chunkDataSize) : 256,
+          tile: disk ? Math.min(...chunkDataSize.filter((n) => n > 1)) : 256,
           panels: [],
           unsupported: false,
           anisotropic:
@@ -506,7 +508,7 @@ export class SpindleWidget extends RefCounted {
     let warning = false;
     let advisory = false;
     for (const volume of data) {
-      const { size, name, disk, tile, panels } = volume;
+      const { size, name, disk, panels } = volume;
       const article = document.createElement("article");
       output.append(article);
       const line = (tag: string, value: string) => {
@@ -529,10 +531,13 @@ export class SpindleWidget extends RefCounted {
         warning = true;
         continue;
       }
-      const block = disk?.blockSize ?? 1024;
+      let block, tile;
       const copies = disk?.copies ?? 1;
       let plan: ReturnType<typeof spindlePlan>;
       try {
+        ({ block, tile } = disk
+          ? { block: disk.blockSize, tile: volume.tile }
+          : initialLayout(size, panels, hw));
         plan = spindlePlan(size, panels, block, tile, hw, disk?.grid, copies);
       } catch (e) {
         line("p", (e as Error).message);
@@ -637,6 +642,14 @@ export class SpindleWidget extends RefCounted {
           bytes(rec.maxBytes) +
           " on the fullest drive.",
       );
+      if (isBand(block)) {
+        line(
+          "small",
+          "Full-width bands are " +
+            blockShape(block)[1] +
+            " voxels high. One read fetches the visible columns of each band.",
+        );
+      }
       line(
         "small",
         "Up to " +

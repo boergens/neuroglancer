@@ -8,6 +8,7 @@ import time
 from collections import Counter
 from contextlib import ExitStack, aclosing
 
+from .hardware import io_bytes
 from .layout import AXES
 from .reader import Reader
 from .render import MAX_TEXTURES, SectionRenderer
@@ -111,6 +112,29 @@ async def read_frame(reader, camera, target):
     )
 
 
+class RamReplay:
+    """Repeat the visible reads with ready-to-upload bytes in CPU RAM."""
+
+    def __init__(self, index):
+        self.index = index
+
+    def stage(self, captured):
+        # Copy only this frame's ranges. Never assume an AIO buffer stays
+        # unchanged after the next primary frame begins.
+        self.data = {
+            block: (start, bytes(memoryview(raw)[:length]))
+            for block, (start, raw, length) in captured.items()
+        }
+
+    async def read_regions(self, regions, on_submit):
+        on_submit()
+        for r in regions:
+            start, data = self.data[r.block]
+            if (r.start, r.count) != (start, len(data)):
+                raise RuntimeError("RAM replay requested a different byte range")
+            yield r, data
+
+
 async def timed_frame(
     renderer, camera, target, output, overlay, capture=None, *, reuse=False
 ):
@@ -140,6 +164,8 @@ async def benchmark(args):
         raise ValueError("Pixel verification requires GPU rendering")
     if args.reads_only and args.compare_resident:
         raise ValueError("--compare-resident requires GPU rendering")
+    if args.reads_only and args.compare_ram:
+        raise ValueError("--compare-ram requires GPU rendering")
     if args.refresh_hz is not None and (
         args.reads_only or not 0 < args.refresh_hz < math.inf
     ):
@@ -181,6 +207,10 @@ async def benchmark(args):
             stack.callback(output.release)
             renderer = SectionRenderer(ctx, reader)
             stack.callback(renderer.release)
+            if args.compare_ram:
+                replay = RamReplay(index)
+                ram_renderer = SectionRenderer(ctx, replay)
+                stack.callback(ram_renderer.release)
             overlay = Overlay(ctx, max(1, min(2, args.screen[1] / 1200)))
             stack.callback(overlay.release)
         initialized = time.perf_counter()
@@ -194,7 +224,7 @@ async def benchmark(args):
                 if args.max_reads or args.alternate_ends:
                     end = (1 if i % 2 else -1) if args.alternate_ends else 0
                     camera = peak_camera(index, camera, args.screen, rng, end)
-            captured = {} if args.verify else None
+            captured = {} if args.verify or args.compare_ram else None
             backing = [d.backing_ms for d in reader.disks]
             modeled = [d.modeled_ms for d in reader.disks]
             if args.reads_only:
@@ -207,6 +237,24 @@ async def benchmark(args):
                     row["verified_pixels"] = check_pixels(
                         index, camera, target, captured
                     )
+                if args.compare_ram:
+                    replay.stage(captured)
+                    ram = await timed_frame(
+                        ram_renderer, camera, target, output, overlay
+                    )
+                    if (
+                        ram["reused"]
+                        or ram["bytes"] != row["bytes"]
+                        or ram["reads"] != row["reads"]
+                    ):
+                        raise RuntimeError(
+                            "RAM replay must upload the identical ranges"
+                        )
+                    row["ram_ms"] = ram["ms"]
+                    if args.verify:
+                        row["ram_verified_pixels"] = check_pixels(
+                            index, camera, target, captured
+                        )
                 if args.compare_resident and i >= 0 and row["reads"] <= MAX_TEXTURES:
                     resident = await timed_frame(
                         renderer, camera, target, output, overlay, reuse=True
@@ -230,8 +278,16 @@ async def benchmark(args):
                 )
             if i < 0:
                 first = row
+                initial_bytes = io_bytes()
             else:
                 rows.append({**row, "position": camera.position, "zoom": camera.zoom})
+        final_bytes = io_bytes()
+        actual = (
+            None
+            if initial_bytes is None or final_bytes is None
+            else final_bytes - initial_bytes
+        )
+        requested = sum(r["bytes"] for r in rows)
         elapsed = [r["ms"] for r in rows]
         report = {
             "measurement": "read completion"
@@ -269,6 +325,9 @@ async def benchmark(args):
             "peak_reads_per_stripe": max(row["serial"] for row in rows),
             "reads": distribution([row["reads"] for row in rows]),
             "bytes": distribution([row["bytes"] for row in rows]),
+            "requested_bytes": requested,
+            "kernel_read_bytes": actual,
+            "storage_io_accounted": None if actual is None else actual >= requested > 0,
             "levels": sorted(set(row["level"] for row in rows)),
             "verified_pixels": sum(row.get("verified_pixels", 0) for row in rows),
         }
@@ -282,6 +341,15 @@ async def benchmark(args):
         ):
             if key in first:
                 report[key] = distribution(r[key] for r in rows)
+        if args.compare_ram:
+            report["ram_replay"] = {
+                "measurement": "CPU RAM ranges staged before each replay. Includes GPU upload, drawing, final copy and readout.",
+                "count": len(rows),
+                "elapsed_ms": distribution(r["ram_ms"] for r in rows),
+                "disk_minus_ram_ms": distribution(r["ms"] - r["ram_ms"] for r in rows),
+                "misses": sum(r["ram_ms"] >= args.target_ms for r in rows),
+                "verified_pixels": sum(r.get("ram_verified_pixels", 0) for r in rows),
+            }
         if args.compare_resident:
             resident_times = [r["resident_ms"] for r in rows if "resident_ms" in r]
             report["gpu_resident_redraw"] = {
@@ -303,10 +371,16 @@ async def benchmark(args):
         if args.output:
             with args.output.open("x") as stream:
                 json.dump(dict(summary=report, results=rows), stream, indent=2)
-        if args.require_hdd and not reader.independent_hdds:
+        if args.require_hdd and not (
+            reader.independent_hdds
+            and report["storage_io_accounted"]
+            and not report["read_errors"]
+        ):
             raise SystemExit(
-                "The OS did not report an independent rotating device per file with direct, unsimulated I/O."
+                "Expected independent rotating devices, direct unsimulated reads, kernel I/O counters and no read errors."
             )
+        if args.require_target and not requested:
+            raise SystemExit("No reads were measured. Choose a visible zoom.")
         if args.require_target and report.get(
             "modeled_misses_with_refresh", report["misses"]
         ):

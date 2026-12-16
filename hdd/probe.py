@@ -10,22 +10,10 @@ import stat
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
-from pathlib import Path
 
 from .benchmark import distribution
-from .hardware import independent_rotating, topology
-from .layout import ALIGNMENT
-
-
-def io_bytes():
-    """Linux storage-layer bytes, distinct from bytes returned to userspace."""
-    try:
-        for line in Path("/proc/self/io").read_text().splitlines():
-            if line.startswith("read_bytes:"):
-                return int(line.split()[1])
-    except (OSError, ValueError, IndexError):
-        pass
-    return None
+from .hardware import independent_rotating, io_bytes, topology
+from .layout import ALIGNMENT, MAX_BAND_READ
 
 
 def offsets(rng, size, length, count):
@@ -49,8 +37,8 @@ def probe_files(args):
     length = args.read_bytes
     if not hasattr(os, "O_DIRECT") or not hasattr(os, "preadv"):
         raise OSError("Probe requires Linux with direct reads")
-    if not ALIGNMENT <= length <= 2048**2 or length % ALIGNMENT:
-        raise ValueError("Use a multiple of 4096 bytes up to 4 MiB")
+    if not ALIGNMENT <= length <= MAX_BAND_READ or length % ALIGNMENT:
+        raise ValueError("Use a multiple of 4096 bytes up to 64 MiB")
     if not 0 < args.budget_ms < math.inf:
         raise ValueError("Enter a positive disk budget in milliseconds")
     if args.output and args.output.exists():

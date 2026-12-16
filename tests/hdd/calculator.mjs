@@ -25,30 +25,30 @@ try {
     assert.equal(await page.locator("#count").textContent(), count);
     assert.equal(await page.locator("#time").textContent(), time);
   };
-  await check("12", "27.32");
+  await check("6", "27.80");
   assert.match(
     await page.locator("#pack-command").textContent(),
-    /--grid 2x2 --block 1408x768 --tile 128/,
+    /--grid 1x2 --block fullx768 --tile 128/,
   );
   if (capture)
     await page.screenshot({ path: capture + ".png", fullPage: true });
   await page.locator("#probe summary").click();
   assert.match(
     await page.locator("#probe-command").textContent(),
-    /--read-bytes 1081344 --span-bytes \d+ --budget-ms 18\.833 --require-hdd --require-target/,
+    /--read-bytes 1183744 --span-bytes \d+ --budget-ms 18\.833 --require-hdd --require-target/,
   );
   await page.locator("#probe summary").click();
-  await page.getByRole("button", { name: "Plan for 18 drives" }).click();
-  await check("18", "24.74");
+  await page.getByRole("button", { name: "Plan for 9 drives" }).click();
+  await check("9", "24.99");
   await input("mirror").check();
-  await check("24", "27.32");
+  await check("12", "27.80");
   assert.match(
     await page.locator("#pack-command").textContent(),
-    /--mirror-drives .*13\.\.24/,
+    /--mirror-drives .*07\.\.12/,
   );
   await input("mirror").uncheck();
   await input("layout").selectOption("xy");
-  await check("8", "28.72");
+  await check("4", "29.05");
   await input("profile").selectOption("capacity");
   await result.waitFor();
   assert.equal(await page.locator("#count").textContent(), "Out of reach");
@@ -64,19 +64,19 @@ try {
   await input("z").fill("");
   assert(await result.isHidden());
   await page.getByRole("button", { name: "Reset example" }).click();
-  await check("12", "27.32");
+  await check("6", "27.80");
   await page.locator("form summary").click();
   await input("tile").selectOption("256");
-  await check("12", "27.78");
+  await check("6", "28.74");
   await input("driveTB").fill("0.000001");
   await page
     .locator("#status")
     .filter({ hasText: "No tested layout fits" })
     .waitFor();
   await input("driveTB").fill("0.9");
-  await check("12", "27.78");
+  await check("6", "28.74");
   await input("targetMs").fill("25");
-  await check("18", "24.98");
+  await check("12", "24.37");
   await page.setViewportSize({ width: 382, height: 782 });
   assert(
     await page.evaluate(

@@ -19,7 +19,8 @@ const help = `Estimate independent spindles for an 8-bit isotropic volume.
   --size XxYxZ             volume in voxels (required)
   --panel WxH              pixels in each panel (default 1920x1080)
   --views xy,xz,yz         simultaneous orthogonal panels (default xy)
-  --block 1024 --tile 256  block side (or WxH, e.g. 1536x768) and tile side
+  --block 1024 --tile 256  block side (or WxH, e.g. 1536x768) and tile width
+  --block fullx512          full-width bands with --grid 1xN for N drives per view
   --optimize               search block shapes for the fewest drives. Uses
                            128 and 256 tiles unless you specify --tile
   --grid 4x3               also evaluate this grid per view
@@ -113,9 +114,11 @@ function main() {
   }
   const block =
     alternatives?.[0].block ??
-    (a.block?.toLowerCase().includes("x")
-      ? dimensions(a.block, 2)
-      : Number(a.block ?? 1024));
+    (a.block?.toLowerCase().startsWith("fullx")
+      ? ["full", dimensions(a.block.slice(5), 1)[0]]
+      : a.block?.toLowerCase().includes("x")
+        ? dimensions(a.block, 2)
+        : Number(a.block ?? 1024));
   const tile = alternatives?.[0].tile ?? Number(a.tile ?? 256);
   const plan = spindlePlan(
     size,

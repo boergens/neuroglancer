@@ -5,6 +5,8 @@ Disk coordinates and the public API use XYZ. NumPy arrays use ZYX.
 Each view has an independent rectangular grid of spindles. Within a plane,
 neighboring blocks cycle through that grid. Within each block, consecutive
 planes are adjacent and a single plane contains a row-major array of tiles.
+Full-width bands use column-major tiles and rotate drives across both the
+normal axis and the vertical axis. A window can seek into a band anywhere.
 """
 
 from dataclasses import dataclass
@@ -17,6 +19,7 @@ FORMAT = "neuroglancer-hdd-v1"
 # 256² tiles, including the extra tiles needed at a scale transition.
 MAX_PENDING = 2048
 MAX_PAYLOAD = 128 << 20
+MAX_BAND_READ = 64 << 20
 # Horizontal, vertical, normal axes of Neuroglancer's orthogonal panels.
 AXES = {"xy": (0, 1, 2), "xz": (0, 2, 1), "yz": (2, 1, 0)}
 XYZ = tuple[int, int, int]
@@ -84,10 +87,50 @@ def stripe_width(size: int, side: int, n: int, index: int) -> int:
 
 
 @dataclass(frozen=True)
+class BandStripe:
+    """A single scale on one drive. Row j of plane k uses (k - j) mod D.
+
+    Store all planes belonging to the same band row and drive together.
+    Every row contributes depth // D records per drive, with one extra
+    for residues (j + drive) mod D below depth % D.
+    """
+
+    base: int
+    width: int
+    height: int
+    depth: int
+    side: int
+    drives: int
+    drive: int
+
+    def before(self, rows: int) -> int:
+        q, r = divmod(self.depth, self.drives)
+        cycles, tail = divmod(rows + self.drive, self.drives)
+        return rows * q + cycles * r + min(r, tail) - min(r, self.drive)
+
+    @property
+    def end(self) -> int:
+        rows, tail = divmod(self.height, self.side)
+        full = self.before(rows)
+        extra = self.before(rows + 1) - full
+        return (
+            self.base
+            + full * align(self.width * self.side)
+            + extra * align(self.width * tail)
+        )
+
+    def block(self, disk: int, col: int, row: int, plane: int) -> Block:
+        height = min(self.side, self.height - row * self.side)
+        start = self.base + self.before(row) * align(self.width * self.side)
+        start += (plane // self.drives) * align(self.width * height)
+        return Block(disk, start, self.width, height)
+
+
+@dataclass(frozen=True)
 class Layout:
     size: XYZ
     grid: tuple[int, int] = (4, 3)
-    block_size: int | tuple[int, int] = 1024
+    block_size: int | tuple[int | str, int] = 1024
     tile_size: int = 256
     views: tuple[str, ...] = tuple(AXES)
     voxel_nm: float = 20
@@ -97,10 +140,15 @@ class Layout:
             type(n) is int and 0 < n <= 2**24 for n in self.size
         ):
             raise ValueError("Expected three positive dimensions up to 2^24 voxels")
+        if isinstance(self.block_size, list):
+            object.__setattr__(self, "block_size", tuple(self.block_size))
+        limits = (1, 4096) if self.bands else (64, 64)
         if len(self.grid) != 2 or not all(
-            type(n) is int and 0 < n <= 64 for n in self.grid
+            type(n) is int and 0 < n <= limit for n, limit in zip(self.grid, limits)
         ):
-            raise ValueError("Expected two grid dimensions from 1 to 64")
+            raise ValueError(
+                "Use 1xN (1 to 4096 drives) for bands, or up to 64x64 for blocks"
+            )
         if (
             not self.views
             or len(set(self.views)) != len(self.views)
@@ -109,8 +157,6 @@ class Layout:
             raise ValueError("Expected a nonempty subset of xy,xz,yz")
         if not (0 < self.voxel_nm < float("inf")):
             raise ValueError("Expected positive, finite voxel spacing")
-        if isinstance(self.block_size, list):
-            object.__setattr__(self, "block_size", tuple(self.block_size))
         if not (
             (type(self.block_size) is int or isinstance(self.block_size, tuple))
             and len(self.block_shape) == 2
@@ -121,7 +167,7 @@ class Layout:
                 and self.tile_size <= d <= 2048
                 and d % self.tile_size == 0
                 and d % 2 == 0
-                for d in self.block_shape
+                for d in (self.block_shape[1:] if self.bands else self.block_shape)
             )
         ):
             raise ValueError(
@@ -129,7 +175,18 @@ class Layout:
             )
 
     @property
+    def bands(self) -> bool:
+        return (
+            isinstance(self.block_size, tuple)
+            and len(self.block_size) == 2
+            and self.block_size[0] == "full"
+        )
+
+    @property
     def block_shape(self):
+        if self.bands:
+            # One horizontal block for every legal volume width.
+            return 2**24, self.block_size[1]
         if isinstance(self.block_size, tuple):
             return self.block_size
         return self.block_size, self.block_size
@@ -137,6 +194,10 @@ class Layout:
     @property
     def max_block_bytes(self):
         w, h = self.block_shape
+        if self.bands:
+            # Only a window into the band is read. This covers a 16K-wide
+            # panel at the largest supported band height near a scale change.
+            return min(MAX_BAND_READ, align(max(self.size) * h))
         return align(w * h)
 
     @property
@@ -148,8 +209,12 @@ class Layout:
         return self.disks_per_view * len(self.views)
 
     @property
+    def tile_height(self):
+        return self.block_shape[1] if self.bands else self.tile_size
+
+    @property
     def batch_limit(self):
-        return min(MAX_PENDING, MAX_PAYLOAD // self.tile_size**2)
+        return min(MAX_PENDING, MAX_PAYLOAD // (self.tile_size * self.tile_height))
 
     def levels(self):
         size = self.size
@@ -160,8 +225,10 @@ class Layout:
             size = tuple((n + 1) // 2 for n in size)
 
     def chunk_shape(self, view: str) -> XYZ:
-        normal = AXES[view][2]
-        return tuple(1 if i == normal else self.tile_size for i in range(3))
+        u, v, n = AXES[view]
+        shape = [1, 1, 1]
+        shape[u], shape[v] = self.tile_size, self.tile_height
+        return tuple(shape)
 
     def info(self) -> dict:
         return {
@@ -188,7 +255,7 @@ class Index:
     def __init__(self, layout: Layout):
         self.layout = layout
         self.sizes = list(layout.levels())
-        self.stripes: list[list[Stripe]] = []
+        self.stripes: list[list[Stripe | BandStripe]] = []
         self.lengths = [ALIGNMENT] * layout.disks  # one header per file
         nx, ny = layout.grid
         w, h = layout.block_shape
@@ -199,23 +266,32 @@ class Index:
                 for y in range(ny):
                     for x in range(nx):
                         disk = len(stripes)
-                        stripe = Stripe(
-                            self.lengths[disk],
-                            stripe_width(size[u], w, nx, x),
-                            stripe_width(size[v], h, ny, y),
-                            size[n],
-                            w,
-                            h,
-                        )
+                        if layout.bands:
+                            stripe = BandStripe(
+                                self.lengths[disk], size[u], size[v], size[n], h, ny, y
+                            )
+                        else:
+                            stripe = Stripe(
+                                self.lengths[disk],
+                                stripe_width(size[u], w, nx, x),
+                                stripe_width(size[v], h, ny, y),
+                                size[n],
+                                w,
+                                h,
+                            )
                         self.lengths[disk] = stripe.end
                         stripes.append(stripe)
             self.stripes.append(stripes)
 
     def block(self, level: int, view_index: int, bx: int, by: int, plane: int) -> Block:
         nx, ny = self.layout.grid
-        col, x = divmod(bx, nx)
-        row, y = divmod(by, ny)
-        disk = view_index * nx * ny + y * nx + x
+        if self.layout.bands:
+            col, row = 0, by
+            disk = view_index * ny + (plane - by) % ny
+        else:
+            col, x = divmod(bx, nx)
+            row, y = divmod(by, ny)
+            disk = view_index * nx * ny + y * nx + x
         return self.stripes[level][disk].block(disk, col, row, plane)
 
     def tile(self, level: int, view_index: int, position: XYZ) -> Tile:
@@ -227,14 +303,14 @@ class Index:
         u, v, n = AXES[self.layout.views[view_index]]
         bw, bh = self.layout.block_shape
         t = self.layout.tile_size
-        x, y, z = position[u] * t, position[v] * t, position[n]
+        x, y, z = position[u] * t, position[v] * self.layout.tile_height, position[n]
         size = self.sizes[level]
         if not (0 <= x < size[u] and 0 <= y < size[v] and 0 <= z < size[n]):
             raise ValueError("Outside the volume")
         bx, tx = divmod(x, bw)
         by, ty = divmod(y, bh)
         block = self.block(level, view_index, bx, by, z)
-        w, h = min(t, block.width - tx), min(t, block.height - ty)
+        w, h = min(t, block.width - tx), min(self.layout.tile_height, block.height - ty)
         return Tile(block, ty * block.width + tx * h, w * h)
 
     def bounds(self, panel_width: int, panel_height: int) -> dict:
@@ -260,6 +336,12 @@ class Index:
                 align(block_width * min(bh, h)),
                 align(block_width * tile_rows * tile + ALIGNMENT - 1),
             )
+            if self.layout.bands:
+                columns = min(ceil(w / tile), ceil(width / tile) + 1)
+                max_read = min(
+                    align(w * min(h, bh)),
+                    align(columns * tile * min(h, bh) + ALIGNMENT - 1),
+                )
             loads.append(
                 (
                     x * y,

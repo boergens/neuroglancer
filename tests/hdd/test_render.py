@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
-from hdd.benchmark import max_file_step
+from hdd.benchmark import RamReplay, max_file_step
 from hdd.layout import AXES, Index, Layout
 from hdd.pack import pack
 from hdd.reader import Reader
@@ -96,8 +96,10 @@ class SectionTests(unittest.TestCase):
             ((2, 4, 1), 2),
             ((5, 4, 7), (2, 4)),
             ((5, 7, 6), (4, 2)),
+            ((6, 7, 5), ("full", 2)),
         ]:
-            index = Index(Layout(size, (2, 2), block, 2))
+            grid = (1, 4) if block == ("full", 2) else (2, 2)
+            index = Index(Layout(size, grid, block, 2))
             for views in (("xy",), ("xz", "yz"), tuple(AXES)):
                 for zoom in (0.25, 1, 1.1, 1.3635, 2.75, 4.3, 1e6):
                     screen = (rng.randint(3, 14), rng.randint(3, 14))
@@ -143,6 +145,35 @@ class SectionTests(unittest.TestCase):
                 self.assertGreater(distance, 50)
         self.assertGreater(len(visited), 45)
 
+    def test_parallel_bands_and_transfer_bound(self):
+        rng = random.Random(122)
+        for count, height, views in [
+            (4, 512, ("xy",)),
+            (7, 256, ("xy",)),
+            (2, 768, tuple(AXES)),
+            (3, 384, tuple(AXES)),
+        ]:
+            layout = Layout(
+                (10000, 9613, 9827), (1, count), ("full", height), 128, views
+            )
+            index = Index(layout)
+            limit = index.bounds(*((1920, 1080) if len(views) == 1 else (960, 540)))
+            self.assertEqual(limit["max_reads_per_disk"], 1)
+            base = Camera((0.5,) * 3, 1.3635, views)
+            for i in range(140):
+                if i < 20:
+                    selected = peak_camera(index, base, (1920, 1080), rng)
+                else:
+                    at = tuple(rng.randrange(n) + 0.5 for n in layout.size)
+                    selected = Camera(at, 2 ** rng.uniform(-5, 10), views)
+                regions = list(visible_regions(index, selected, 1920, 1080))
+                disks = {r.block.disk for r in regions}
+                self.assertEqual(len(disks), len(regions))
+                if i < 20:
+                    self.assertEqual(disks, set(range(layout.disks)))
+                for r in regions:
+                    self.assertLessEqual(r.count, limit["max_bytes_per_read"])
+
     def test_bound_for_clipped_tile_rows(self):
         rng = random.Random(44)
         for block, tile in [
@@ -172,6 +203,46 @@ class RenderTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_widescreen_blocks(self):
         await self.check_render((96, 64))
+
+    async def test_full_width_bands(self):
+        await self.check_render(("full", 96), (1, 4))
+
+    async def test_band_with_more_than_four_gibibytes_before_the_window(self):
+        # Exercise a 16 GiB band without allocating an entire image. Generate
+        # each requested byte independently from its offset in the column.
+        try:
+            ctx = moderngl.create_standalone_context(backend="egl")
+        except Exception as exc:
+            self.skipTest("No EGL device: " + str(exc))
+        self.addCleanup(ctx.release)
+        layout = Layout((2**24, 1024, 1), (1, 1), ("full", 1024), 256, ("xy",))
+        index = Index(layout)
+        source = RamReplay(index)
+        renderer = SectionRenderer(ctx, source)
+        self.addCleanup(renderer.release)
+        target = ctx.simple_framebuffer((311, 123))
+        self.addCleanup(target.release)
+        for zoom in (0.125, 1, 1.3635):
+            camera = Camera((2**24 - 500.5, 442.25, 0.5), zoom, ("xy",))
+            (region,) = visible_regions(index, camera, *target.size)
+            self.assertGreater(region.start, 2**32)
+            self.assertLess(region.count, 1 << 20)
+            byte = np.arange(region.start, region.start + region.count, dtype=np.int64)
+            x = (byte // (1024 * 256)) * 256 + byte % 256
+            y = (byte // 256) % 1024
+            pixels = ((x * 17 + y * 23) % 256).astype(np.uint8)
+            source.stage({region.block: (region.start, pixels, region.count)})
+            pixels.fill(0)
+            result = await renderer.frame(camera, target)
+            self.assertEqual(result["bytes"], region.count)
+            screen = np.frombuffer(target.read(components=4), np.uint8).reshape(
+                123, 311, 4
+            )[::-1]
+            ax = np.floor(camera.position[0] + (np.arange(311) - 155) * zoom)
+            ay = np.floor(camera.position[1] + (np.arange(123) - 61) * zoom)
+            expected = ((ax * 17 + ay[:, None] * 23) % 256).astype(np.uint8)
+            np.testing.assert_array_equal(screen[:, :, 0], expected)
+            self.assertEqual(ctx.error, "GL_NO_ERROR")
 
     async def test_reuse_during_navigation(self):
         try:
@@ -219,7 +290,7 @@ class RenderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await draw(356.5, z=3, zoom=2))["reused"], 0)
         self.assertEqual((await draw(356.5, z=3, zoom=2, reuse=False))["reused"], 0)
 
-    async def check_render(self, block):
+    async def check_render(self, block, grid=(3, 2)):
         try:
             ctx = moderngl.create_standalone_context(backend="egl")
         except Exception as exc:
@@ -229,7 +300,7 @@ class RenderTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(tmp.cleanup)
         folder = Path(tmp.name)
         size = (287, 195, 37)
-        layout = Layout(size, (3, 2), block, 32)
+        layout = Layout(size, grid, block, 32)
         data = np.random.default_rng(7).integers(
             0, 256, size=size[::-1], dtype=np.uint8
         )

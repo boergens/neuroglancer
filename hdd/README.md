@@ -20,7 +20,7 @@ npm run build
 python3 -m venv build/hdd-env
 . build/hdd-env/bin/activate
 python -m pip install -r hdd/requirements-native.txt
-python -m hdd demo build/demo --grid 1x1
+python -m hdd demo build/demo --grid 1x3 --block fullx384 --tile 128
 python -m hdd serve build/demo --native
 ```
 
@@ -54,7 +54,7 @@ Click **HDD** on a visible 3D uint8 image, including an ordinary Precomputed sou
 
 Use **Measure browser Hz** to replace the 240 Hz assumption with the median browser frame rate over 32 refresh intervals. A compositor or power-saving mode can limit this rate. For fullscreen OpenGL, enter the physical display mode manually.
 
-Expand **Compare block sizes for a display** to size a fullscreen layout. Choose **Use this screen** or type the display dimensions in physical pixels. **Find fewest drives** compares 320 block and tile combinations. It starts with the least expensive layout by drive count that meets the budget, then lists configurations that reduce modeled time. Select a row for the exact packer options. A row labeled **over** misses the time budget even after parallelizing the reads. Change the viewer budget or drive assumptions to match your equipment.
+Expand **Compare block sizes for a display** to size a fullscreen layout. Choose **Use this screen** or type the display dimensions in physical pixels. **Find fewest drives** compares 344 choices of bands, rectangular blocks and tiles. It starts with the least expensive layout by drive count that meets the budget, then lists configurations that reduce modeled time. Select a row for the exact packer options. A row labeled **over** misses the time budget even after parallelizing the reads. Change the viewer budget or drive assumptions to match your equipment.
 
 The command line and toolbar share the [same planner](../src/sliceview/spindle_plan.ts). No volume or installed packages are needed for these commands.
 
@@ -62,24 +62,41 @@ The command line and toolbar share the [same planner](../src/sliceview/spindle_p
 node hdd/plan.mjs --size 10000x10000x10000 --views xy --panel 1920x1080
 node hdd/plan.mjs --size 10000x10000x10000 --views xy,xz,yz --panel 960x540
 node hdd/plan.mjs --size 10000x10000x10000 --views xy --panel 1920x1080 --optimize
-node hdd/plan.mjs --size 10000x10000x10000 --views xy,xz,yz --panel 960x540 --optimize --tile 256
+node hdd/plan.mjs --size 10000x10000x10000 --views xy,xz,yz --panel 960x540 --optimize
+node hdd/plan.mjs --size 10000x10000x10000 --views xy,xz,yz --panel 960x540 --block fullx384 --tile 128
 node hdd/plan.mjs --size 10000x10000x10000 --views xy --profile 7200 --json
 node hdd/plan.mjs --help
 ```
 
-Example counts use 1024 × 1024 × 1 physical blocks, 256 × 256 × 1 browser tiles, a 30 ms target and the illustrative 15,000 RPM profile below. The numbers include the multiscale pyramid and use decimal TB.
+### How many spindles?
 
-| Cube at 20 nm             |    Raw | XY at 1920 × 1080 | XY, XZ, YZ each at 960 × 540 | Packed for three planes |
-| ------------------------- | -----: | ----------------: | ---------------------------: | ----------------------: |
-| 10,000³ (200 µm per side) |   1 TB |                12 |                           18 |                 3.43 TB |
-| 20,000³ (400 µm per side) |   8 TB |                12 |                           36 |                27.43 TB |
-| 50,000³ (1 mm per side)   | 125 TB |               175 |                          525 |               428.57 TB |
+**For a 1 TB cube and a 1920 × 1080 display, start testing seven drives for XY or nine for three simultaneous sections.** These are independent drives, one file per drive, with no parity or mirroring. This example assumes 15,000 RPM, 7 ms full seek, 210 MB/s, 0.9 TB usable per drive, an 8 GB/s controller, 7 ms for the viewer and one 240 Hz refresh interval. The complete search finds smaller configurations with less margin. A 30 ms estimate is a screening criterion. Measure the slowest jumps on the intended hardware.
 
-For three 1920 × 1080 panels the 10,000³ example needs 36 drives. As the volume grows, capacity and the space used on the fullest drive dominate. The planner searches common rectangular grids up to 64 × 64 per plane. Each orientation has its own drives. It includes edge clipping, 4 KiB alignment and file headers. A valid grid must fit every stripe. Dividing total bytes by drive size gives only a lower bound.
+| Layout          | Drives | Options                                  | Maximum read |  Modeled |  Margin |
+| --------------- | -----: | ---------------------------------------- | -----------: | -------: | ------: |
+| One 1920 × 1080 |      4 | `--grid 1x4 --block fullx512 --tile 128` |     1.446 MB | 29.05 ms | 0.95 ms |
+| One 1920 × 1080 |  **7** | `--grid 1x7 --block fullx256 --tile 128` |     0.725 MB | 25.62 ms | 4.38 ms |
+| Three 960 × 540 |      6 | `--grid 1x2 --block fullx768 --tile 128` |     1.184 MB | 27.80 ms | 2.20 ms |
+| Three 960 × 540 |  **9** | `--grid 1x3 --block fullx384 --tile 128` |     0.594 MB | 24.99 ms | 5.01 ms |
+| Three 960 × 540 |     12 | `--grid 1x4 --block fullx256 --tile 128` |     0.397 MB | 24.06 ms | 5.94 ms |
 
-For the 1 TB example I would start testing **768 × 768 × 1** blocks. At 1920 × 1080, a single XY view needs 15 drives (5 × 3), while three half-size sections use 18 (3 × 2 per view). Both model at **24.98 ms**, leaving about 5 ms for variation. At this size, going to 512 × 512 brings the model down to 23.41 ms but requires 28 or 36 drives respectively. These estimates cover all positions and zooms under the assumptions below.
+The following are minima within the search at 30 ms. The counts include space for all scales. Capacities use decimal TB. Keeping the source, a backup or an additional mirror requires more storage.
 
-### Fewer drives with rectangular blocks
+| Cube at 20 nm             |    Raw | XY 1920 × 1080 | XY, XZ, YZ at 960 × 540 each | Packed for three views |
+| ------------------------- | -----: | -------------: | ---------------------------: | ---------------------: |
+| 10,000³ (200 µm per side) |   1 TB |              4 |                            6 |                3.43 TB |
+| 20,000³ (400 µm per side) |   8 TB |             11 |                           33 |               27.44 TB |
+| 50,000³ (1 mm per side)   | 125 TB |            159 |                          477 |              428.75 TB |
+
+### Full-width bands
+
+A band runs across one section of the volume. With `--block fullx384 --tile 128` it is 384 voxels high and contains 128 × 384 columns. Consecutive columns are adjacent on disk. A jump seeks directly to the columns in view, even when the band extends for gigabytes on both sides. The browser requests complete tiles. The fullscreen renderer can trim the ends down to the first and last visible voxels, subject to 4 KiB alignment.
+
+With `--grid 1x3` each orientation uses three drives. Band row `j` on slice `k` is placed on drive `(k − j) mod 3`. Any three consecutive rows in a section therefore use different heads. Changing slice also rotates the assignment to spread capacity across all drives. The manifest and dimensions determine the byte address, including clipped final rows. The planner checks the fullest file across all scales. It supports up to 4,096 drives per orientation. The host still has to support the corresponding files, controllers and enclosures.
+
+For a 540-pixel panel just before the scale changes, at most 737 voxel rows are visible. With an arbitrary origin that can touch three 384-high bands. A 960-pixel panel can touch 12 columns of width 128. Each read spans at most `12 × 128 × 384` bytes plus alignment. Three simultaneous views therefore need nine drives to avoid a second seek in this layout. Increasing band height to 768 allows two drives per view at the cost of a longer transfer.
+
+### Rectangular blocks
 
 On a wide display, changing the width and height of the on-disk blocks independently can save a row or column of disks. The following options are for the 1 TB example. Times include the assumed 7 ms of software work and one 240 Hz interval. Smaller tiles can increase browser overhead. Leave extra time for variation.
 
@@ -92,13 +109,13 @@ On a wide display, changing the width and height of the on-disk blocks independe
 | Three 960 × 540 |     12 | 2 × 2         | `--block 1536x768 --tile 256` | 27.78 ms |         2.22 ms |
 | Three 960 × 540 |     18 | 3 × 2         | `--block 768 --tile 256`      | 24.98 ms |         5.02 ms |
 
-The toolbar count uses the open block shape or the default 1024² for an unpacked source. The optional search considers square and rectangular blocks up to 2048 on each side, in multiples of a 128 or 256 pixel tile. Use `--optimize --tile 256` to restrict the search to larger tiles. For each shape it tests the smallest grid that meets the budget and fits the data. These are minima within the search. A lower target such as `--target-ms 25` reserves extra margin.
+The toolbar count uses the open pack layout. On an unpacked volume it first checks full-width bands, with a 768² fallback for very wide panels. The wider search also considers rectangular grids up to 64 × 64 with blocks up to 2048 on each side, in multiples of a 128 or 256 pixel tile width. Use `--optimize --tile 256` to restrict the search to larger tiles. For each shape it tests the smallest grid that meets the budget and fits the data. These are minima within the search. A lower target such as `--target-ms 25` reserves extra margin.
 
 ### What the estimate means
 
 - For an isotropic dyadic pyramid, the finest level chosen by Neuroglancer can cover up to `1.5 / (1.1 × renderScaleTarget)` voxels per screen pixel near a scale change. The last scale fits in one block. For an arbitrary origin, bound each axis by `1 + ceil(panelPixels × ratio / blockSide)`, clipped to the available blocks. Use horizontal and vertical sides separately. The block axes are X and Y in XY, X and Z in XZ, and Z and Y in YZ.
 - Neighboring blocks cycle through a grid. For a footprint of `X × Y` blocks on `A × B` drives, a drive handles up to `ceil(X/A) × ceil(Y/B)` reads. The planner minimizes count subject to space and timing. If the target is unreachable, it shows the grid for one read per drive and the reason for the shortfall.
-- Budget `rounds × (seekMs + 60000 / rpm)` for positioning and a full revolution. Add the greater of the per-drive transfer time and the shared controller transfer time, the viewer budget and one refresh interval. The reader takes the aligned span covering the requested tiles. A 960 × 540 panel can need up to seven 128-pixel tile rows. Even if a request spans all 1408 columns, that read fits in `align4096(1408 × 7 × 128 + 4095)` bytes. The extra 4095 covers rounding the start down at a clipped block edge. The model takes the smaller of this bound and the size of a full aligned block.
+- Budget `rounds × (seekMs + 60000 / rpm)` for positioning and a full revolution. Add the greater of the per-drive transfer time and the shared controller transfer time, the viewer budget and one refresh interval. The reader takes the aligned span covering the requested tiles. For rectangular blocks, the following example shows how the bound accounts for tile rows. A 960 × 540 panel can need up to seven 128-pixel tile rows. Even if a request spans all 1408 columns, that read fits in `align4096(1408 × 7 × 128 + 4095)` bytes. The extra 4095 covers rounding the start down at a clipped block edge. The model takes the smaller of this bound and the size of a full aligned block.
 - The fast profile assumes 0.9 TB usable, 7 ms full seek and 210 MB/s per drive. The [Seagate Exos 15E900 manual](https://www.seagate.com/www-content/product-content/enterprise-performance-savvio-fam/enterprise-performance-15k-hdd/ent-perf-15k-6/en-us/docs/100827313c.pdf#page=14) lists a 15,000 RPM spindle and 210–315 MB/s sustained rates. The capacity profile assumes 18 TB usable, 18 ms full seek and 108 MB/s per drive. The [Exos X18 SAS manual](https://www.seagate.com/files/www-content/product-content/enterprise-hdd-fam/exos-x18-channel/_shared/en-us/docs/100865853a.pdf#page=13) lists 7,200 RPM and 103–258 MiB/s. Both seek values are **assumptions**. For context, a different 15,000 RPM model, the [Seagate Cheetah 15K.7](https://www.seagate.com/staticfiles/support/disc/manuals/enterprise/cheetah/15K.7/SAS/100516226d.pdf#page=15), specifies a typical full-stroke read seek of 6.6 ms. Enter actual usable space, seek and transfer figures for your drives. A typical seek is not a deadline.
 - With an 8 GB/s controller, 7 ms viewer budget and 240 Hz refresh, a single 1 MiB read on the fast profile models **27.16 ms**. The capacity profile gives **47.21 ms**. More drives cannot remove the seek and rotation of the slowest participating drive. At 60 Hz a single refresh already consumes 16.67 ms.
 - These calculations assume idle drives at the start of the jump, contiguous extents, concurrent dispatch, no retries, an adequate controller and no other load. Firmware corrections, queued work, OS scheduling, compositing and screen scanout can all add latency. For example, [table 5 of the Exos 15E900 manual](https://www.seagate.com/files/www-content/product-content/enterprise-performance-savvio-fam/enterprise-performance-15k-hdd/ent-perf-15k-6/en-us/docs/100827313c.pdf#page=38) lists a maximum recovery time of 155 ms per logical block even at a read retry count of one. Smaller blocks can trade more drives for lower transfer time. The model does not give a hard real-time guarantee.
@@ -125,16 +142,16 @@ node hdd/plan.mjs --size 10000x10000x10000 --panel 960x540 --views xy,xz,yz \
 
 ## Pack your own data
 
-Use a new output directory. Keep the input immutable. Use the packer options printed by the planner. For the 18-spindle example, mount one independent filesystem per HDD and supply existing directories in order. This Bash example assumes `/mnt/disk01` through `/mnt/disk18`.
+Use a new output directory. Keep the input immutable. Use the packer options printed by the planner. For the nine-spindle band example, mount one independent filesystem per HDD and supply existing directories in order. This Bash example assumes `/mnt/disk01` through `/mnt/disk09`.
 
 ```bash
 python -m hdd pack /data/volume.npy /data/volume-hdd \
-  --voxel-nm 20 --views xy,xz,yz --block 768 --tile 256 --grid 3x2 \
-  --drives /mnt/disk{01..18}
+  --voxel-nm 20 --views xy,xz,yz --block fullx384 --tile 128 --grid 1x3 \
+  --drives /mnt/disk{01..09}
 python -m hdd serve /data/volume-hdd --direct --native
 ```
 
-The default layout is `--views xy,xz,yz --grid 4x3`. Omitting `--drives` puts all files in the output folder. `python -m hdd plan --size 10000x10000x10000 --grid 3x2 --block 768 --panel 960x540` prints exact file space and read bounds for a specified layout without writing data. Include `--views xy` for an XY-only pack. Switching to a plane missing from the pack can cause hundreds of serial reads.
+The default layout uses 1024² blocks on a 4 × 3 grid per view. Full-width bands default to a 1 × 7 grid. Set the grid explicitly to match the plan. Omitting `--drives` puts all files in the output folder. `python -m hdd plan --size 10000x10000x10000 --grid 1x3 --block fullx384 --tile 128 --panel 960x540` prints exact file space and read bounds for a specified layout without writing data. Include `--views xy` for an XY-only pack. Switching to a plane missing from the pack can cause hundreds of serial reads.
 
 | Input             | How to open it                                                                                                                |
 | ----------------- | ----------------------------------------------------------------------------------------------------------------------------- |
@@ -149,7 +166,7 @@ All inputs must have one uint8 channel. Specify the isotropic spacing with `--vo
 
 Use independent drives behind an HBA in JBOD mode. Grid columns vary fastest, then rows, then planes in `--views` order. Fine-grained RAID striping can make multiple logical stripes compete for every physical head. The default layout provides **no redundancy**. Keep a separate source or backup. On Linux, the viewer checks the filesystem devices and follows partitions and software RAID or device-mapper dependencies in sysfs. Shared drives and SSDs trigger warnings. A controller, virtual machine or remote filesystem can hide the real topology. Check the drive mapping physically.
 
-Each drive has one preallocated pack file. A small manifest maps stripes to paths. Address calculation uses volume geometry and scales, with no per-tile index read. Working memory during conversion scales with block volume, typically a few GiB at a side of 1024. The packer writes the first two levels together so it can downsample full-resolution data while it is still in memory. Later levels read the preceding scale from the packed files. Coarser levels average each 2 × 2 × 2 group, replicate odd edges and round to nearest. Interruptions can be resumed by repeating the pack command with `--resume`. Checkpoints flush all drives before recording progress. Paths and file stamps catch some changes to the source. They cannot detect every modification inside a directory tree.
+Each drive has one preallocated pack file. A small manifest maps stripes to paths. Address calculation uses volume geometry and scales, with no per-tile index read. Working memory during conversion scales with block volume, typically a few GiB at a side of 1024. Large cubes are transposed and written to independent orientations in parallel. The packer writes the first two levels together so it can downsample full-resolution data while it is still in memory. Later levels read the preceding scale from the packed files. Coarser levels average each 2 × 2 × 2 group, replicate odd edges and round to nearest. Interruptions can be resumed by repeating the pack command with `--resume`. Checkpoints flush all drives before recording progress. Paths and file stamps catch some changes to the source. They cannot detect every modification inside a directory tree.
 
 ### Optional mirrored reads
 
@@ -191,21 +208,62 @@ python -m hdd benchmark build/bench768 --direct --simulate 15k-worst --count 100
   --seed 518 --zoom 1.3635 --verify --output build/near-scale-change.json
 ```
 
-Use `--max-reads` to stress the peak number of visible blocks at each zoom. The benchmark finds the viewer positions that hit the most blocks by solving for where the screen pixel centers cross block boundaries. It samples among those positions, including any shared coordinates between panels. Position selection occurs outside the timed interval. A useful test is `--max-reads --zoom 1.3635`, just below a scale change. This stresses the number of simultaneous reads. Transfer sizes and physical seek distances can still vary.
+Use `--max-reads` to stress the peak number of visible blocks at each zoom. The benchmark finds the viewer positions that hit the most blocks by solving for where the screen pixel centers cross block boundaries. It samples among those positions, including any shared coordinates between panels. Position selection occurs outside the timed interval. A useful test is `--max-reads --zoom 1.3635`, just below a scale change. This stresses the number of simultaneous reads. For bands, it breaks ties by maximizing the number of horizontal tile columns. Transfer sizes and physical seek distances can still vary.
 
 For distant jumps, use `--alternate-ends --zoom 1.3635`. This also maximizes block count. It alternates between the first and last tenths of the span of eligible positions along each axis. The output reports the largest gap on any stripe between the previous read's end and the next read's start, as a percentage of file length. This measures logical access distance. The filesystem and drive firmware determine actual head motion.
+
+Add `--compare-ram` to stage a copy of each frame’s packed ranges in CPU RAM, outside the timer. The replay runs the same camera lookup, GPU uploads, drawing, readout and final synchronization without storage calls. `ram_replay.disk_minus_ram_ms` is the distribution of paired differences. Individual samples can be negative because GPU scheduling varies. Only one frame needs to fit in memory for this comparison.
 
 Add `--compare-resident` to time a separate redraw immediately after each measured jump. It repeats the entire frame including the HUD and final copy from GPU-resident blocks. It checks that zero reads were issued. Frames over 32 blocks skip the comparison. Every primary measurement still reads the pack afresh.
 
 On 64-bit Linux with `libaio` installed and `--direct`, the renderer can submit all independent reads together. It falls back to per-drive threads if the library is unavailable or one drive needs multiple reads. Choose `--engine aio` to require the library or `--engine threads` to test the portable path. `--verify` samples the rendered image against the bytes read after each timed frame.
 
-On an actual array, omit `--simulate`. Both the native and browser benchmarks accept `--require-hdd` to fail unless the OS reports one independent rotating device per pack file with direct reads and no simulation. Add `--require-target --target-ms 30` to fail on any measured miss. With `--refresh-hz 240`, the test also reports and checks misses after adding one modeled 4.17 ms display interval. Replace 240 with the actual refresh rate. For example, on a three-plane pack use
+On an actual array, omit `--simulate`. Both the native and browser benchmarks accept `--require-hdd` to fail unless the OS reports one independent rotating device per pack file with direct reads and no simulation. Both require process storage counters to cover at least the requested bytes and reject recorded read errors. The browser counters include background and superseded reads during the test. Run the server without unrelated activity. Add `--require-target --target-ms 30` to fail on any measured miss. With `--refresh-hz 240`, the test also reports and checks misses after adding one modeled 4.17 ms display interval. Replace 240 with the actual refresh rate. For example, on a three-plane pack use
 
 ```sh
 python -m hdd benchmark /data/volume-hdd --direct --require-hdd --require-target \
   --views xy,xz,yz --screen 1920x1080 --count 1000 --verify --refresh-hz 240 \
   --output build/hardware.json
 ```
+
+### How much margin do extra drives give?
+
+I tested the four band layouts above on a shared Linux host with one **NVMe** device, direct reads, simulated 15,000 RPM drive timings and an NVIDIA L4. XY used a 6144 × 4096 × 384 image, the three-view tests used 2304³ and both used a 1920 × 1080 offscreen target. Each row has 1,000 jumps. The mixed runs include edges and all scales. Peak runs force full seeks, full revolutions and inner-track speeds on **every** logical drive for each jump just below a scale change. Each drive issued at most one read per jump.
+
+All times are milliseconds to GPU completion. The RAM column replays the same camera and bytes from system memory and includes GPU upload. The last column adds a modeled 4.17 ms to each disk-backed jump. No monitor was attached.
+
+| Logical drives | Test  | Median |   p95 | Maximum | RAM p95 | ≥30 ms | ≥30 ms with refresh |
+| -------------: | ----- | -----: | ----: | ------: | ------: | -----: | ------------------: |
+|           4 XY | Mixed |  13.33 | 17.82 |   25.81 |    4.91 |      0 |                   0 |
+|           7 XY | Mixed |  12.52 | 16.64 |   22.89 |    5.80 |      0 |                   0 |
+|           4 XY | Peak  |  22.19 | 26.95 |   40.91 |    7.08 |     10 |                 100 |
+|           7 XY | Peak  |  20.08 | 23.66 |   57.27 |    6.63 |      2 |                  11 |
+|   6 three-view | Mixed |  13.97 | 19.24 |   36.27 |    7.64 |      1 |                   3 |
+|   9 three-view | Mixed |  12.86 | 16.80 |   22.57 |    5.53 |      0 |                   0 |
+|   6 three-view | Peak  |  22.34 | 27.12 |   76.19 |    8.26 |      8 |                  90 |
+|   9 three-view | Peak  |  18.07 | 21.05 |   31.45 |    5.34 |      1 |                   4 |
+
+Seven and nine drives reduced the frequency of misses at peak load. The largest outlier for XY still occurred on seven drives. In mixed workloads these layouts added a median of 9.80 and 9.78 ms respectively over their paired RAM replays. The model sets a minimum service time and cannot predict firmware retries or scheduling outliers. Process storage counters covered the 29.90 GB requested. All 6,480,000 sample comparisons across disk, RAM and GPU-resident draws matched.
+
+```sh
+python -m hdd demo build/band4 --size 6144x4096x384 --views xy --grid 1x4 --block fullx512 --tile 128
+python -m hdd demo build/band7 --size 6144x4096x384 --views xy --grid 1x7 --block fullx256 --tile 128
+python -m hdd demo build/band6 --size 2304x2304x2304 --grid 1x2 --block fullx768 --tile 128
+python -m hdd demo build/band9 --size 2304x2304x2304 --grid 1x3 --block fullx384 --tile 128
+run_band() {
+  python -m hdd benchmark "$@" --direct --engine aio --seed 518 --count 1000 \
+    --verify --refresh-hz 240 --compare-ram --compare-resident
+}
+for pack in build/band4 build/band7 build/band6 build/band9; do
+  run_band "$pack" --simulate 15k
+  run_band "$pack" --simulate 15k-worst --max-reads --zoom 1.3635
+done
+PYTHONPATH=. python tests/hdd/verify_demo.py --direct build/band4 build/band7 build/band6 build/band9
+```
+
+The last command independently computes the expected demo pattern and box averages, including clipped edges. It reads sample tiles from every orientation, scale and copy. Across these layouts and a fifth with 256-wide columns, all 7,168 sampled tiles (283,628,800 bytes) matched.
+
+### Square blocks
 
 These tests used one **NVMe** device with Linux direct I/O, a simulated service floor per logical drive, an NVIDIA L4, seed 518 and a 1920 × 1080 offscreen target. Each three-view run used the same synthetic 2304³ volume. The 18-drive layout used 768-side blocks with 256-side tiles. The 12-drive layout used 1408-side blocks with 128-side tiles. Both layouts read the same positions in the mixed test. At peak load each layout used its own worst-aligned positions.
 

@@ -105,7 +105,7 @@ def axis_choices(n, spans, zoom):
 
 
 @lru_cache(maxsize=4)
-def peak_positions(size, periods, views, zoom, screen):
+def peak_positions(size, periods, views, zoom, screen, bands=False):
     sections = panels(views, *screen)
     axes = []
     for dim, n in enumerate(size):
@@ -119,27 +119,42 @@ def peak_positions(size, periods, views, zoom, screen):
             else:
                 spans.append((0, 0))
         axes.append(list(axis_choices(n, spans, zoom)))
-    peak = 0
+    peak = (0, 0)
     options = []
     for cells in product(*axes):
-        reads = sum(prod(counts) for counts in zip(*(c.counts for c in cells)))
-        if reads > peak:
-            peak = reads
+        spans = list(zip(*(c.counts for c in cells)))
+        columns = sum(prod(counts) for counts in spans)
+        # A full-width band always uses one read. Break ties in read count
+        # by preferring positions covering the most horizontal tile columns.
+        reads = columns
+        if bands:
+            reads = sum(
+                counts[AXES[panel.view][1]] if counts[AXES[panel.view][0]] else 0
+                for panel, counts in zip(sections, spans)
+            )
+        score = (reads, columns)
+        if score > peak:
+            peak = score
             options.clear()
-        if reads == peak:
+        if score == peak:
             options.append(cells)
     return options
 
 
 def peak_camera(index, camera, screen, rng, end=0):
     level = camera.level(index)
-    periods = tuple(d << level for d in index.layout.block_shape)
+    w, h = index.layout.block_shape
+    periods = (
+        (index.layout.tile_size if index.layout.bands else w) << level,
+        h << level,
+    )
     options = peak_positions(
         tuple(index.layout.size),
         periods,
         tuple(camera.views),
         camera.zoom,
         tuple(screen),
+        index.layout.bands,
     )
     position = tuple(c.sample(rng, end) for c in rng.choice(options))
     return Camera(position, camera.zoom, camera.views)

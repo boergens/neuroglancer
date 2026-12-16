@@ -10,10 +10,11 @@ import type {
 import {
   BatchLimitError,
   blockArgument,
+  blockLabel,
   blockOptions,
-  blockShape,
   compareBlockOptions,
   spindlePlan,
+  tileLabel,
 } from "#src/sliceview/spindle_plan.js";
 
 interface Scenario {
@@ -121,6 +122,11 @@ export class SpindleComparison {
       // Each option is an independent repacking plan. A rectangular block
       // can save a row or column of drives on a wide display.
       let choices: [BlockSize, number][] = [
+        [["full", 768], 128],
+        [["full", 512], 128],
+        [["full", 384], 128],
+        [["full", 256], 128],
+        [["full", 128], 128],
         [1536, 256],
         [1408, 128],
         [1344, 64],
@@ -136,9 +142,11 @@ export class SpindleComparison {
       if (optimize) {
         const candidates: BlockOption[] = [];
         const description = message.textContent;
-        message.textContent = "Checking 320 block and tile combinations…";
+        message.textContent = "Checking bands, blocks and tile sizes…";
+        let tried = 0;
         let start = performance.now();
         for (const candidate of blockOptions(size, targets, hardware, copies)) {
+          ++tried;
           if (candidate) candidates.push(candidate);
           if (performance.now() - start > 5) {
             await new Promise<number>((resolve) =>
@@ -159,12 +167,16 @@ export class SpindleComparison {
         message.textContent =
           description +
           (first.onTime
-            ? " Among 320 layouts, the smallest array uses " +
+            ? " Among " +
+              tried +
+              " layouts, the smallest array uses " +
               first.spindles +
               " drives with " +
               margin +
               " ms to spare."
-            : " All 320 layouts miss the target or exceed capacity. Showing the fastest that fits.");
+            : " All " +
+              tried +
+              " layouts miss the target or exceed capacity. Showing the fastest that fits.");
         choices = options.map(({ block, tile }) => [block, tile]);
       } else {
         const existing = choices.find(([b]) => blockArgument(b) === active);
@@ -172,8 +184,7 @@ export class SpindleComparison {
         else choices.unshift([current, tile]);
       }
       for (const [block, browserTile] of choices) {
-        const [bw, bh] = blockShape(block);
-        const label = bw === bh ? bw + "²" : bw + "×" + bh;
+        const label = blockLabel(block);
         let grid;
         let reason = "No supported grid fits";
         try {
@@ -194,7 +205,7 @@ export class SpindleComparison {
         const tr = body.insertRow();
         if (!grid) {
           tr.insertCell().textContent = label;
-          tr.insertCell().textContent = browserTile + "²";
+          tr.insertCell().textContent = tileLabel(block, browserTile);
           const msg = tr.insertCell();
           msg.colSpan = 3;
           msg.textContent = reason;
@@ -219,7 +230,7 @@ export class SpindleComparison {
         };
         button.onclick = choose;
         tr.insertCell().append(button);
-        tr.insertCell().textContent = browserTile + "²";
+        tr.insertCell().textContent = tileLabel(block, browserTile);
         tr.insertCell().textContent = grid.grid.join(" × ");
         tr.insertCell().textContent = String(grid.spindles);
         const latency = tr.insertCell();

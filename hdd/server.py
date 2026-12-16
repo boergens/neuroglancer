@@ -17,6 +17,7 @@ import tornado.netutil
 import tornado.web
 import tornado.websocket
 
+from .hardware import io_bytes
 from .layout import FORMAT, MAX_PENDING
 from .reader import Reader
 from .sections import Camera
@@ -95,7 +96,7 @@ class Info(LocalOnly, tornado.web.RequestHandler):
 class Stats(LocalOnly, tornado.web.RequestHandler):
     def get(self):
         self.set_header("Cache-Control", "no-store")
-        self.write(self.reader.stats())
+        self.write(dict(self.reader.stats(), kernel_read_bytes=io_bytes()))
 
 
 class NativeWindow(LocalOnly, tornado.web.RequestHandler):

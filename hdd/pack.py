@@ -76,6 +76,20 @@ def half(a: np.ndarray) -> np.ndarray:
 def work_shape(layout):
     """XYZ conversion units, always a whole block wide in every packed plane."""
     w, h = layout.block_shape
+    if layout.bands:
+        if len(layout.views) == 1:
+            # Stream long contiguous pieces while bounding a source region to
+            # 256 MiB. Both in-plane sides are multiples of the tile side.
+            u, v, n = AXES[layout.views[0]]
+            step = [0, 0, 0]
+            step[u] = (8192 // h) * h
+            step[v] = h
+            step[n] = min(256, 2 * ((128 << 20) // (step[u] * h)))
+            return tuple(step)
+        # XZ and YZ use Z for different axes. The same source region must
+        # contain complete tile columns in both views.
+        side = max(1, 1024 // h) * h
+        return side, h, side
     if w == h:
         # Preserve the traversal order of existing square-pack checkpoints.
         return w, w, w
@@ -98,6 +112,9 @@ def transfer_cube(
     u, v, n = AXES[layout.views[view]]
     planes = cube.transpose(2 - n, 2 - v, 2 - u)
     w, h = layout.block_shape
+    if layout.bands:
+        transfer_columns(files, index, level, view, origin, planes, write)
+        return
     assert origin[u] % w == 0
     top = 0
     while top < planes.shape[1]:
@@ -134,33 +151,79 @@ def transfer_band(files, layout, block, planes, local_y, x_fastest, write):
             data[:, width * height :] = 0
         if not write and f.readinto(data) != data.nbytes:
             raise OSError(f"Short read from {f.name}")
-        for y in range(0, height, t):
-            h = min(height - y, t)
-            for x in range(0, width, t):
-                w = min(width - x, t)
-                offset = y * width + x * h
-                raw = data[:, offset : offset + w * h]
-                # Neuroglancer's raw tiles have x fastest, then y, then z.
-                tile = (
-                    raw.reshape(-1, h, w)
-                    if x_fastest
-                    else raw.reshape(-1, w, h).transpose(0, 2, 1)
-                )
-                voxels = slab[:, y : y + h, x : x + w]
-                if write:
-                    if not x_fastest:
-                        # Gather adjacent X samples before transposing the tile.
-                        # Walking a full cube in YZ order has very poor locality.
-                        voxels = np.ascontiguousarray(
-                            voxels.transpose(2, 1, 0)
-                        ).transpose(2, 1, 0)
-                    tile[:] = voxels
-                else:
-                    voxels[:] = tile
+        copy_tiles(slab, data, t, x_fastest, write)
         if write:
             for output in outputs:
                 if output.write(data) != data.nbytes:
                     raise OSError(f"Short write to {output.name}")
+
+
+def copy_tiles(slab, data, t, x_fastest, write, columns=False):
+    """Move between ZYX-order voxels and a sequence of raw image tiles."""
+    _, height, width = slab.shape
+    tile_height = height if columns else t
+    for y in range(0, height, tile_height):
+        h = min(height - y, tile_height)
+        for x in range(0, width, t):
+            w = min(width - x, t)
+            offset = y * width + x * h
+            raw = data[:, offset : offset + w * h]
+            # Neuroglancer's raw tiles have x fastest, then y, then z.
+            tile = (
+                raw.reshape(-1, h, w)
+                if x_fastest
+                else raw.reshape(-1, w, h).transpose(0, 2, 1)
+            )
+            voxels = slab[:, y : y + h, x : x + w]
+            if write:
+                if not x_fastest:
+                    # Gather adjacent X samples before transposing the tile.
+                    # Walking a full cube in YZ order has very poor locality.
+                    voxels = np.ascontiguousarray(voxels.transpose(2, 1, 0)).transpose(
+                        2, 1, 0
+                    )
+                tile[:] = voxels
+            else:
+                voxels[:] = tile
+
+
+def transfer_columns(files, index, level, view, origin, planes, write):
+    """Transfer a tile-aligned piece of a full-width band, one seek per plane."""
+    layout = index.layout
+    u, v, n = AXES[layout.views[view]]
+    height = layout.block_shape[1]
+    t = layout.tile_size
+    assert origin[u] % t == 0 and origin[v] % height == 0
+    depth, total, width = planes.shape
+    for top in range(0, total, height):
+        by = (origin[v] + top) // height
+        part = planes[:, top : top + height]
+        length = width * part.shape[1]
+        rows = max(1, SLAB_BYTES // length)
+        if u > v:
+            rows = min(rows, 16)
+        for start in range(0, depth, rows):
+            slab = part[start : start + rows]
+            data = np.empty((len(slab), length), dtype=np.uint8)
+            if write:
+                copy_tiles(slab, data, t, u < v, True, columns=True)
+            for i, record in enumerate(data):
+                block = index.block(level, view, 0, by, origin[n] + start + i)
+                assert block.height == part.shape[1]
+                offset = block.offset + origin[u] * block.height
+                if write:
+                    for disk in range(block.disk, len(files), layout.disks):
+                        f = files[disk]
+                        f.seek(offset)
+                        if f.write(record) != length:
+                            raise OSError(f"Short write to {f.name}")
+                else:
+                    f = files[block.disk]
+                    f.seek(offset)
+                    if f.readinto(record) != length:
+                        raise OSError(f"Short read from {f.name}")
+            if not write:
+                copy_tiles(slab, data, t, u < v, False, columns=True)
 
 
 def cube_shape(size, origin, steps):

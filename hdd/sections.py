@@ -170,6 +170,17 @@ def visible_regions(
 
                 # Include all the intervening tiles in one continuous read.
                 def tile_range(tx, ty):
+                    if layout.bands:
+                        # The first and last columns can be cropped to the
+                        # actual texels displayed, down to the alignment limit.
+                        col = tx // tile * tile
+                        tw = min(tile, block.width - col)
+                        address = (
+                            col * block.height + ty * tw + tx - col
+                            if u < v
+                            else tx * block.height + ty
+                        )
+                        return address, address + 1
                     tx = tx // tile * tile
                     ty = ty // tile * tile
                     tw, th = min(tile, block.width - tx), min(tile, block.height - ty)

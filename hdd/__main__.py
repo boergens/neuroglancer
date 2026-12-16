@@ -20,6 +20,8 @@ def dimensions(text):
 
 
 def block_size(text):
+    if text.lower().startswith("fullx"):
+        return ("full", int(text[5:]))
     return dimensions(text) if "x" in text.lower() else int(text)
 
 
@@ -132,17 +134,19 @@ def main():
         p.add_argument(
             "--grid",
             type=dimensions,
-            default=(4, 3),
-            help="Spindles per view, e.g. 4x3",
+            help="Spindles per view. Defaults to 4x3 for blocks or 1x7 for bands",
         )
         p.add_argument(
             "--block",
             type=block_size,
             default=1024,
-            help="Block side or width x height in voxels, e.g. 768 or 1536x768",
+            help="Block dimensions (768 or 1536x768) or a full-width band (fullx512)",
         )
         p.add_argument(
-            "--tile", type=int, default=256, help="Neuroglancer tile side in voxels"
+            "--tile",
+            type=int,
+            default=256,
+            help="Tile width in voxels. Height equals band height for full-width bands, otherwise width",
         )
         p.add_argument(
             "--views", type=lambda v: tuple(v.split(",")), default=tuple(AXES)
@@ -267,6 +271,11 @@ def main():
         help="Sample rendered pixels after each timed jump",
     )
     bench.add_argument(
+        "--compare-ram",
+        action="store_true",
+        help="Repeat each image with the requested packed bytes staged in CPU RAM",
+    )
+    bench.add_argument(
         "--compare-resident",
         action="store_true",
         help="Also redraw from the GPU texture pool when the view fits, timed separately",
@@ -325,7 +334,12 @@ def main():
         )
         layout = Layout(
             tuple(source.shape[::-1]),
-            args.grid,
+            args.grid
+            or (
+                (1, 7)
+                if isinstance(args.block, tuple) and args.block[:1] == ("full",)
+                else (4, 3)
+            ),
             args.block,
             args.tile,
             args.views,
