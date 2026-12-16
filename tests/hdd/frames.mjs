@@ -39,6 +39,7 @@ const errors = [];
 // sides of the transition from the finest to the next coarser level.
 const zooms = [0.891, 0.273, 1.3635, 1.364, 2.1, 0.48, 4.33, 1, 0.078, 0.671];
 const fractions = [0.5, 0.8, 0.1, 0.35, 0.6, 0, 0.4, 1, 0.33, 0.7];
+const preciseZoom = 2 ** -21;
 // Build independent RGBA frames from ordinary HTTP reads of raw tiles. The
 // default 4-panel layout has XY, XZ and YZ slices, in that order. Do not use
 // renderer matrices, chunk selection, or GPU addresses as the reference.
@@ -114,6 +115,13 @@ async function section({ width, height }, position, zoom, panel) {
 }
 
 function camera(zoom, i, mode) {
+  // At high magnification two nearby jumps can round to an identical
+  // float32 matrix while showing different pixels and normal planes.
+  if (zoom === preciseZoom) {
+    return size.map((n, j) =>
+      n < 2 ? 0.5 : Math.floor(n / 2) + ((i + j) % 2 ? 1 : -1) * 2 ** -23,
+    );
+  }
   if (mode === "oblique") return size.map((n) => Math.floor(n / 2) + 0.25);
   if (mode === "aligned") {
     const s = zoom < 1.36 ? 1 : zoom < 2.72 ? 2 : 4;
@@ -187,15 +195,27 @@ const capture = async (stock, mode, scales) => {
     const trials = [];
     for (const [i, z] of scales.entries()) {
       const coords = camera(z, i, mode);
-      await page.evaluate(
-        ({ z, coords }) => {
-          const { viewer } = window;
-          viewer.crossSectionScale.value = z;
-          viewer.position.value = Float32Array.from(coords);
-          viewer.display.scheduleRedraw();
-        },
-        { z, coords },
-      );
+      if (z === preciseZoom) {
+        await page.locator(".neuroglancer-jump").click();
+        const dialog = page.getByRole("dialog", { name: "Jump to a section" });
+        const field = dialog.locator("input");
+        await field.fill([...coords, z].join(" "));
+        await field.press("Enter");
+        await dialog.waitFor({ state: "hidden" });
+        assert.deepEqual(
+          await page.evaluate(() => window.viewer.position.toJSON()),
+          coords,
+        );
+      } else
+        await page.evaluate(
+          ({ z, coords }) => {
+            const { viewer } = window;
+            viewer.crossSectionScale.value = z;
+            viewer.position.value = Float32Array.from(coords);
+            viewer.display.scheduleRedraw();
+          },
+          { z, coords },
+        );
       // isReady can become true after upload but before stock redraws its
       // coarse fallback. Compare the final images from both pipelines.
       await page.waitForFunction(() => window.viewer.isReady());
@@ -282,6 +302,8 @@ try {
     ...[1, 2, 4].flatMap((scale) =>
       [1 - 2e-8, 1, 1 + 2e-8].map((k) => (1.5 / 1.1) * scale * k),
     ),
+    preciseZoom,
+    preciseZoom,
   ];
   const actual = await capture(false, "exact", scales);
   for (const [i, row] of actual.entries()) {

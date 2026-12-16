@@ -75,7 +75,7 @@ export function compareCounters(before: Counters, after: Counters) {
 
 async function timeFrame(
   viewer: Viewer,
-  position: Float32Array,
+  position: Float64Array,
   zoom: number,
   signal: AbortSignal,
 ) {
@@ -116,7 +116,7 @@ async function timeFrame(
       signal.addEventListener("abort", abort, { once: true });
       const start = performance.now();
       viewer.crossSectionScale.value = zoom;
-      viewer.position.value = position;
+      viewer.position.preciseValue = position;
       display.scheduleRedraw();
     },
   );
@@ -140,7 +140,7 @@ export async function runJumps(
     if (!response.ok) throw new Error("Disk counters unavailable.");
     return response.json();
   };
-  const savedPosition = viewer.position.value.slice();
+  const savedPosition = viewer.position.preciseValue.slice();
   const savedZoom = viewer.crossSectionScale.value;
   if (!viewer.isReady() || savedPosition.length !== 3)
     throw new Error("Wait for the volume to finish loading.");
@@ -151,7 +151,7 @@ export async function runJumps(
       // Include full-resolution and fractional zooms across the entire pyramid.
       const level = i % 2 === 0 ? 0 : (i >> 1) % levels;
       const zoom = i % 4 === 0 ? 1 : (0.7 + Math.random() * 0.66) * 2 ** level;
-      const position = Float32Array.from(
+      const position = Float64Array.from(
         size,
         (n) => Math.floor(Math.random() * n) + 0.5,
       );
@@ -167,7 +167,7 @@ export async function runJumps(
       viewer.position.value.length === savedPosition.length
     ) {
       viewer.crossSectionScale.value = savedZoom;
-      viewer.position.value = savedPosition;
+      viewer.position.preciseValue = savedPosition;
       viewer.display.scheduleRedraw();
     }
   }

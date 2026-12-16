@@ -7,6 +7,7 @@
  */
 import type { ProjectionParameters } from "#src/projection_parameters.js";
 import type { TransformedSource } from "#src/sliceview/base.js";
+import { preserveFloor } from "#src/util/float.js";
 
 type SectionSource = Pick<
   TransformedSource,
@@ -41,14 +42,6 @@ export interface SectionGrid {
 // mutable and reused between frames. Only reuse results for identical inputs.
 const grids = new WeakMap<SectionSource, { key: string; grid: SectionGrid }>();
 
-// Rounding a sample up to the next integer would change the voxel index.
-function preserveFloor(value: number) {
-  const next = Math.floor(value) + 1;
-  return next > 0 && Math.fround(value) === next
-    ? next * (1 - 2 ** -24)
-    : value;
-}
-
 /** Resolve the same framebuffer sample for the mouse as for the shader. */
 export function sectionPick(
   grid: SectionGrid,
@@ -58,7 +51,7 @@ export function sectionPick(
 ) {
   out[grid.x.dimension] = preserveFloor(grid.x.coordinate(x) * grid.scale);
   out[grid.y.dimension] = preserveFloor(grid.y.coordinate(y) * grid.scale);
-  out[grid.normal] = grid.depth * grid.scale;
+  out[grid.normal] = preserveFloor(grid.depth * grid.scale);
 }
 
 function axisIndex(view: ProjectionParameters, column: number, zoom: number) {
@@ -189,6 +182,9 @@ export function getSectionGrid(
   const limits = [0, 1, 2].map((i) =>
     Math.min(t.upperClipDisplayBound[i], spec.upperVoxelBound[i]),
   );
+  const exact = "sectionCenter" in view ? view.sectionCenter : undefined;
+  const center = (i: number) =>
+    exact instanceof Float64Array ? exact[i] : m[12 + i];
   const key = [
     width,
     height,
@@ -197,23 +193,23 @@ export function getSectionGrid(
     du,
     dv,
     scale,
-    m[12],
-    m[13],
-    m[14],
+    center(0),
+    center(1),
+    center(2),
     size[u],
     size[v],
     ...limits,
   ].join();
   const previous = grids.get(t);
   if (previous?.key === key) return previous.grid;
-  const depth = m[12 + normal] / scale;
+  const depth = center(normal) / scale;
   const plane = Math.floor(depth);
   const stride = Math.max(width, height);
   const positions = new Float32Array(2 * stride);
   const x = sampleAxis(
     u,
     width,
-    m[12 + u] / scale,
+    center(u) / scale,
     du,
     limits[u],
     size[u],
@@ -222,7 +218,7 @@ export function getSectionGrid(
   const y = sampleAxis(
     v,
     height,
-    m[12 + v] / scale,
+    center(v) / scale,
     dv,
     limits[v],
     size[v],

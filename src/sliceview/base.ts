@@ -293,6 +293,7 @@ export class SliceViewProjectionParameters extends ProjectionParameters {
 
   // Retain the unrounded camera scale for pixel-center addressing on disk.
   sectionZoom = 0;
+  sectionCenter?: Float64Array;
 
   /**
    * Size in physical units of a single pixel.

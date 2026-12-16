@@ -76,3 +76,13 @@ export function nextAfterFloat64(x: number, y: number) {
   }
   return float64Buf[0];
 }
+
+// For nonnegative voxel coordinates through 2^24, a rounded value can
+// belong to the next voxel. In that case round to the preceding float32.
+// Above the limit even some integer voxel indices are unrepresentable.
+export function preserveFloor(value: number) {
+  const next = Math.floor(value) + 1;
+  return next > 0 && next <= 2 ** 24 && Math.fround(value) === next
+    ? next * (1 - 2 ** -24)
+    : value;
+}

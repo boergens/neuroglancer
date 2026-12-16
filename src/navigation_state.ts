@@ -29,6 +29,7 @@ import type { WatchableValueInterface } from "#src/trackable_value.js";
 import { arraysEqual } from "#src/util/array.js";
 import type { Borrowed, Owned } from "#src/util/disposable.js";
 import { RefCounted } from "#src/util/disposable.js";
+import { preserveFloor } from "#src/util/float.js";
 import { mat3, mat4, quat, vec3 } from "#src/util/geom.js";
 import {
   parseArray,
@@ -168,12 +169,42 @@ function makeSimpleLinked<T extends RefCounted & { changed: NullarySignal }>(
 
 export class Position extends RefCounted {
   private coordinates_: Float32Array = vector.kEmptyFloat32Vec;
+  // Regular navigation works with a mutable float32 vector. For exact 3D
+  // jumps retain a second vector only if rounding loses information.
+  private precise_?: Float64Array;
+
+  private setCoordinates(input: ArrayLike<number>) {
+    const out = this.coordinates_;
+    if (input instanceof Float32Array || input.length !== 3) {
+      out.set(input);
+      this.precise_ = undefined;
+      return;
+    }
+    for (let i = 0; i < 3; ++i) out[i] = preserveFloor(input[i]);
+    this.precise_ = out.some((n, i) => n !== input[i])
+      ? Float64Array.from(input)
+      : undefined;
+  }
+
   private curCoordinateSpace: CoordinateSpace | undefined;
   changed = new NullarySignal();
   constructor(
     public coordinateSpace: WatchableValueInterface<CoordinateSpace>,
   ) {
     super();
+    // Linked views also signal changes when only their link mode changes.
+    // Invalidate a precise jump only when the rounded coordinates change.
+    this.changed.add(() => {
+      const exact = this.precise_;
+      if (
+        exact &&
+        (this.coordinates_.length !== exact.length ||
+          exact.some(
+            (v, i) => Math.fround(preserveFloor(v)) !== this.coordinates_[i],
+          ))
+      )
+        this.precise_ = undefined;
+    });
     this.registerDisposer(
       coordinateSpace.changed.add(() => {
         this.handleCoordinateSpaceChanged();
@@ -200,6 +231,15 @@ export class Position extends RefCounted {
   }
 
   set value(coordinates: Float32Array) {
+    this.preciseValue = coordinates;
+  }
+
+  get preciseValue() {
+    this.handleCoordinateSpaceChanged();
+    return this.precise_ ?? this.coordinates_;
+  }
+
+  set preciseValue(coordinates: Float32Array | Float64Array) {
     const { curCoordinateSpace } = this;
     if (
       curCoordinateSpace === undefined ||
@@ -208,8 +248,7 @@ export class Position extends RefCounted {
     ) {
       return;
     }
-    const { coordinates_ } = this;
-    coordinates_.set(coordinates);
+    this.setCoordinates(coordinates);
     this.changed.dispatch();
   }
 
@@ -227,21 +266,17 @@ export class Position extends RefCounted {
       } else {
         coordinates_ = this.coordinates_ = new Float32Array(rank);
         getBoundingBoxCenter(coordinates_, coordinateSpace.bounds);
-        const { voxelCenterAtIntegerCoordinates } = coordinateSpace.bounds;
-        for (let i = 0; i < rank; ++i) {
-          if (voxelCenterAtIntegerCoordinates[i]) {
-            coordinates_[i] = Math.round(coordinates_[i]);
-          } else {
-            coordinates_[i] = Math.floor(coordinates_[i]) + 0.5;
-          }
-        }
+        this.snapCoordinates(coordinates_);
       }
       this.changed.dispatch();
       return;
     }
     // Match dimensions by ID.
-    const newCoordinates = new Float32Array(rank);
-    const prevCoordinates = this.coordinates_;
+    const prevCoordinates = this.precise_ ?? this.coordinates_;
+    const newCoordinates =
+      prevCoordinates instanceof Float64Array
+        ? new Float64Array(rank)
+        : new Float32Array(rank);
     const { ids, scales: newScales } = coordinateSpace;
     const { ids: prevDimensionIds, scales: oldScales } = prevCoordinateSpace;
     for (let newDim = 0; newDim < rank; ++newDim) {
@@ -257,14 +292,19 @@ export class Position extends RefCounted {
           prevCoordinates[oldDim] * (oldScales[oldDim] / newScales[newDim]);
       }
     }
-    this.coordinates_ = newCoordinates;
+    if (newCoordinates instanceof Float64Array) {
+      this.coordinates_ = new Float32Array(rank);
+      this.setCoordinates(newCoordinates);
+    } else {
+      this.coordinates_ = newCoordinates;
+    }
     this.changed.dispatch();
   }
 
   toJSON() {
     if (!this.valid && this.coordinates_.length === 0) return undefined;
     this.handleCoordinateSpaceChanged();
-    const { value } = this;
+    const value = this.preciseValue;
     if (value.length === 0) return undefined;
     return Array.from(value);
   }
@@ -275,25 +315,27 @@ export class Position extends RefCounted {
       return;
     }
     this.curCoordinateSpace = undefined;
-    this.coordinates_ = Float32Array.from(parseArray(obj, verifyFiniteFloat));
+    const coordinates = parseArray(obj, verifyFiniteFloat);
+    this.coordinates_ = new Float32Array(coordinates.length);
+    this.setCoordinates(coordinates);
     this.handleCoordinateSpaceChanged();
     this.changed.dispatch();
   }
 
+  private snapCoordinates(input: Float32Array | Float64Array) {
+    const { voxelCenterAtIntegerCoordinates } =
+      this.coordinateSpace.value.bounds;
+    this.setCoordinates(
+      Float64Array.from(input, (value, i) =>
+        voxelCenterAtIntegerCoordinates[i]
+          ? Math.round(value)
+          : Math.floor(value) + 0.5,
+      ),
+    );
+  }
+
   snapToVoxel() {
-    this.handleCoordinateSpaceChanged();
-    const {
-      bounds: { voxelCenterAtIntegerCoordinates },
-    } = this.coordinateSpace.value;
-    const { coordinates_ } = this;
-    const rank = coordinates_.length;
-    for (let i = 0; i < rank; ++i) {
-      if (voxelCenterAtIntegerCoordinates[i]) {
-        coordinates_[i] = Math.round(coordinates_[i]);
-      } else {
-        coordinates_[i] = Math.floor(coordinates_[i]) + 0.5;
-      }
-    }
+    this.snapCoordinates(this.preciseValue);
     this.changed.dispatch();
   }
 
@@ -302,6 +344,7 @@ export class Position extends RefCounted {
     const { curCoordinateSpace, coordinates_ } = other;
     this.curCoordinateSpace = curCoordinateSpace;
     this.coordinates_ = Float32Array.from(coordinates_);
+    this.precise_ = other.precise_?.slice();
     this.changed.dispatch();
   }
 

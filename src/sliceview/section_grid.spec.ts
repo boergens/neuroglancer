@@ -41,6 +41,25 @@ function fixture(width = 5, height = 4, zoom = 1, level = 0) {
 }
 
 describe("local section grid", () => {
+  it("distinguishes fractional jumps with identical float32 matrices", () => {
+    const { view, source, m } = fixture(5, 5, 0.25);
+    source.upperClipDisplayBound.fill(2 ** 24);
+    m[12] = 8388609;
+    m[14] = 16777215;
+    view.sectionCenter = Float64Array.of(8388609.5, 16, 16777215.5);
+    const before = getSectionGrid(view, source)!;
+    expect(before.plane).toBe(16777215);
+    const picked = new Float32Array(3);
+    sectionPick(before, 2, 2, picked);
+    expect(Math.floor(picked[2])).toBe(16777215);
+    expect(before.x.coordinate(0)).toBe(8388609);
+    view.sectionCenter = Float64Array.of(8388609.25, 16, 16777215.5);
+    const after = getSectionGrid(view, source)!;
+    expect(after.x.coordinate(0)).toBe(8388608.75);
+    expect(after).not.toBe(before);
+    view.sectionCenter = undefined;
+    expect(getSectionGrid(view, source)!.x.coordinate(0)).toBe(8388608.5);
+  });
   it("splits exact tile crossings at the first pixel of the next tile", () => {
     const { view, source } = fixture();
     const grid = getSectionGrid(view, source)!;

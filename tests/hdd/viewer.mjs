@@ -420,13 +420,37 @@ try {
   await page.keyboard.press("Escape");
   assert.equal(await plan.isVisible(), false);
   await page.waitForFunction(() => window.viewer.isReady());
-  // The same data without opt-in metadata should get a conversion estimate
-  // and ordinary Precomputed reading, with no local timing or launch controls.
   const start = new URL(
     (await page.request.get(url, { maxRedirects: 0 })).headers().location,
     url,
   );
   const state = JSON.parse(decodeURIComponent(start.hash.slice(2)));
+  // Opening a link initializes and links several copies of Position. Their
+  // initial change notifications must not erase a precise jump.
+  const position = [0.99999999, 0.25, 0.99999999];
+  start.hash =
+    "#!" + encodeURIComponent(JSON.stringify({ ...state, position }));
+  await page.goto("about:blank");
+  await page.goto(start.href);
+  await page.waitForFunction(
+    () =>
+      window.viewer?.isReady() &&
+      [...viewer.display.panels].some((p) => p.sliceView?.visibleLayers.size),
+  );
+  assert.deepEqual(
+    await page.evaluate(() => viewer.position.toJSON()),
+    position,
+  );
+  const centers = await page.evaluate(() =>
+    [...viewer.display.panels]
+      .filter((p) => p.sliceView?.visibleLayers.size)
+      .map((p) =>
+        Array.from(p.sliceView.projectionParameters.value.sectionCenter),
+      ),
+  );
+  for (const center of centers) assert.deepEqual(center, position);
+  // The same data without opt-in metadata should get a conversion estimate
+  // and ordinary Precomputed reading, with no local timing or launch controls.
   state.layers[0].source = state.layers[0].source.replace(
     "/volume/",
     "/stock/",

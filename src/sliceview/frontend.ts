@@ -229,11 +229,21 @@ export class SliceView extends Base {
       new DerivedProjectionParameters({
         parametersConstructor: SliceViewProjectionParameters,
         isEqual: (a, b) =>
-          a.sectionZoom === b.sectionZoom && projectionParametersEqual(a, b),
+          a.sectionZoom === b.sectionZoom &&
+          a.sectionCenter === b.sectionCenter &&
+          projectionParametersEqual(a, b),
         navigationState,
         update: (out, navigationState) => {
           const { invViewMatrix, centerDataPosition } = out;
           out.sectionZoom = navigationState.zoomFactor.value;
+          const center = navigationState.position.preciseValue;
+          out.sectionCenter =
+            center instanceof Float64Array &&
+            out.displayDimensionRenderInfo.displayDimensionIndices.every(
+              (d, i) => d === i,
+            )
+              ? center
+              : undefined;
           navigationState.toMat4(invViewMatrix);
           const { canonicalVoxelFactors, voxelPhysicalScales } =
             out.displayDimensionRenderInfo;

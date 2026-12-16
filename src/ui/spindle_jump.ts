@@ -20,7 +20,7 @@ export function parseJump(text: string, size: Size, currentZoom: number) {
     throw new Error(
       "Enter X, Y, Z and an optional zoom, separated by spaces or commas.",
     );
-  const position = new Float32Array(3);
+  const position = new Float64Array(3);
   for (let i = 0; i < 3; ++i) {
     // Integer voxel indices select centers. A decimal or exponent specifies
     // an exact coordinate, matching the native window.
@@ -30,8 +30,6 @@ export function parseJump(text: string, size: Size, currentZoom: number) {
         "Choose " + "XYZ"[i] + " from 0 up to " + (size[i] - 1) + ".",
       );
     position[i] = v;
-    // A Float32 cannot represent every voxel center above 2^23.
-    if (position[i] >= size[i]) position[i] = size[i] - 1;
   }
   const zoom = parts.length === 4 ? Number(parts[3]) : currentZoom;
   if (!(zoom >= 2 ** -24 && zoom <= 2 ** 24))
@@ -70,7 +68,7 @@ export class SectionJump extends RefCounted {
     const error = dialog.querySelector<HTMLParagraphElement>("[role=alert]")!;
     const show = () => {
       if (!this.size || dialog.open) return;
-      const pos = [...viewer.position.value].map((v) =>
+      const pos = [...viewer.position.preciseValue].map((v) =>
         Number.isInteger(v) ? String(v) + ".0" : String(v),
       );
       input.value = [...pos, String(viewer.crossSectionScale.value)].join(" ");
@@ -80,20 +78,20 @@ export class SectionJump extends RefCounted {
       input.focus();
       input.select();
     };
-    const move = (position: Float32Array, zoom: number) => {
+    const move = (position: Float64Array, zoom: number) => {
       if (!this.size || viewer.position.value.length !== 3) return;
       if (dialog.open) dialog.close();
       // One turn, one projection update, one set of disk requests.
       viewer.crossSectionScale.value = zoom;
-      viewer.position.value = position;
+      viewer.position.preciseValue = position;
       viewer.display.scheduleRedraw();
     };
     const random = () => {
       if (!this.size) return;
-      const position = Float32Array.from(this.size, (n) => {
-        const center = Math.fround(Math.floor(Math.random() * n) + 0.5);
-        return center < n ? center : n - 1;
-      });
+      const position = Float64Array.from(
+        this.size,
+        (n) => Math.floor(Math.random() * n) + 0.5,
+      );
       const zoom = 2 ** (Math.random() * (this.levels + 1) - 2);
       move(position, zoom);
     };

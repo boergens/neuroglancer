@@ -499,7 +499,7 @@ export class SpindleWidget extends RefCounted {
     this.measuredSearch.cancel();
     this.measurement = undefined;
     this.calibration.hidden = true;
-    const position = Array.from(viewer.position.value);
+    const position = Array.from(viewer.position.preciseValue);
     if (
       position.length !== 3 ||
       position.some((x, i) => !(x >= 0 && x < volume.size[i]))
@@ -545,7 +545,7 @@ export class SpindleWidget extends RefCounted {
         throw new Error("Invalid camera returned by the local viewer.");
       }
       controller.signal.throwIfAborted();
-      viewer.position.value = Float32Array.from(result.position);
+      viewer.position.preciseValue = Float64Array.from(result.position);
       viewer.crossSectionScale.value = result.zoom;
       viewer.display.scheduleRedraw();
       if (result.timing) {

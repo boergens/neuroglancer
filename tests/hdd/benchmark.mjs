@@ -328,12 +328,9 @@ function navigate({ position, zoom, verify, expectedLevel }) {
                 " voxels/px, got " +
                 level,
             );
-          if (
-            !position.every(
-              (v, i) =>
-                v === slice.projectionParameters.value.globalPosition[i],
-            )
-          ) {
+          const view = slice.projectionParameters.value;
+          const center = view.sectionCenter ?? view.globalPosition;
+          if (!position.every((v, i) => v === center[i])) {
             throw new Error("Stale camera transform");
           }
           if (verify) checked += checkPixels(panel, source, level);
@@ -360,7 +357,9 @@ function navigate({ position, zoom, verify, expectedLevel }) {
     window.jumpTime = performance.timeOrigin + start;
     window.events = [];
     viewer.crossSectionScale.value = zoom;
-    viewer.position.value = Float32Array.from(position);
+    if ("preciseValue" in viewer.position)
+      viewer.position.preciseValue = Float64Array.from(position);
+    else viewer.position.value = Float32Array.from(position);
     display.scheduleRedraw();
   });
 }
@@ -555,7 +554,10 @@ try {
       );
       await page.evaluate(async (positions) => {
         for (const position of positions) {
-          window.viewer.position.value = Float32Array.from(position);
+          const target = window.viewer.position;
+          if ("preciseValue" in target)
+            target.preciseValue = Float64Array.from(position);
+          else target.value = Float32Array.from(position);
           await new Promise((resolve) => setTimeout(resolve, 2));
         }
       }, sequence);
