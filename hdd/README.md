@@ -337,6 +337,38 @@ python -m hdd benchmark /data/volume-hdd --direct --require-hdd --require-target
   --output build/hardware.json
 ```
 
+### Check an actual array in one run
+
+Stop other viewers and background I/O on the array. Use a new output file, your actual display resolution and refresh rate, and the same upload mode you intend to use. Add `--mapped` if you use it in the local window.
+
+```sh
+python -m hdd benchmark /data/volume-hdd --suite --direct --verify \
+  --count 1000 --seed 518 --screen 1920x1080 --refresh-hz 240 --target-ms 30 \
+  --require-hdd --require-target --output array-test.json
+```
+
+The native **`--suite`** runs four consecutive workloads in one session. The count applies to each workload, so the example measures 4,000 jumps. Use at least twice the number of levels per workload. Each workload starts with the same random seed, and the heads stay where the last read left them.
+
+1. Mixed zooms include high magnifications, image edges and coarser scales.
+2. Peak reads maximize the visible block count just before the first scale change.
+3. Alternating ends adds long file offsets to the peak workload.
+4. Scale changes maximize the number of reads on either side of every resolution change.
+
+Inspect the `workloads` section and open the file in **latency.html**. All four groups must meet the deadline. `--require-target` returns a failure status for even one miss including the chosen display allowance. A completed run writes the JSON before applying the hardware and latency checks. A hardware failure can mean shared storage, unavailable counters or missing device information. Passing this test covers the measured jumps through GPU completion with a refresh allowance. Use [live markers](#time-live-jumps-on-a-real-screen) to check physical display latency.
+
+#### Combined workload results
+
+I ran this command on two test packs with `--mapped --simulate 15k` in place of the two `--require` flags. The seven-stripe XY pack was 10,000 × 10,000 × 192. The nine-stripe three-view pack was 3,456³. Each used direct reads split across two NVMe devices and an NVIDIA L4 at 1920 × 1080. The disk model varies seek distance, rotation and transfer rate. **Peak reads** here describes the number of visible blocks. The [full-stroke tests](#limiting-travel-on-the-15000-rpm-drives) also maximize mechanical delay.
+
+Each cell below gives **p95 / maximum** in ms through GPU completion. The last column counts misses out of all 4,000 jumps when adding a 240 Hz interval.
+
+| Logical drives  |         Mixed |    Peak reads | Alternating ends | Scale changes | ≥30 ms with refresh |
+| --------------- | ------------: | ------------: | ---------------: | ------------: | ------------------: |
+| 7, XY           | 17.96 / 24.50 | 18.00 / 21.62 |    18.93 / 25.93 | 17.12 / 21.76 |                   1 |
+| 9, three panels | 17.56 / 23.90 | 17.27 / 21.41 |    18.86 / 25.05 | 17.34 / 21.74 |                   0 |
+
+Across the two runs **8,000 of 8,000** finished on the GPU under 30 ms. Adding the display interval put the slowest XY jump at 30.10 ms. Median and p95 were 14.05 and 18.12 ms for XY and 14.03 and 18.04 ms for three panels. The tests covered all eight and six levels respectively. No drive served more than one read per jump. Kernel counters matched 26,933,653,504 requested bytes, including 492 guard reads. No reads crossed known allocation breaks and all 2,160,000 pixel checks passed. Other runs on the same hardware missed 30 ms before refresh. See [Larger than RAM](#larger-than-ram) for the longer trials and slowest jumps.
+
 ### Inspect recorded jumps
 
 Open **latency.html** from the portable zip. Choose **Add measurements** and select one or more JSON files from the native GPU or browser benchmarks. Change the deadline or display allowance to recompute percentiles and misses for the recorded jumps. A browser cache hit is distinct from a paired CPU RAM replay. **Save report** creates an offline copy containing filenames, setup descriptions and timings. It omits image data, paths and jump coordinates. Review filenames and hardware descriptions before sharing.
@@ -413,6 +445,38 @@ test_display --simulate 15k --mapped
 test_display --simulate 15k-worst --max-reads --zoom 1.3635
 test_display --simulate 15k-worst --max-reads --zoom 1.3635 --mapped
 ```
+
+#### 4K on two storage devices
+
+I repeated both mapped tests after adding the buffer fence, this time alternating the logical stripes between two local NVMe devices. Each row covers 500 jumps with the same cameras as above. The last column adds one 240 Hz interval. The storage assumptions still simulate 15,000 RPM drives.
+
+| Layout                   | Workload | Median |   p95 |   Max | CPU RAM p95 | ≥30 ms | ≥30 ms with 240 Hz |
+| ------------------------ | -------- | -----: | ----: | ----: | ----------: | -----: | -----------------: |
+| XY, 25 stripes           | Mixed    |  14.95 | 20.73 | 26.29 |       11.45 |      0 |                  1 |
+| XY, 25 stripes           | Peak     |  23.55 | 27.50 | 40.13 |       15.81 |      6 |                 87 |
+| Three panels, 21 stripes | Mixed    |  15.48 | 20.91 | 27.78 |        9.50 |      0 |                  2 |
+| Three panels, 21 stripes | Peak     |  23.10 | 26.78 | 35.74 |       16.30 |      3 |                 55 |
+
+Peak viewer p95 fell to 13.22 ms for XY and 12.34 ms for three sections. Both exceed the 7 ms sizing assumption. Hardware sharing, placement and the code change could all affect the results. No stripe served more than one read per jump. Kernel counters matched all 20,233,895,936 requested bytes. There were 418 guard reads, zero known splits and zero read errors. All 1,080,000 pixel checks passed. An independent check matched 3,200 tiles (64,537,344 bytes).
+
+I also checked the effect of the work between timed frames, repeating the 500 peak cameras in each configuration. Skipping both RAM replay and pixel verification gave p95 of 27.85 ms for XY and 26.27 ms for three panels. With one 240 Hz interval, 82 and 37 jumps missed. With verification alone p95 was 27.03 and 27.02 ms, with 92 and 61 misses. Omitting verification cannot account for the remaining gap. Each pair requested exactly the same bytes as the corresponding peak run above.
+
+#### Limiting travel on the 15,000 RPM drives
+
+For the 1 TB example, the recommended arrays leave enough space to try placing each stripe in a limited span. I simulated that possibility with a 0.6 ms minimum seek and the [short-stroke approximation](#short-stroke-estimates-for-high-capacity-drives). In each test the heads travel the entire assumed span and wait a full revolution. The transfer rate stays at 210 MB/s.
+
+The table compares 500 matching peak jumps per condition with mapped reads and CPU RAM replays. Times are in ms. The travel column rounds up the fraction of 0.9 TB occupied by the fullest stripe for a 10,000³ image. The test data were smaller, and their actual NVMe placement did not constrain travel. For the nine-stripe baseline I used the first 500 of the 1,000 matching peak jumps.
+
+| Screen and layout  | Stripes | Travel | Full seek p95 | Limited seek p95 | Limited seek max | Full / limited misses with 240 Hz |
+| ------------------ | ------: | -----: | ------------: | ---------------: | ---------------: | --------------------------------: |
+| 1080p XY           |       7 |  18.2% |         22.94 |            18.99 |            23.41 |                             3 / 0 |
+| 1080p three panels |       9 |  42.4% |         21.32 |            19.66 |            22.12 |                             1 / 0 |
+| 4K XY              |      25 |   5.1% |         27.50 |            22.36 |            27.87 |                            87 / 1 |
+| 4K three panels    |      21 |  18.2% |         26.78 |            22.37 |            28.57 |                            55 / 2 |
+
+All 2,000 limited-travel jumps finished below 30 ms before refresh. Their 1,080,000 pixel comparisons passed. Kernel counters matched all 20,599,422,976 bytes. There were 413 guard reads and no known splits. Use the same 15,000 RPM peak commands with `--count 500 --stroke-percent 18.2`, substituting the percentage for the selected layout. The 1080p XY pack used `--size 10000x10000x192 --views xy --grid 1x7 --block fullx256 --tile 128` with seven logical files spread across two NVMe devices. Its eight levels occupied 21.95 GB. An independent check of 2,048 tiles matched 47,528,945 bytes.
+
+These results depend on a mechanical model. Actual file spans, seek times and firmware behavior matter. On the test system even a real NVMe read could take longer than the simulated deadline. Test the entire proposed span with `probe`, check the physical placement with `audit`, and repeat the benchmark on the packed array.
 
 ### How sensitive is 7,200 RPM performance to seek distance?
 
@@ -618,6 +682,8 @@ python -m hdd benchmark build/tri --direct --engine aio --mapped --verify --seed
 **Measured overview cache.** With a 512 MiB limit, levels 3–5 used 285 MB of the 142 GB pack. This covered 600 of the 1,200 scale-change jumps. GPU completion for those same 600 images took 14.43 ms median and 18.33 ms p95 from the simulated disks, versus 2.12 ms median and 6.28 ms p95 from RAM. With a 4 GiB limit, levels 2–5 used 2.23 GB. All 1,000 random jumps at 80 nm spacing then fit in the cache. Their median fell from 9.25 to 2.42 ms and p95 fell from 13.35 to 5.55 ms. All 648,000 replay pixel checks passed. The two NVMe preloads took 63 ms and 1.19 s respectively. A disk array will have different startup costs.
 
 **Browser scale changes.** Adding `--zoom sweep` to the previous browser test covered all six levels. Every first frame was complete, all 697,934 sampled pixels matched and the expected resolution was selected in all three views. The 90 frames with reads took 22.4 ms median, 50.4 ms p95 and 71.8 ms maximum. Of those, 24 missed 30 ms and 35 missed with one 240 Hz interval. The other 150 frames came from cache and took 6.0 ms median and 10.1 ms p95.
+
+For XY on the 10,000 × 10,000 × 192 pack, I ran the same browser sweep with `--layout xy --count 160`. A total of 77 frames required reads. Those had 25.3 ms median, 62.3 ms p95 and 67.9 ms maximum. Of these, 33 missed before refresh and 37 missed with one 240 Hz interval. The 243 cache hits had 5.5 ms median and 10.4 ms p95. The test covered all eight levels, all 320 first frames were complete and all 1,034,718 sampled pixels matched.
 
 #### Fifteen drives with square blocks
 

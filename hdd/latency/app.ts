@@ -237,7 +237,7 @@ function render() {
     current.method +
     " " +
     (cost
-      ? "Every displayed time includes a modeled " + ms(cost) + " ms interval."
+      ? "The chart and tables include a modeled " + ms(cost) + " ms interval."
       : "Timings stop at GPU completion.") +
     " The chart covers at least the 99th percentile. The table includes every outlier.";
   id("difference").textContent =
@@ -251,6 +251,8 @@ function render() {
   body.replaceChildren();
   for (const item of series(current))
     row(body, item.label, item.values, goal, cost);
+  for (const [label, values] of current.workloads ?? [])
+    row(body, label, values, goal, cost);
   if (current.overview) {
     row(body, "Overview · disk", current.overview.disk, goal, cost);
     row(body, "Overview · RAM", current.overview.ram, goal, cost);

@@ -287,7 +287,14 @@ def main():
         "--screen", type=dimensions, default=(1920, 1080), help="Total display size WxH"
     )
     bench.add_argument("--engine", choices=("auto", "aio", "threads"), default="auto")
-    bench.add_argument("--count", type=int, default=100)
+    bench.add_argument(
+        "--count", type=int, default=100, help="Jumps per workload (default 100)"
+    )
+    bench.add_argument(
+        "--suite",
+        action="store_true",
+        help="Run mixed zooms, peak reads, alternating ends and scale changes in one session",
+    )
     bench.add_argument("--seed", type=int, default=42)
     bench.add_argument(
         "--zoom",
@@ -358,6 +365,10 @@ def main():
         help="Enable the local OpenGL section window from the HDD dialog",
     )
     args = parser.parse_args()
+    if getattr(args, "suite", False) and (
+        args.zoom != "mixed" or args.max_reads or args.alternate_ends
+    ):
+        parser.error("--suite chooses the zooms, read counts and alternating positions")
     if getattr(args, "overview_mib", 0):
         if args.overview_mib < 0:
             parser.error("--overview-mib must be nonnegative")

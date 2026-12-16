@@ -6,6 +6,7 @@ export interface Run {
   reference: number[];
   comparison: string;
   levels?: [number, number[]][];
+  workloads?: [string, number[]][];
   overview?: { disk: number[]; ram: number[] };
   storage: string;
   setup: string;
@@ -63,6 +64,7 @@ interface Topology {
 
 interface Row {
   reads: number;
+  workload?: string;
   level?: number;
   fence?: number;
   ms?: number;
@@ -159,6 +161,13 @@ export function readRun(name: string, input: unknown): Run {
   // jumps requiring reads, and omit the breakdown for older partial logs.
   const levels = new Map<number, number[]>();
   const overview = { disk: [] as number[], ram: [] as number[] };
+  const workloads = new Map<string, [string, number[]]>([
+    ["mixed", ["Mixed zooms", []]],
+    ["peak", ["Peak reads", []]],
+    ["distant", ["Alternating ends", []]],
+    ["sweep", ["Scale changes", []]],
+  ]);
+  const suite = !browser && s.zoom === "suite";
   let complete = true;
   for (const row of results) {
     const ms = browser ? row.fence : row.ms;
@@ -169,6 +178,11 @@ export function readRun(name: string, input: unknown): Run {
       continue;
     }
     disk.push(ms);
+    if (suite) {
+      const group = workloads.get(row.workload ?? "");
+      if (!group) throw new Error("Invalid suite workload.");
+      group[1].push(ms);
+    }
     const level = row.level;
     if (
       level === undefined ||
@@ -192,6 +206,13 @@ export function readRun(name: string, input: unknown): Run {
     }
   }
   if (!disk.length) throw new Error("No jumps requiring reads in this file.");
+  if (
+    suite &&
+    [...workloads.values()].some(
+      ([, values]) => values.length * workloads.size !== results.length,
+    )
+  )
+    throw new Error("Incomplete benchmark suite.");
   if (!browser && reference.length && reference.length !== disk.length)
     throw new Error("Incomplete CPU RAM comparison.");
   if (overview.disk.length !== (s.overview?.count ?? 0))
@@ -206,13 +227,15 @@ export function readRun(name: string, input: unknown): Run {
     block ? block + " blocks" : "",
     s.tile ? s.tile + "-wide tiles" : "",
     s.alternate_ends ? "Alternating ends" : s.max_reads ? "Peak reads" : "",
-    s.zoom === "sweep"
-      ? "Scale changes"
-      : s.zoom === "mixed"
-        ? "Mixed zooms"
-        : s.zoom
-          ? s.zoom + " voxels/px"
-          : "",
+    suite
+      ? "Four workloads"
+      : s.zoom === "sweep"
+        ? "Scale changes"
+        : s.zoom === "mixed"
+          ? "Mixed zooms"
+          : s.zoom
+            ? s.zoom + " voxels/px"
+            : "",
     complete && levels.size === 1 ? "Level " + levels.keys().next().value : "",
     s.mapped_requested
       ? s.mapped_frames + "/" + s.count + " mapped frames"
@@ -243,6 +266,9 @@ export function readRun(name: string, input: unknown): Run {
     name: name.replace(/\.json$/i, ""),
     disk: sort(disk),
     reference: sort(reference),
+    workloads: suite
+      ? [...workloads.values()].map(([label, values]) => [label, sort(values)])
+      : undefined,
     overview: overview.ram.length
       ? { disk: sort(overview.disk), ram: sort(overview.ram) }
       : undefined,

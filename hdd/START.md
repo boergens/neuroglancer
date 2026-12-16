@@ -38,4 +38,12 @@ Open `latency.html` to inspect saved jump times. For example, record `python -m 
 
 Open [the local guide](hdd/README.md) at **Size the array**. The earlier source-build steps are already done. Use the **HDD** dialog to compare layouts at your display resolution and drive speeds. A 30 ms result is a hardware target. The built-in tests stop at GPU completion and exclude display refresh and scanout.
 
+To test real disks, run the following on Linux with EGL, changing the pack, screen and refresh rate to match your installation. Add `--mapped` if you use it in the local window. Open the resulting file in `latency.html`. This runs 1,000 jumps in each of four workloads. It returns a failure status if the OS cannot confirm independent HDDs and storage reads, or a jump misses the budget with one refresh interval.
+
+```sh
+python -m hdd benchmark /data/volume-hdd --suite --direct --verify \
+  --count 1000 --screen 1920x1080 --refresh-hz 240 --target-ms 30 \
+  --require-hdd --require-target --output array-test.json
+```
+
 The optional terminal planner uses Node 24. The browser benchmarks also need `npm install` and `npx playwright install chromium` in this folder. For the TypeScript source, build instructions and full unit tests, see [the fork](https://github.com/boergens/neuroglancer/tree/instant-access). The archive's source revision is recorded in `REVISION`.

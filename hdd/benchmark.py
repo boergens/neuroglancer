@@ -7,6 +7,7 @@ import random
 import time
 from collections import Counter
 from contextlib import ExitStack, aclosing
+from itertools import chain
 
 from .hardware import io_bytes
 from .layout import AXES
@@ -59,6 +60,32 @@ def target_camera(index, views, rng, i, zoom):
             f"Wrong scale at zoom {zoom}, expected level {expected_level}"
         )
     return camera
+
+
+# Keep distant jumps together so successive accesses really do alternate.
+# Start each workload at the same seed as a single-workload benchmark.
+SUITE = (
+    ("mixed", "mixed", False, False),
+    ("peak", "1.3635", True, False),
+    ("distant", "1.3635", True, True),
+    ("sweep", "sweep", True, False),
+)
+
+
+def jump_cameras(index, views, args):
+    cases = (
+        SUITE
+        if args.suite
+        else [(None, args.zoom, args.max_reads, args.alternate_ends)]
+    )
+    for name, zoom, peak, distant in cases:
+        rng = random.Random(args.seed)
+        for i in range(args.count):
+            camera = target_camera(index, views, rng, i, zoom)
+            if peak or distant:
+                end = (1 if i % 2 else -1) if distant else 0
+                camera = peak_camera(index, camera, args.screen, rng, end)
+            yield name, camera
 
 
 def check_pixels(index, camera, target, capture):
@@ -205,8 +232,11 @@ async def timed_frame(
 async def benchmark(args):
     if len(args.screen) != 2 or not all(2 <= d <= 16384 for d in args.screen):
         raise ValueError("Expected a screen size such as 1920x1080")
-    if not 0 < args.count <= 1000000 or not (0 < args.target_ms < math.inf):
-        raise ValueError("Use a positive count and target")
+    total = args.count * (len(SUITE) if args.suite else 1)
+    if not 0 < total <= 1000000 or not (0 < args.target_ms < math.inf):
+        raise ValueError(
+            "Use a positive target and between 1 and 1,000,000 jumps in total"
+        )
     if args.reads_only and args.verify:
         raise ValueError("Pixel verification requires GPU rendering")
     if args.reads_only and args.compare_resident:
@@ -232,12 +262,15 @@ async def benchmark(args):
         reader.enable_batches(args.engine)
         index = reader.index
         layout = index.layout
+        if args.suite and args.count < 2 * len(index.sizes):
+            raise ValueError(
+                f"Use --count {2 * len(index.sizes)} or higher to cover every scale change"
+            )
         overview = None
         if args.overview_mib:
             from .overview import Overview
 
             overview = Overview(reader, args.overview_mib << 20)
-        rng = random.Random(args.seed)
         views = tuple(args.views or layout.views)
         camera = Camera.parse(
             dict(views=views, position=[int(n / 2) + 0.5 for n in layout.size], zoom=1),
@@ -274,12 +307,8 @@ async def benchmark(args):
         heads = {}
         # Include the first image separately so setup and shader compilation
         # remain visible without being counted as an in-session random jump.
-        for i in range(-1, args.count):
-            if i >= 0:
-                camera = target_camera(index, views, rng, i, args.zoom)
-                if args.max_reads or args.alternate_ends:
-                    end = (1 if i % 2 else -1) if args.alternate_ends else 0
-                    camera = peak_camera(index, camera, args.screen, rng, end)
+        cameras = chain([(None, camera)], jump_cameras(index, views, args))
+        for i, (workload, camera) in enumerate(cameras, -1):
             captured = {} if args.verify or args.compare_ram else None
             backing = [d.backing_ms for d in reader.disks]
             modeled = [d.modeled_ms for d in reader.disks]
@@ -335,7 +364,9 @@ async def benchmark(args):
             )
             if not args.reads_only:
                 row["viewer_ms"] = row["ms"] - row["service_ms"]
-            if args.alternate_ends:
+            if workload:
+                row["workload"] = workload
+            if args.alternate_ends or args.suite:
                 row["max_file_step_percent"] = max_file_step(
                     index, camera, args.screen, heads
                 )
@@ -381,10 +412,10 @@ async def benchmark(args):
             "stroke_percent": reader.stroke_percent,
             "direct": reader.direct,
             "seed": args.seed,
-            "zoom": args.zoom,
+            "zoom": "suite" if args.suite else args.zoom,
             "max_reads": args.max_reads or args.alternate_ends,
             "alternate_ends": args.alternate_ends,
-            "count": args.count,
+            "count": total,
             "initialization_ms": round((initialized - started) * 1000, 3),
             "first_frame_ms": round(first["ms"], 3),
             "elapsed_ms": distribution(elapsed),
@@ -458,6 +489,23 @@ async def benchmark(args):
             report["modeled_misses_with_refresh"] = sum(
                 t + interval >= args.target_ms for t in elapsed
             )
+        if args.suite:
+            report["workloads"] = {}
+            for name, *_ in SUITE:
+                part = [r for r in rows if r["workload"] == name]
+                times = [r["ms"] for r in part]
+                group = dict(
+                    count=len(part),
+                    elapsed_ms=distribution(times),
+                    levels=sorted(set(r["level"] for r in part)),
+                    misses=sum(t >= args.target_ms for t in times),
+                    peak_reads_per_stripe=max(r["serial"] for r in part),
+                )
+                if args.refresh_hz is not None:
+                    group["modeled_misses_with_refresh"] = sum(
+                        t + interval >= args.target_ms for t in times
+                    )
+                report["workloads"][name] = group
         print(json.dumps(report, indent=2))
         if args.output:
             with args.output.open("x") as stream:

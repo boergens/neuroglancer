@@ -44,6 +44,7 @@ try {
         simulation: "15k",
         direct: true,
         count: 4,
+        zoom: "suite",
         gpu: "Test GPU",
         stripes: 7,
         views: ["xy"],
@@ -54,6 +55,7 @@ try {
       },
       [16, 25, 26, 30].map((ms, i) => ({
         reads: 7,
+        workload: ["mixed", "peak", "distant", "sweep"][i],
         level: [1, 0, 0, 2][i],
         ms,
         overview_ms: i === 0 ? 1 : i === 3 ? 3.5 : undefined,
@@ -82,7 +84,10 @@ try {
   assert.match(await page.locator("#on-time").textContent(), /3 of 4/);
   assert.match(await page.locator("#difference").textContent(), /\+22.00 ms/);
   const timingRows = page.locator("#percentiles tbody tr");
-  assert.equal(await timingRows.count(), 4);
+  assert.equal(await timingRows.count(), 8);
+  assert.match(await timingRows.nth(3).textContent(), /Peak reads/);
+  assert.match(await timingRows.nth(4).textContent(), /Alternating ends/);
+  assert.match(await timingRows.nth(5).textContent(), /Scale changes/);
   assert.deepEqual(await timingRows.last().locator("th,td").allTextContents(), [
     "Overview · RAM",
     "2",
@@ -93,7 +98,7 @@ try {
     "3.50",
     "0",
   ]);
-  assert.equal(await timingRows.nth(2).locator("td").last().textContent(), "1");
+  assert.equal(await timingRows.nth(6).locator("td").last().textContent(), "1");
   assert.equal(await page.locator("#plot path").count(), 2);
   await page.locator("#scales summary").click();
   const levels = page.locator("#by-level tbody tr");
@@ -134,7 +139,7 @@ try {
   assert.equal(await page.locator("#display").inputValue(), "240");
   assert.match(await page.locator("#on-time").textContent(), /1 of 2/);
   await page.locator("#run").selectOption("0");
-  assert.equal(await timingRows.count(), 4);
+  assert.equal(await timingRows.count(), 8);
   assert.equal(await levels.count(), 3);
   assert.equal(await levels.last().locator("td").last().textContent(), "0");
   assert.equal(
