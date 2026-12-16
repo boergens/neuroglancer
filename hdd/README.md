@@ -4,7 +4,7 @@ This fork is for jumping to unrelated places and magnifications in a single-chan
 
 **30 ms is a design target.** The toolbar predicts the drive count from the dataset, visible panels and editable hardware assumptions. The timing test measures the running viewer separately. Neither includes a measurement of photons reaching a physical screen. The timing results below use simulated HDD delays on real reads. Test your drives before committing to an array.
 
-[Try it](#try-it) · [Drive counts](#how-many-spindles) · [Test one disk](#screen-a-drive-before-packing) · [Pack a volume](#pack-your-own-data) · [Test the array](#check-an-actual-array-in-one-run) · [Timing results](#testing-narrower-columns)
+[Try it](#try-it) · [Drive counts](#how-many-spindles) · [1, 8 and 125 TB examples](array-examples.md) · [Test one disk](#screen-a-drive-before-packing) · [Pack a volume](#pack-your-own-data) · [Test the array](#check-an-actual-array-in-one-run) · [Timing results](#testing-narrower-columns)
 
 ![The HDD dialog on an image of the fly medulla, showing a six-spindle estimate and warning about shared storage](spindle-estimate.png)
 
@@ -641,6 +641,8 @@ python -m hdd benchmark PACK --direct --mapped --engine aio --verify \
 ### Inspect recorded jumps
 
 Open **latency.html** from the portable zip. Choose **Add measurements** and select one or more JSON files from the native GPU or browser benchmarks. The first file sets the deadline, refresh rate and display allowance where recorded. The same controls apply to all files in the comparison. If you select a trial with different recorded settings, **Apply this run’s settings to all runs** restores that trial’s deadline and display allowance across the table. Select **GPU only**, **Wait for refresh** (one interval) or **Wait + scanout** (two intervals). Enter the actual refresh rate to recompute percentiles and misses. A browser cache hit is distinct from a paired CPU RAM replay. **Save report** creates an offline copy containing filenames, setup descriptions and timings. It omits image data, paths and jump coordinates. Review filenames and hardware descriptions before sharing.
+
+Open **Slowest jump with reads** to inspect cumulative times from one jump. Find the same one-based row in the original JSON, including any earlier cache hits in the numbering. The local renderer reports dispatch, delivery of the final read, draw submission and GPU completion. The browser records the last texture upload in place of disk dispatch and delivery. The report subtracts the busiest drive’s service time from GPU completion time. It then subtracts this remaining overhead and the display allowance from your target to show the drive budget under the same conditions. Read completion, rendering and scheduling can overlap. See [array examples](array-examples.md) for comparisons with preloaded RAM.
 
 Expand **Jumps by pyramid level** on a mixed-scale run to see slow jumps at each resolution. Level 0 is the original image. Each coarser level covers twice the distance per voxel. This breakdown includes only jumps requiring reads. The p99.9 column uses nearest rank and equals the maximum for fewer than 1,000 observations. Review the number of misses and the maximum as well.
 

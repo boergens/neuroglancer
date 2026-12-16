@@ -13,6 +13,13 @@ export interface Run {
   method: string;
   simulation: boolean;
   difference?: number;
+  slowest?: {
+    jump: number;
+    ms: number;
+    service?: number;
+    ram?: number;
+    stages: [string, number][];
+  };
   targetMs?: number;
   refreshHz?: number;
   intervals?: number;
@@ -81,7 +88,53 @@ interface Row {
   fence?: number;
   ms?: number;
   ram_ms?: number;
+  dispatch_ms?: number;
+  last_read_ms?: number;
+  submit_ms?: number;
+  service_ms?: number;
+  lastUpload?: number;
+  draw?: number;
+  service?: number;
   overview_ms?: number;
+}
+
+function milestones(
+  row: Row,
+  index: number,
+  ms: number,
+  browser: boolean,
+): Run["slowest"] {
+  // Keep only timings and the original row number. No camera or file data
+  // should appear in an exported offline report.
+  const stages: [string, number][] = [];
+  const add = (label: string, time?: number) => {
+    if (
+      valid(time) &&
+      time > 0 &&
+      time >= (stages.at(-1)?.[1] ?? 0) &&
+      time <= ms
+    )
+      stages.push([label, time]);
+  };
+  if (browser) {
+    add("Last texture upload", row.lastUpload);
+    add("Draw submitted", row.draw);
+  } else {
+    add("Reads dispatched", row.dispatch_ms);
+    add("Final read delivered", row.last_read_ms);
+    add("Draw submitted", row.submit_ms);
+  }
+  if (!stages.length) return undefined;
+  stages.push(["GPU complete", ms]);
+  const service = browser ? row.service : row.service_ms;
+  return {
+    jump: index + 1,
+    ms,
+    stages,
+    service:
+      valid(service) && service > 0 && service <= ms ? service : undefined,
+    ram: !browser && valid(row.ram_ms) ? row.ram_ms : undefined,
+  };
 }
 
 function valid(time: unknown): time is number {
@@ -193,7 +246,9 @@ export function readRun(name: string, input: unknown): Run {
   ]);
   const suite = !browser && s.zoom === "suite";
   let complete = true;
-  for (const row of results) {
+  let slowest = -1,
+    peak = -1;
+  for (const [index, row] of results.entries()) {
     const ms = browser ? row.fence : row.ms;
     if (!valid(ms) || !Number.isSafeInteger(row.reads) || row.reads < 0)
       throw new Error("Invalid GPU completion or read count.");
@@ -202,6 +257,10 @@ export function readRun(name: string, input: unknown): Run {
       continue;
     }
     disk.push(ms);
+    if (ms > peak) {
+      peak = ms;
+      slowest = index;
+    }
     if (suite) {
       const group = workloads.get(row.workload ?? "");
       if (!group) throw new Error("Invalid suite workload.");
@@ -291,6 +350,7 @@ export function readRun(name: string, input: unknown): Run {
   const intervals = browser ? s.displayIntervals : s.display_intervals;
   return {
     name: name.replace(/\.json$/i, ""),
+    slowest: milestones(results[slowest], slowest, peak, browser),
     refreshHz: valid(hz) && hz >= 1 ? hz : undefined,
     targetMs: valid(goal) && goal >= 0.01 && goal <= 1e6 ? goal : undefined,
     intervals: intervals === 2 ? 2 : 1,

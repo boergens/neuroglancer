@@ -218,6 +218,51 @@ function row(
   else cell.style.color = "var(--accent)";
 }
 
+function explainSlowest(run: Run, goal: number, cost: number) {
+  const panel = id("slowest");
+  const frame = run.slowest;
+  panel.hidden = !frame;
+  if (!frame) return;
+  id("jump-id").textContent =
+    "Result " +
+    n(frame.jump) +
+    " in the original file. Times are cumulative from the jump." +
+    (frame.ram !== undefined
+      ? " A separate CPU RAM replay took " +
+        ms(frame.ram) +
+        " ms through GPU completion."
+      : "");
+  const rows = panel.querySelector("tbody")!;
+  rows.replaceChildren();
+  const stages = frame.stages.slice();
+  if (cost) stages.push(["With display allowance", frame.ms + cost]);
+  for (const [label, time] of stages) {
+    const tr = rows.insertRow();
+    const title = document.createElement("th");
+    title.scope = "row";
+    title.textContent = label;
+    tr.append(title);
+    tr.insertCell().textContent = ms(time);
+  }
+  const budget = id("drive-budget");
+  budget.textContent = "";
+  if (frame.service === undefined) return;
+  const other = frame.ms - frame.service;
+  const available = goal - cost - other;
+  budget.textContent =
+    "The busiest drive took " +
+    ms(frame.service) +
+    " ms. Another " +
+    ms(other) +
+    " ms fell outside that service time. " +
+    (available > 0
+      ? "At that overhead the drive would have to finish in under " +
+        Math.floor(available * 1000) / 1000 +
+        " ms to meet the selected target."
+      : "At that overhead even instant reads would miss the selected target.") +
+    " The viewer can work while reads are in progress. Changing the layout can also change this overhead.";
+}
+
 function useSettings(run: Run) {
   if (run.targetMs !== undefined) target.value = String(run.targetMs);
   if (run.refreshHz !== undefined) {
@@ -306,6 +351,7 @@ function render() {
     row(body, "Overview · RAM", current.overview.ram, goal, cost);
   }
   plot(current, goal, cost);
+  explainSlowest(current, goal, cost);
   const levels = (id("by-level") as HTMLTableElement).tBodies[0];
   levels.replaceChildren();
   id("scales").hidden = !current.levels;

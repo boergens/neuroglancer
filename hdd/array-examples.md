@@ -1,0 +1,80 @@
+# How many spindles for a random jump?
+
+**Choose the data size and display first.** At 20 nm, 8-bit voxels, a cube 200 µm on a side has 10,000³ voxels and takes 1 TB. Doubling each side gives 8 TB. A 1 mm cube already takes 125 TB. Packing three orthogonal copies and their lower resolutions multiplies those sizes by about 3.43. Set aside separate space for the source and any backup.
+
+For a 1 TB cube on a 1920 × 1080, 240 Hz screen, I would try **nine dedicated 15,000 RPM drives for XY or fifteen for three panels** before considering a larger enclosure. These are trial sizes, with 12 ms allowed for the viewer. The slowest three-panel jump in the first set of tests missed 30 ms. Jumping faster than a person can perceive will depend on the actual computer, display and observer.
+
+Use one drive per stripe on independent channels in JBOD mode. Keep other traffic off these drives. A stripe is one file that Neuroglancer seeks into. The application spreads neighboring visible regions across drives so the heads can move simultaneously. These examples have no redundancy. [Mirroring](README.md#optional-mirrored-reads) doubles the physical count. It can reduce some delays by racing two copies.
+
+## Trial sizes and observed misses
+
+Read each pair as **one XY view / three simultaneous views**. XY fills 1920 × 1080. The other layout shows XY, XZ and YZ at 960 × 540 each. A miss is a jump taking at least 30 ms including an allowance for refresh and scanout. Each measurement uses 1,000 jumps, 250 each at mixed positions and scales, peak read count, alternating ends of the files, and both sides of resolution changes.
+
+| Raw TB |    RPM |  Hz | Viewer allowance |  Spindles | Fullest file (GB) |  Modeled travel | Misses in 1,000 |
+| -----: | -----: | --: | ---------------: | --------: | ----------------: | --------------: | --------------: |
+|      1 | 15,000 | 240 |            12 ms |    9 / 15 |     127.0 / 228.6 | 14.12% / 25.41% |           0 / 1 |
+|      1 |  7,200 | 360 |            10 ms |   11 / 15 |     104.1 / 228.6 |   0.58% / 1.28% |           3 / 6 |
+|      1 |  7,200 | 360 |            12 ms |   19 / 24 |      60.4 / 143.0 |    0.34% / 0.8% |           0 / 0 |
+|      8 | 15,000 | 360 |            12 ms |   12 / 33 |     762.9 / 832.8 | 84.77% / 92.54% |           1 / 0 |
+|      8 |  7,200 | 360 |            10 ms |   19 / 30 |     482.1 / 916.1 |   2.68% / 5.09% |          7 / 14 |
+|    125 | 15,000 | 360 |            10 ms | 159 / 477 |     898.7 / 898.9 |     100% / 100% |           0 / 1 |
+|    125 |  7,200 | 480 |            10 ms | 111 / 300 |   1288.0 / 1429.2 |   7.16% / 7.94% |           4 / 2 |
+
+The estimates use the [two drive profiles](README.md#what-the-estimate-means) with 0.9 TB at 15,000 RPM or 18 TB at 7,200 RPM. Modeled travel is the fraction of each drive available for a seek, rounded up to 0.01 percentage points. The 7,200 RPM examples depend on dedicating almost all the drive's space to keeping seeks short. For example, a 0.8% span on an 18 TB drive is about 144 GB. **Filling the rest with active data invalidates that assumption.** Filesystem fragmentation can also move the ends of a small file far apart.
+
+The viewer allowance is part of the planning calculation. I measured the actual viewer time in the trials. The two display intervals add 8.33 ms at 240 Hz, 5.56 ms at 360 Hz or 4.17 ms at 480 Hz. The rows change multiple assumptions and show alternative designs for testing. They cannot isolate the effect of changing the RPM alone.
+
+## What happens on the slowest jumps?
+
+| Raw TB |    RPM |  Spindles | Peak reads |      p99 (ms) |  Slowest (ms) | Median extra time over RAM (ms) |
+| -----: | -----: | --------: | ---------: | ------------: | ------------: | ------------------------------: |
+|      1 | 15,000 |    9 / 15 |     9 / 15 | 25.92 / 25.81 | 29.91 / 31.67 |                     9.87 / 9.63 |
+|      1 |  7,200 |   11 / 15 |    11 / 15 | 28.97 / 29.21 | 34.13 / 33.97 |                   14.56 / 14.42 |
+|      1 |  7,200 |   19 / 24 |    19 / 24 | 24.68 / 26.67 | 26.62 / 29.92 |                   12.24 / 12.73 |
+|      8 | 15,000 |   12 / 33 |    12 / 33 | 26.10 / 25.98 | 31.84 / 29.95 |                   12.49 / 11.75 |
+|      8 |  7,200 |   19 / 30 |    19 / 30 | 29.13 / 30.18 | 31.60 / 34.12 |                   15.13 / 15.48 |
+|    125 | 15,000 | 159 / 477 |    15 / 15 | 26.59 / 26.95 | 28.36 / 30.83 |                   12.89 / 12.66 |
+|    125 |  7,200 | 111 / 300 |    21 / 21 | 29.02 / 28.44 | 33.48 / 30.29 |                   16.47 / 16.14 |
+
+The p99 and slowest columns include the two display intervals. The final column is the median of the paired differences through GPU completion. Each RAM replay used the same ranges of data, copied to CPU RAM before its timer started. Even when a jump took less than 30 ms it could take noticeably longer than RAM. Use **B** in the local fullscreen viewer for a [blind comparison](README.md#can-you-tell-disk-from-ram) and **L** to [time your own jumps](README.md#time-live-jumps-on-a-real-screen).
+
+Capacity and concurrent reads can differ substantially. On the 1 mm cube the 15,000 RPM three-panel layout uses 477 independent drives for storage. At most 15 need to read on one jump. A smaller file on each drive does not remove rotational latency. Also, more concurrent reads add work for the operating system, viewer and controller. [The 7,200 RPM test with 245 concurrent reads](README.md#hundreds-of-simultaneous-reads) illustrates that tradeoff.
+
+## What was measured
+
+These are **sparse address tests with simulated spindle delays**. Each plan used the exact file offsets for the full volume. Only the requested byte ranges contained generated data. Linux AIO performed real direct reads from two NVMe devices into mapped OpenGL buffers on a shared NVIDIA L4. Median GPU utilization in these trials ranged from 82% to 91%. For every read the software waited at least the modeled maximum seek, one revolution and the transfer time at the assumed slow sustained rate. The actual reads and the modeled waits overlap. Rendering and the wait for GPU completion were timed.
+
+All 14,000 jumps passed their image checks. The kernel reported 39,937,155,072 bytes read, matching the schedule. The storage, RAM and resident redraws passed 11,340,000 sampled pixel checks. The tests do not reproduce mechanical motion, disk firmware, a full array controller, retries, display queues, input delivery or panel response. An array with zero misses in this sample can still miss on another jump.
+
+## What if I have more bays?
+
+For the same 1 TB cube, I asked the [planner](README.md#working-with-a-fixed-number-of-bays) for the fastest layout fitting 12 bays for XY or 24 for three panels. Both use the same 15,000 RPM assumptions as the first row. Each file occupies a dedicated region covering at most 10.62% or 15.90% of its drive, respectively. This requires careful placement on real hardware. These longer tests used the same sparse method with different jump sequences.
+
+| Layout                  | Grid per plane | Band height / tile (px) | p99 (ms) | Slowest (ms) | Misses in 10,000 | Median extra time over RAM (ms) |
+| ----------------------- | -------------: | ----------------------: | -------: | -----------: | ---------------: | ------------------------------: |
+| XY, 12 drives           |         1 × 12 |                134 / 67 |    25.03 |        29.21 |                0 |                            8.94 |
+| Three panels, 24 drives |          1 × 8 |               106 / 106 |    25.42 |        31.42 |                5 |                            8.66 |
+
+These numbers include 8.33 ms for the 240 Hz display except for the paired differences, where that allowance cancels. Substituting two 360 Hz intervals gives zero misses across the 20,000 jumps and a maximum of 28.64 ms. This is an arithmetic change to the allowance. **No physical display was timed.** All 16,200,000 sampled pixel comparisons passed and the kernel accounted for all 55,916,498,944 scheduled bytes.
+
+Adding drives alone may have little effect on the worst case. On jump 5,736 with three panels, the slowest drive needed 7.93 ms of modeled service. The last read arrived at 10.37 ms. The renderer submitted its last draw at 10.60 ms, but the GPU finished at 23.08 ms. With 8.33 ms for display this missed the target by 1.42 ms. When testing an enclosure, check the **Slowest jump with reads** section of the timing report before deciding where to spend more.
+
+To repeat these two trials, use the example below with `--drive-limit 24` or `--drive-limit 12` for XY in the planning command. Keep `--near-seek-ms 0.6` and set `--count 2500 --seed 20017` in the test command.
+
+## Reproduce a row
+
+In Neuroglancer open **HDD → Compare block sizes for a display**. In the portable package open **spindles.html**. Change the viewer time and refresh rate, include scanout and choose **Estimate short stroking** for any travel under 100%. For 15,000 RPM set the short seek time to 0.6 ms. Use 1 ms for 7,200 RPM. The two 125 TB rows cap physical reads per jump at 15 and 21 respectively. The other rows use no read limit.
+
+For example, to reproduce the first three-panel row with the [Linux address test](README.md#test-the-addresses-of-a-large-volume), use a shell in the project root and substitute writable scratch directories.
+
+```bash
+node hdd/plan.mjs --size 10000x10000x10000 --views xy,xz,yz --panel 960x540 \
+  --profile 15k --near-seek-ms 0.6 --software-ms 12 --refresh-hz 240 \
+  --include-scanout --optimize --json > plan.json
+PYTHONPATH=. python tests/hdd/address_test.py plan.json \
+  --count 250 --seed 57131 --scratch /mnt/nvme1 /mnt/nvme2 --output jumps.json
+```
+
+For XY, use `--views xy --panel 1920x1080`. Change all dimensions to 20,000 or 50,000 for the larger cubes, without digit separators. Set the profile, refresh rate, viewer allowance, near seek and any read limit to match your row. Omit `--near-seek-ms` for full travel.
+
+For real hardware, [probe a candidate drive](README.md#screen-a-drive-before-packing), [time the array before packing](README.md#test-a-layout-before-packing) and [repeat on the final pack](README.md#check-an-actual-array-in-one-run). Check the reported filesystem span against the estimated travel. Use the slowest measured viewer time to recompute the count. There may be no feasible count at your chosen deadline.

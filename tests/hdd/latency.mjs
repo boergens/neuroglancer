@@ -59,6 +59,10 @@ try {
         workload: ["mixed", "peak", "distant", "sweep"][i],
         level: [1, 0, 0, 2][i],
         ms,
+        service_ms: 10,
+        dispatch_ms: 0.4,
+        last_read_ms: 11.25,
+        submit_ms: 13,
         overview_ms: i === 0 ? 1 : i === 3 ? 3.5 : undefined,
         ram_ms: i + 2,
         position: [987654321, 1, 0],
@@ -77,7 +81,7 @@ try {
       [
         { reads: 2, fence: 21 },
         { reads: 0, fence: 6 },
-        { reads: 1, fence: 44 },
+        { reads: 1, fence: 44, service: 7, lastUpload: 21.75, draw: 22 },
       ],
     ),
   ]);
@@ -92,6 +96,22 @@ try {
   );
   assert.match(await page.locator("#on-time").textContent(), /3 of 4/);
   assert.match(await page.locator("#difference").textContent(), /\+22.00 ms/);
+  await page.locator("#slowest summary").click();
+  const stages = page.locator("#slowest tbody td");
+  assert.deepEqual(await stages.allTextContents(), [
+    "0.40",
+    "11.25",
+    "13.00",
+    "30.00",
+  ]);
+  assert.match(
+    await page.locator("#jump-id").textContent(),
+    /Result 4 .* RAM replay took 5.00/,
+  );
+  assert.match(
+    await page.locator("#drive-budget").textContent(),
+    /under 10 ms/,
+  );
   const timingRows = page.locator("#percentiles tbody tr");
   assert.equal(await timingRows.count(), 8);
   assert.match(await timingRows.nth(3).textContent(), /Peak reads/);
@@ -129,6 +149,11 @@ try {
   assert.equal(await levels.first().locator("td").last().textContent(), "1");
   assert.match(await page.locator("#on-time").textContent(), /2 of 4/);
   await page.locator("#display").selectOption("2");
+  assert.match(
+    await page.locator("#drive-budget").textContent(),
+    /under 1\.666 ms/,
+  );
+  assert.equal(await stages.last().textContent(), "38.33");
   assert.equal(await levels.first().locator("td").last().textContent(), "2");
   assert.match(await page.locator("#on-time").textContent(), /1 of 4/);
   assert.match(
@@ -143,6 +168,17 @@ try {
   await page.locator("#target").fill("40");
   assert.match(await page.locator("#on-time").textContent(), /4 of 4/);
   await page.getByRole("button", { name: "Browser", exact: true }).click();
+  assert.match(await page.locator("#jump-id").textContent(), /Result 3 /);
+  assert.match(
+    await page.locator("#drive-budget").textContent(),
+    /instant reads would miss/,
+  );
+  assert.deepEqual(await stages.allTextContents(), [
+    "21.75",
+    "22.00",
+    "44.00",
+    "48.17",
+  ]);
   assert.equal(await timingRows.count(), 2);
   assert(await page.locator("#scales").isHidden());
   assert.match(await page.locator("#on-time").textContent(), /1 of 2/);
@@ -168,6 +204,7 @@ try {
   assert.match(await page.locator("#on-time").textContent(), /1 of 2/);
   await page.locator("#run").selectOption("0");
   assert.equal(await timingRows.count(), 8);
+  assert.equal(await stages.last().textContent(), "34.17");
   assert.equal(await levels.count(), 3);
   assert.equal(await levels.last().locator("td").last().textContent(), "0");
   assert.equal(
@@ -214,6 +251,7 @@ try {
       .locator("#files")
       .setInputFiles(browserRun ? [web, native] : [native, web]);
     await page.locator("#results").waitFor();
+    assert(await page.locator("#slowest").isHidden());
     await page.locator("#run").selectOption("1");
     if (browserRun) {
       assert.match(

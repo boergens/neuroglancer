@@ -199,8 +199,16 @@ pre {
 .scroll {
   overflow-x: auto;
 }
+#slowest,
 #scales {
   margin: 14px 0 22px;
+}
+#slowest p {
+  margin: 10px 0;
+}
+#slowest table {
+  max-width: 460px;
+  white-space: normal;
 }
 summary {
   color: var(--accent);

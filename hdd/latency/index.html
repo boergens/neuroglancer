@@ -126,6 +126,20 @@ python -m hdd benchmark PACK --direct --compare-ram --verify --count 500 --outpu
           <p id="setup"></p>
           <p id="method"></p>
         </div>
+        <details id="slowest" hidden>
+          <summary>Slowest jump with reads</summary>
+          <p id="jump-id"></p>
+          <table>
+            <thead>
+              <tr>
+                <th>Stage</th>
+                <th>Elapsed (ms)</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+          <p id="drive-budget"></p>
+        </details>
         <details id="scales" hidden>
           <summary>Jumps by pyramid level</summary>
           <p>
