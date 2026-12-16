@@ -421,7 +421,7 @@ def main():
             "--overview-mib",
             type=int,
             default=0,
-            help="Preload whole coarse levels up to this many MiB for the native window. Benchmarks time those replays separately.",
+            help="Preload complete coarse levels in RAM for the browser and native window. Benchmarks time those replays separately.",
         )
         p.add_argument(
             "--simulate",
@@ -456,8 +456,6 @@ def main():
     if getattr(args, "overview_mib", 0):
         if args.overview_mib < 0:
             parser.error("--overview-mib must be nonnegative")
-        if args.command == "serve" and not args.native:
-            parser.error("--overview-mib requires --native for interactive use")
         if args.command == "benchmark" and args.reads_only:
             parser.error("--overview-mib requires GPU rendering")
     if getattr(args, "mapped", False):

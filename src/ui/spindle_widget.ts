@@ -624,9 +624,21 @@ export class SpindleWidget extends RefCounted {
     const { report, apply, calibration, statistic } = this;
     calibration.hidden = true;
     const cold = samples.filter((s) => s.reads > 0);
+    const overview = samples.filter((s) => !s.reads && s.overviewTiles);
+    const hits = overview.length
+      ? " The server supplied preloaded overview tiles on " +
+        overview.length +
+        (overview.length === 1 ? " jump" : " jumps") +
+        " without disk reads (median " +
+        percentile(
+          overview.map((s) => s.elapsed),
+          0.5,
+        ).toFixed(1) +
+        " ms through GPU completion)."
+      : "";
     if (!cold.length) {
       report.textContent =
-        "All jumps were cached. Reload the viewer to clear its tile cache.";
+        "All jumps were cached. No disk timings were collected." + hits;
       return;
     }
     const latency = cold.map((s) => s.elapsed);
@@ -644,8 +656,9 @@ export class SpindleWidget extends RefCounted {
       cold.length +
       " jumps with reads, " +
       (samples.length - cold.length) +
-      " cached. " +
-      "GPU completion for jumps with reads had a median of " +
+      " cached." +
+      hits +
+      " GPU completion for jumps with reads had a median of " +
       percentile(latency, 0.5).toFixed(1) +
       " ms, p95 of " +
       percentile(latency, 0.95).toFixed(1) +
@@ -1159,11 +1172,15 @@ export class SpindleWidget extends RefCounted {
           line(
             "p",
             cache.bytes
-              ? "The local window preloads " +
+              ? (cache.browser
+                  ? disk.native
+                    ? "Browser and local window share "
+                    : "The server preloaded "
+                  : "The local window preloads ") +
                   bytes(cache.bytes) +
                   " of overview data into RAM at " +
                   (2 ** cache.first).toLocaleString("en-US") +
-                  "× voxel spacing and coarser. The drive count and timing tests still cover uncached jumps."
+                  "× voxel spacing and coarser. Only jumps with reads count toward the measured drive estimate."
               : "No complete overview level fits the " +
                   cache.budgetMiB +
                   " MiB RAM budget.",

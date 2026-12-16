@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
+import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,13 +10,85 @@ from unittest.mock import patch
 import numpy as np
 
 from hdd.layout import ALIGNMENT, Index, Layout
-from hdd.overview import Overview, load_range, load_stripe, overview_levels
+from hdd.overview import (
+    Overview,
+    load_range,
+    load_stripe,
+    overview_levels,
+    server_overview,
+)
 from hdd.pack import pack
 from hdd.reader import Reader
 from hdd.sections import Camera, visible_regions
 
 
 class OverviewTests(unittest.IsolatedAsyncioTestCase):
+    @unittest.skipUnless(sys.platform == "linux", "Linux shared RAM")
+    def test_share_all_coarse_tiles_with_native_without_reloading(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)
+            size = (311, 171, 39)
+            volume = np.random.default_rng(42).integers(
+                256, size=size[::-1], dtype=np.uint8
+            )
+            layout = Layout(size, (1, 3), ("full", 70), 35)
+            pack(volume, path, layout)
+            reader = Reader(path)
+            self.addCleanup(reader.close)
+            parent = server_overview(reader, 32 << 20, native=True)
+            fd = parent.shared_fd
+            self.assertIsNotNone(fd)
+            self.assertFalse(os.get_inheritable(fd))
+            with patch(
+                "hdd.overview.load_range",
+                side_effect=AssertionError("Unexpected reload"),
+            ):
+                with self.assertRaisesRegex(ValueError, "does not match"):
+                    Overview(reader, 0, shared_fd=fd, attach=True)
+                child = Overview(reader, 32 << 20, shared_fd=fd, attach=True)
+            self.assertFalse(any(data.flags.writeable for _, data in child.stripes))
+            coarse = 0
+            for level, dims in enumerate(reader.index.sizes):
+                for i, view in enumerate(layout.views):
+                    steps = layout.chunk_shape(view)
+                    shape = tuple((n + t - 1) // t for n, t in zip(dims, steps))
+                    for position in np.ndindex(shape):
+                        tile = reader.index.tile(level, i, position)
+                        expected = parent.tiles(tile.block, [tile])
+                        if level == 0:
+                            self.assertIsNone(expected)
+                            continue
+                        self.assertTrue(expected[0].readonly)
+                        self.assertEqual(len(expected[0]), tile.length)
+                        self.assertEqual(
+                            bytes(expected[0]),
+                            bytes(child.tiles(tile.block, [tile])[0]),
+                        )
+                        coarse += 1
+            self.assertGreater(coarse, 100)
+            self.assertEqual(parent.tiles_served, coarse)
+            reader.close()
+            with self.assertRaises(OSError):
+                os.fstat(fd)
+            self.assertEqual(parent.stripes, [])
+
+    def test_native_fallback_does_not_allocate_second_cache(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)
+            layout = Layout((127, 65, 3), (1, 1), 64, 32)
+            pack(np.zeros((3, 65, 127), np.uint8), path, layout)
+            reader = Reader(path)
+            self.addCleanup(reader.close)
+            with (
+                patch("os.memfd_create", side_effect=OSError, create=True),
+                self.assertLogs(level="WARNING"),
+            ):
+                self.assertIsNone(server_overview(reader, 1 << 20, native=True))
+            self.assertIsNone(server_overview(reader, 0, native=False))
+            cache = server_overview(reader, 1 << 20, native=False)
+            self.assertIsNone(cache.shared_fd)
+            self.assertEqual(cache.first, 1)
+
     def test_budget_uses_whole_levels_in_all_views(self):
         for index in (
             Index(Layout((1, 1, 1))),

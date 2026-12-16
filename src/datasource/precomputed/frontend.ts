@@ -814,6 +814,7 @@ async function getVolumeDataSource(
           budgetMiB: verifyPositiveInt(o.budgetMiB),
           first: verifyPositiveInt(o.first),
           bytes: verifyInt(o.bytes),
+          browser: verifyOptionalObjectProperty(o, "browser", verifyBoolean),
         };
       }),
       simulation: verifyString(disk.simulation),

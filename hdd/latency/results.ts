@@ -96,6 +96,7 @@ interface Row {
   draw?: number;
   service?: number;
   overview_ms?: number;
+  overviewTiles?: number;
 }
 
 function milestones(
@@ -246,6 +247,8 @@ export function readRun(name: string, input: unknown): Run {
   ]);
   const suite = !browser && s.zoom === "suite";
   let complete = true;
+  const overviewHits: number[] = [];
+  const browserHits: number[] = [];
   let slowest = -1,
     peak = -1;
   for (const [index, row] of results.entries()) {
@@ -253,7 +256,12 @@ export function readRun(name: string, input: unknown): Run {
     if (!valid(ms) || !Number.isSafeInteger(row.reads) || row.reads < 0)
       throw new Error("Invalid GPU completion or read count.");
     if (row.reads === 0) {
-      if (browser) reference.push(ms);
+      if (browser) {
+        reference.push(ms);
+        if (valid(row.overviewTiles) && row.overviewTiles > 0)
+          overviewHits.push(ms);
+        else browserHits.push(ms);
+      }
       continue;
     }
     disk.push(ms);
@@ -334,7 +342,12 @@ export function readRun(name: string, input: unknown): Run {
     .filter(Boolean)
     .join(" · ");
   const method = browser
-    ? "Browser times include the WebGL readback. Cached frames needed no disk reads and can include revisits."
+    ? "Browser times include the WebGL readback. Cached frames needed no disk reads and can include revisits." +
+      (overviewHits.length
+        ? " The server supplied preloaded overview tiles on " +
+          overviewHits.length +
+          " of those frames."
+        : "")
     : "OpenGL times include the readout and GPU synchronization." +
       (reference.length
         ? " A CPU RAM replay uses the same bytes, staged before timing, and includes texture upload."
@@ -358,7 +371,12 @@ export function readRun(name: string, input: unknown): Run {
     reference: sort(reference),
     workloads: suite
       ? [...workloads.values()].map(([label, values]) => [label, sort(values)])
-      : undefined,
+      : overviewHits.length && browserHits.length
+        ? [
+            ["Browser only", sort(browserHits)],
+            ["Server overview", sort(overviewHits)],
+          ]
+        : undefined,
     overview: overview.ram.length
       ? { disk: sort(overview.disk), ram: sort(overview.ram) }
       : undefined,
@@ -368,7 +386,13 @@ export function readRun(name: string, input: unknown): Run {
             .sort(([a], [b]) => a - b)
             .map(([k, values]) => [k, sort(values)])
         : undefined,
-    comparison: browser ? "Browser cache" : "CPU RAM",
+    comparison: browser
+      ? overviewHits.length
+        ? browserHits.length
+          ? "All cached"
+          : "Server overview"
+        : "Browser cache"
+      : "CPU RAM",
     difference: deltas.length ? percentile(sort(deltas), 0.5) : undefined,
     setup,
     method,

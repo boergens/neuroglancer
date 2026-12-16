@@ -15,6 +15,7 @@ export interface Sample {
   mapped?: boolean | null;
   guardReads?: number;
   splitReads?: number;
+  overviewTiles?: number;
 }
 
 interface Counters {
@@ -24,6 +25,7 @@ interface Counters {
   read_errors?: number;
   guard_reads?: number;
   split_reads?: number;
+  overview_tiles?: number;
 }
 
 export function percentile(samples: number[], fraction: number) {
@@ -64,6 +66,7 @@ export function compareCounters(before: Counters, after: Counters) {
     readErrors: (after.read_errors ?? 0) - (before.read_errors ?? 0),
     guardReads: (after.guard_reads ?? 0) - (before.guard_reads ?? 0),
     splitReads: (after.split_reads ?? 0) - (before.split_reads ?? 0),
+    overviewTiles: (after.overview_tiles ?? 0) - (before.overview_tiles ?? 0),
     service: Math.max(
       ...after.service_ms.map((n, i) => n - before.service_ms[i]),
     ),

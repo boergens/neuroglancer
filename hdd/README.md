@@ -59,9 +59,13 @@ The local window samples the selected scale at pixel centers. If an extremely th
 
 ### Keep overview levels in RAM
 
-With spare RAM, add `--overview-mib 4096` to `python -m hdd serve PACK --native`. At window startup the native renderer reads the coarsest scales into memory, stopping before the next complete level would exceed 4 GiB. Every position and view at those levels then uses its exact packed bytes without a disk seek. The cache is off by default and always leaves level 0 on disk. The browser's tile cache operates separately.
+With spare RAM, run `python -m hdd serve PACK --overview-mib 4096`. At startup the server preloads complete scales, starting with the coarsest. It stops before the next level would take the total above 4 GiB. Every position and orientation at those levels can use the exact packed bytes without a seek. The cache is off by default and always leaves level 0 on disk.
 
-**HDD** shows the planned memory use and finest cached spacing. The server terminal reports the actual preload. The budget covers the packed image bytes for all orientations, including padding. Leave memory for the OS, viewer, GPU buffers and other work. Swapping can erase the benefit. A mirrored pack needs one copy in RAM. The preload retries on the mirror if the primary read fails.
+Add `--native` to open the local OpenGL window from the browser. On Linux the server keeps the data in a single [anonymous memory file](https://man7.org/linux/man-pages/man2/memfd_create.2.html). The local window maps this same data read-only each time it opens. The server retains the cache when you close the window. If the system cannot share this memory, `--native` preloads in the local window only. The terminal and **HDD** indicate which viewers have access.
+
+The memory budget covers the packed bytes for all orientations, including alignment padding. It excludes the normal browser tile cache, GPU buffers, viewer and OS memory. Leave enough free RAM to avoid paging. A mirrored pack needs one copy in memory. Preloading retries on the mirror if the primary read fails.
+
+**Time 48 jumps** separates jumps requiring disk reads from cached jumps and reports when the server supplied preloaded tiles. Browser benchmark JSON includes `overviewTiles` for each jump and a `cachedOverview` summary of jumps served from the overview without disk reads. A hit in the browser's own cache can avoid asking the server at all. The drive estimate uses read-backed jumps. Native **T**, **Shift+T** and **Ctrl+T** always exercise storage. Use **L** to time normal interactive jumps including the overview.
 
 For example, in the 10,000³ three-view layout with 384-high bands and 128-wide tiles, 4 GiB permits 845 MB of whole levels starting at 320 nm. A budget of 8 GiB permits 6.74 GB starting at 160 nm. The starting level depends on volume size, tile shape and number of orientations.
 
@@ -1082,6 +1086,8 @@ node tests/hdd/benchmark.mjs --url http://127.0.0.1:8080/ --minimal --vulkan \
   --layout xy --mixed-edges --count 100 --warm --verify --strict
 ```
 
+`--verify` compares a grid of pixels with the underlying tile data after the timed GPU fence. It skips points close enough to voxel boundaries to round either way. If a zoomed-out volume falls between samples, it checks a dense patch around the jump position. The report counts frames without samples in `uncheckedFrames`. With both `--verify` and `--strict` the run fails if even one jump has no sampled pixels, including cached jumps. Extremely thin volumes can project between pixels at some zooms.
+
 An initial comparison used the first 40 identical random jumps in a 1920 × 1080 headless Chromium window on a shared Linux machine with an NVIDIA L4. Both paths read the same files on **one local NVMe device** with a simulated 15,000 RPM service floor per logical drive. The upstream run used [google/neuroglancer at c46344a](https://github.com/google/neuroglancer/commit/c46344ad1bc117be9607398bdb1727a5a3f98df7) served with `--viewer` pointing to its production build and `--stock --no-prefetch` in place of `--strict`. The standard path makes a separate HTTP read per tile.
 
 | Full-resolution XY, jumps requiring reads | Median GPU completion |      p95 |  Maximum | Median reads | Partial first frames |
@@ -1133,6 +1139,19 @@ I compared this with [the previous renderer](https://github.com/boergens/neurogl
 | Three          |        32.5 ms |    30.8 ms |     51.1 ms | 45.7 ms | 160/300 |             287/300 |
 
 For XY, median time from last texture upload to draw submission fell from 3.6 to 1.1 ms. For three views it fell from 2.3 to 1.1 ms. Even with fewer draw calls this browser setup misses the target frequently. Use the local OpenGL renderer for the lowest latency. The scale sweep, rapid jumps, low-memory tests and revisits brought the total to 3,120 frames per version. Both versions passed 13,528,818 sampled pixel checks with zero partial first frames. Evictions and superseded jumps can change the read counts in those tests.
+
+**Sharing coarse levels with the browser.** The same 960 scale-change jumps per layout ran with the server cache off and on. The table includes only jumps that needed disk reads in the first case and used server RAM in the second. Times run through GPU completion. The last column adds two 240 Hz intervals, or 8.33 ms. Browser-only hits are excluded from these pairs.
+
+| Browser panels | Source     | Jumps | Disk reads |  Median |     p95 | ≥30 ms with display |
+| -------------- | ---------- | ----: | ---------: | ------: | ------: | ------------------: |
+| XY             | Disk       |   412 |      1,547 | 20.2 ms | 38.9 ms |                 162 |
+| XY             | Server RAM |   412 |          0 | 12.4 ms | 28.6 ms |                  60 |
+| Three          | Disk       |   618 |      2,886 | 18.3 ms | 28.0 ms |                 163 |
+| Three          | Server RAM |   618 |          0 | 10.8 ms | 22.2 ms |                  36 |
+
+Across all 3,840 jumps, the first frame at the new camera was complete and all 11,541,678 sampled pixels matched. Including all levels and both kinds of cache hit, misses with the display allowance fell from 280 to 178 for XY and from 444 to 327 for three panels. The slowest jump with the cache enabled still took 76.2 ms through GPU completion. The server cache eliminates storage work only on the [levels that fit](#keep-overview-levels-in-ram).
+
+These tests used the [9- and 15-stripe packs](#reserving-more-time-for-the-viewer), two NVMe devices and the same maximum simulated 15,000 RPM delays. Start the server with `--native --direct --mapped --simulate 15k-worst --stroke-percent 14.12` for XY or `25.41` for three panels. Repeat with `--overview-mib 2048`. The XY pack preloaded 1.84 GB starting at 40 nm. The three-view pack used 678 MB starting at 80 nm. Run the browser benchmark with `--minimal --vulkan --verify --strict --zoom sweep --width 1920 --height 1080 --refresh-hz 240 --include-scanout --count 480` and `--layout xy` or `--layout 4panel`. Use seed 59238 with the cache off first and seed 55112 with it on first. The image panels measured 1916 × 1028 or three times 956 × 512 after subtracting browser controls.
 
 For a full-image comparison, serve a small three-view pack such as the FlyEM crop with `--grid 1x3 --block fullx64 --tile 16`. Run `node tests/hdd/frames.mjs http://127.0.0.1:8080/` with your port. The test compares the completed section framebuffers with conventional Precomputed reads from the same pack. I checked ten cameras around the edges and scale changes of the 512 × 512 × 256 crop. All 4,935,060 pixels matched on each renderer tested (SwiftShader and NVIDIA Vulkan). Set `NG_HDD_VULKAN=1` to run the hardware version. This test waits for the final redraw and measures equality only.
 

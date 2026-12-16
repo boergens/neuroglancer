@@ -757,9 +757,19 @@ def main():
         if config.get("overview_mib"):
             from .overview import Overview
 
-            overview = Overview(reader, config["overview_mib"] << 20)
+            fd = config.get("overview_fd")
+            if fd is not None and reader.dataset_id != config.get("overview_id"):
+                raise RuntimeError("The pack changed after preloading")
+            overview = Overview(
+                reader,
+                config["overview_mib"] << 20,
+                shared_fd=fd,
+                attach=fd is not None,
+            )
             print(
-                "Preloaded overview levels",
+                "Attached shared overview levels"
+                if fd is not None
+                else "Preloaded overview levels",
                 list(range(overview.first, len(reader.index.sizes))),
                 f"({overview.size:,} bytes in {overview.load_ms:.1f} ms)",
                 file=sys.stderr,

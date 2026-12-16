@@ -153,62 +153,72 @@ function navigate({ position, zoom, verify, expectedLevel }) {
     const size = [...slice.visibleLayers.values()][0].visibleSources[0]
       .upperClipBound;
     let checked = 0;
-    for (let y = 3; y < height; y += 13) {
-      for (let x = 3; x < width; x += 13) {
-        const a = (2 * x + 1) / width - 1;
-        const b = (2 * y + 1) / height - 1;
-        const point = [0, 1, 2].map(
-          (i) => (m[i] * a + m[i + 4] * b + m[i + 12]) / scale,
-        );
-        // The rasterizer can round either way at an exact texel boundary.
-        if (
-          point.some(
-            (v, i) =>
-              v < 0 ||
-              v >= size[i] ||
-              (shape[i] > 1 && Math.abs(v - Math.round(v)) < 0.04),
-          )
+    function check(x, y) {
+      const a = (2 * x + 1) / width - 1;
+      const b = (2 * y + 1) / height - 1;
+      const point = [0, 1, 2].map(
+        (i) => (m[i] * a + m[i + 4] * b + m[i + 12]) / scale,
+      );
+      // The rasterizer can round either way at an exact texel boundary.
+      if (
+        point.some(
+          (v, i) =>
+            v < 0 ||
+            v >= size[i] ||
+            (shape[i] > 1 && Math.abs(v - Math.round(v)) < 0.04),
         )
-          continue;
-        const key = point.map((v, i) => Math.floor(v / shape[i])).join();
-        const chunk = source.chunks.get(key);
-        const local = Uint32Array.from(
-          point,
-          (v, i) => Math.floor(v) % shape[i],
+      )
+        return;
+      const key = point.map((v, i) => Math.floor(v / shape[i])).join();
+      const chunk = source.chunks.get(key);
+      const local = Uint32Array.from(point, (v, i) => Math.floor(v) % shape[i]);
+      const expected = chunk?.getValueAt(local);
+      const offset = (y * width + x) * 4;
+      const axes =
+        viewer.showAxisLines.value &&
+        (Math.abs(x - width / 2) < 3 || Math.abs(y - height / 2) < 3);
+      const bar = viewer.showScaleBar.value && y < 120;
+      if (
+        pixels[offset] !== expected ||
+        pixels[offset + 3] !== 255 ||
+        (!axes &&
+          !bar &&
+          (presented[offset] !== expected ||
+            presented[offset + 1] !== expected ||
+            presented[offset + 2] !== expected ||
+            presented[offset + 3] !== 255))
+      ) {
+        throw new Error(
+          JSON.stringify({
+            position,
+            zoom,
+            level,
+            x,
+            y,
+            point,
+            key,
+            expected,
+            actual: Array.from(pixels.subarray(offset, offset + 4)),
+            screen: Array.from(presented.subarray(offset, offset + 4)),
+            blit: panel.blitted,
+          }),
         );
-        const expected = chunk?.getValueAt(local);
-        const offset = (y * width + x) * 4;
-        const axes =
-          viewer.showAxisLines.value &&
-          (Math.abs(x - width / 2) < 3 || Math.abs(y - height / 2) < 3);
-        const bar = viewer.showScaleBar.value && y < 120;
-        if (
-          pixels[offset] !== expected ||
-          pixels[offset + 3] !== 255 ||
-          (!axes &&
-            !bar &&
-            (presented[offset] !== expected ||
-              presented[offset + 1] !== expected ||
-              presented[offset + 2] !== expected ||
-              presented[offset + 3] !== 255))
-        ) {
-          throw new Error(
-            JSON.stringify({
-              position,
-              zoom,
-              level,
-              x,
-              y,
-              point,
-              key,
-              expected,
-              actual: Array.from(pixels.subarray(offset, offset + 4)),
-              screen: Array.from(presented.subarray(offset, offset + 4)),
-              blit: panel.blitted,
-            }),
-          );
+      }
+      ++checked;
+    }
+    for (let y = 3; y < height; y += 13) {
+      for (let x = 3; x < width; x += 13) check(x, y);
+    }
+    // At coarse levels the visible volume may fit between grid samples.
+    // Inspect a dense patch around the jump position in that case.
+    if (!checked) {
+      const cx = Math.floor(width / 2);
+      const cy = Math.floor(height / 2);
+      for (let y = Math.max(0, cy - 48); y < Math.min(height, cy + 48); ++y) {
+        for (let x = Math.max(0, cx - 48); x < Math.min(width, cx + 48); ++x) {
+          check(x, y);
+          if (checked >= 100) return checked;
         }
-        ++checked;
       }
     }
     return checked;
@@ -343,6 +353,7 @@ function summarize(rows) {
     blitted: rows.filter((r) => r.blitted).length,
     partialFirstFrames: rows.filter((r) => r.first.available !== r.first.needed)
       .length,
+    uncheckedFrames: rows.filter((r) => !r.checked).length,
     verifiedPixels: rows.reduce((n, r) => n + r.checked, 0),
     levels: [...new Set(rows.map((r) => r.level))],
     lastUploadMs: percentiles(rows.map((r) => r.lastUpload)),
@@ -542,6 +553,7 @@ try {
       bytes: delta("bytes").reduce(add, 0),
       serial: Math.max(...delta("reads")),
       mirrorWins: (after.mirror_wins ?? 0) - (before.mirror_wins ?? 0),
+      overviewTiles: (after.overview_tiles ?? 0) - (before.overview_tiles ?? 0),
       readErrors: (after.read_errors ?? 0) - (before.read_errors ?? 0),
       service: Math.max(...delta("service_ms")),
       modeled: after.modeled_ms && Math.max(...delta("modeled_ms")),
@@ -645,6 +657,7 @@ try {
       placement: io.placement,
       guardReads: (io.guard_reads ?? 0) - (initial.guard_reads ?? 0),
       splitReads: (io.split_reads ?? 0) - (initial.split_reads ?? 0),
+      overviewTiles: (io.overview_tiles ?? 0) - (initial.overview_tiles ?? 0),
       requestedBytes,
       kernelReadBytes,
       storageIoAccounted,
@@ -653,6 +666,9 @@ try {
     },
     disk: summarize(results.filter((r) => r.reads)),
     cached: summarize(results.filter((r) => !r.reads)),
+    cachedOverview: summarize(
+      results.filter((r) => !r.reads && r.overviewTiles),
+    ),
     errors,
   };
   console.log(JSON.stringify(summary, null, 2));
@@ -671,7 +687,8 @@ try {
       (!summary.disk ||
         summary.disk.partialFirstFrames ||
         summary.cached?.partialFirstFrames ||
-        (args.verify && !summary.disk.verifiedPixels)))
+        (args.verify &&
+          (summary.disk.uncheckedFrames || summary.cached?.uncheckedFrames))))
   ) {
     process.exitCode = 1;
   }

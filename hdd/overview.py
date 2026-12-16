@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Bounded, exact overview levels for the native renderer.
+"""Bounded, exact overview levels for browser tiles and native sections.
 
 Each stripe ends with all of its coarser scales in decreasing resolution.
 Use the same offsets as the disk reader. A frame is either entirely covered
@@ -7,7 +7,9 @@ by this cache or entirely delegated to the disk renderer.
 """
 
 import logging
+import mmap
 import os
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -63,24 +65,87 @@ def load_stripe(primary, secondary, offset, dest):
         load_range(secondary, offset, dest)
 
 
+def ram_file():
+    """Some portable Python builds lack os.memfd_create even on Linux."""
+    name = "neuroglancer-overview"
+    if hasattr(os, "memfd_create"):
+        return os.memfd_create(name)
+    if sys.platform != "linux":
+        raise OSError("Shared overview requires memfd")
+    import ctypes as c
+
+    create = getattr(c.CDLL(None, use_errno=True), "memfd_create", None)
+    if create is None:
+        raise OSError("memfd_create is unavailable")
+    create.argtypes = [c.c_char_p, c.c_uint]
+    create.restype = c.c_int
+    fd = create(name.encode(), 1)  # MFD_CLOEXEC from linux/memfd.h
+    if fd < 0:
+        code = c.get_errno()
+        raise OSError(code, os.strerror(code))
+    return fd
+
+
+def server_overview(reader, budget, native):
+    """Share a single preload across window launches on Linux. On systems
+    without memfd keep the original native-only preload when --native is set.
+    """
+    if not budget:
+        return None
+    fd = None
+    if native:
+        _, size = overview_levels(reader.index, budget)
+        if not size:
+            return None
+        try:
+            fd = ram_file()
+        except OSError:
+            logging.warning(
+                "Shared overview unavailable. Preloading in the local window only."
+            )
+            return None
+        reader.resources.callback(os.close, fd)
+        os.ftruncate(fd, size)
+    overview = Overview(reader, budget, shared_fd=fd)
+    reader.resources.callback(overview.stripes.clear)
+    return overview
+
+
 class Overview:
-    def __init__(self, reader, budget):
+    def __init__(self, reader, budget, *, shared_fd=None, attach=False):
         start = time.perf_counter()
         self.index = index = reader.index
         self.first, self.size = overview_levels(index, budget)
         self.stripes = []
+        self.shared_fd = shared_fd
+        self.tiles_served = 0
+        if attach and shared_fd is None:
+            raise ValueError("Missing overview descriptor")
+        if shared_fd is not None and (
+            not self.size or os.fstat(shared_fd).st_size != self.size
+        ):
+            raise ValueError("Shared overview size does not match this pack")
         if self.size:
-            # Keep the working copy for the lifetime of this window. One
-            # allocation needs at most one page of slack for direct reads.
-            data = np.empty(self.size + ALIGNMENT - 1, dtype=np.uint8)
-            offset = -data.ctypes.data % ALIGNMENT
+            if shared_fd is None:
+                # One allocation needs at most one page of slack for direct reads.
+                data = np.empty(self.size + ALIGNMENT - 1, dtype=np.uint8)
+                offset = -data.ctypes.data % ALIGNMENT
+            else:
+                # NumPy keeps the mapping alive for the lifetime of its views.
+                mapping = mmap.mmap(
+                    shared_fd,
+                    self.size,
+                    access=mmap.ACCESS_READ if attach else mmap.ACCESS_WRITE,
+                )
+                data = np.frombuffer(mapping, dtype=np.uint8)
+                offset = 0
             jobs = []
             # A mirrored pack needs only one resident copy per stripe.
             for i, stripe in enumerate(index.stripes[self.first]):
                 size = index.lengths[i] - stripe.base
                 dest = data[offset : offset + size]
                 self.stripes.append((stripe.base, dest))
-                if size:
+                if size and not attach:
                     secondary = (
                         reader.physical[len(index.lengths) + i].fd
                         if reader.copies == 2
@@ -88,12 +153,27 @@ class Overview:
                     )
                     jobs.append((reader.physical[i].fd, secondary, stripe.base, dest))
                 offset += size
-            with ThreadPoolExecutor(max_workers=min(32, len(jobs))) as workers:
-                list(workers.map(load_stripe, *zip(*jobs)))
+            if jobs:
+                with ThreadPoolExecutor(max_workers=min(32, len(jobs))) as workers:
+                    list(workers.map(load_stripe, *zip(*jobs)))
             data.flags.writeable = False
             for _, dest in self.stripes:
                 dest.flags.writeable = False
         self.load_ms = (time.perf_counter() - start) * 1000
+
+    def tiles(self, block, tiles):
+        """Return exact bytes for a cached block, or defer the request to disk."""
+        if not self.size:
+            return None
+        base, data = self.stripes[block.disk]
+        start = block.offset - base
+        if start < 0:
+            return None
+        if start + block.stride > len(data):
+            raise RuntimeError("Block outside preloaded levels")
+        view = memoryview(data)[start:]
+        self.tiles_served += len(tiles)
+        return [view[t.start : t.start + t.length] for t in tiles]
 
     async def read_regions(self, regions, on_submit):
         on_submit()

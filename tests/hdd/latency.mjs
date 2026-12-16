@@ -245,7 +245,11 @@ try {
         targetMs: 25,
         refreshHz: 120,
       },
-      [{ reads: 1, fence: 13 }],
+      [
+        { reads: 1, fence: 13 },
+        { reads: 0, fence: 9, overviewTiles: 6 },
+        { reads: 0, fence: 4, overviewTiles: 0 },
+      ],
     );
     await page
       .locator("#files")
@@ -258,6 +262,11 @@ try {
         await page.locator("#conditions").textContent(),
         /Layout trial on existing files, no packed volume .* 7 test files/,
       );
+    } else {
+      assert.equal(await timingRows.count(), 4);
+      assert.match(await page.locator("#legend").textContent(), /All cached/);
+      assert.match(await timingRows.nth(2).textContent(), /Browser only/);
+      assert.match(await timingRows.nth(3).textContent(), /Server overview/);
     }
     assert.equal(
       await page.locator("#target").inputValue(),

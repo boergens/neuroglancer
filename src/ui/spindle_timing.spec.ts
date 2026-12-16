@@ -56,6 +56,7 @@ it("distinguishes concurrent drive service from serial requests", () => {
     read_errors: 1,
     guard_reads: 1,
     split_reads: 2,
+    overview_tiles: 52,
   };
   expect(compareCounters(before, after)).toEqual({
     reads: 3,
@@ -64,6 +65,7 @@ it("distinguishes concurrent drive service from serial requests", () => {
     readErrors: 1,
     guardReads: 1,
     splitReads: 2,
+    overviewTiles: 52,
     service: 12,
   });
   expect(compareCounters(after, after)).toEqual({
@@ -73,6 +75,7 @@ it("distinguishes concurrent drive service from serial requests", () => {
     readErrors: 0,
     guardReads: 0,
     splitReads: 0,
+    overviewTiles: 0,
     service: 0,
   });
   expect(() => compareCounters(before, { reads: [], service_ms: [] })).toThrow(

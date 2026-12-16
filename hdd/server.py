@@ -20,6 +20,7 @@ import tornado.websocket
 
 from .hardware import io_bytes
 from .layout import FORMAT, MAX_PENDING
+from .overview import overview_levels, server_overview
 from .reader import Reader
 from .sections import Camera
 
@@ -41,6 +42,14 @@ class LocalOnly:
     @property
     def reader(self) -> Reader:
         return self.settings["reader"]
+
+    async def read_tiles(self, block, tiles):
+        overview = self.settings["overview"]
+        if overview:
+            cached = overview.tiles(block, tiles)
+            if cached is not None:
+                return cached
+        return await self.reader.read(block, tiles)
 
 
 class Viewer(LocalOnly, tornado.web.StaticFileHandler):
@@ -96,14 +105,13 @@ class Info(LocalOnly, tornado.web.RequestHandler):
             if self.reader.stroke_percent is not None:
                 info[FORMAT]["strokePercent"] = self.reader.stroke_percent
             if self.settings["overview_mib"]:
-                from .overview import overview_levels
-
                 budget = self.settings["overview_mib"]
                 first, size = overview_levels(self.reader.index, budget << 20)
                 info[FORMAT]["overview"] = {
                     "budgetMiB": budget,
                     "first": first,
                     "bytes": size,
+                    "browser": self.settings["overview"] is not None,
                 }
         self.set_header("Cache-Control", "no-store")
         self.write(info)
@@ -112,7 +120,14 @@ class Info(LocalOnly, tornado.web.RequestHandler):
 class Stats(LocalOnly, tornado.web.RequestHandler):
     def get(self):
         self.set_header("Cache-Control", "no-store")
-        self.write(dict(self.reader.stats(), kernel_read_bytes=io_bytes()))
+        overview = self.settings["overview"]
+        self.write(
+            dict(
+                self.reader.stats(),
+                kernel_read_bytes=io_bytes(),
+                overview_tiles=overview.tiles_served if overview else 0,
+            )
+        )
 
 
 class NativeWindow(LocalOnly, tornado.web.RequestHandler):
@@ -172,12 +187,21 @@ class NativeWindow(LocalOnly, tornado.web.RequestHandler):
         self.set_header("Content-Type", "application/json")
         sent = False
         try:
+            # The descriptor is selected by the server, never from the POST.
+            share = {}
+            overview = self.settings["overview"]
+            if overview and overview.shared_fd is not None:
+                options.update(
+                    overview_fd=overview.shared_fd, overview_id=self.reader.dataset_id
+                )
+                share["pass_fds"] = (overview.shared_fd,)
             self.child = await asyncio.create_subprocess_exec(
                 sys.executable,
                 "-m",
                 "hdd.native",
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
+                **share,
             )
             if self.disconnected:
                 self.child.terminate()
@@ -231,7 +255,7 @@ class PrecomputedTile(LocalOnly, tornado.web.RequestHandler):
             ):
                 position = tuple(a // t for (a, _), t in zip(bounds, shape))
                 tile = index.tile(level, i, position)
-                (data,) = await self.reader.read(tile.block, [tile])
+                (data,) = await self.read_tiles(tile.block, [tile])
                 self.set_header("Cache-Control", "no-store")
                 self.set_header("Content-Type", "application/octet-stream")
                 self.finish(bytes(data))
@@ -331,7 +355,7 @@ class Tiles(LocalOnly, tornado.websocket.WebSocketHandler):
 
     async def reply(self, block, entries, keys):
         try:
-            chunks = await self.reader.read(block, [tile for _, tile in entries])
+            chunks = await self.read_tiles(block, [tile for _, tile in entries])
             # Each spindle can reply immediately, independently of all others.
             parts = []
             for (key, _), data in zip(entries, chunks):
@@ -364,6 +388,14 @@ def listen(
 ):
     if not (viewer_dir / "index.html").is_file():
         raise FileNotFoundError("Viewer missing. Run npm run build first.")
+    overview = server_overview(reader, overview_mib << 20, native)
+    if overview and overview.size:
+        print(
+            "Preloaded shared overview" if native else "Preloaded browser overview",
+            f"from level {overview.first} ({overview.size:,} bytes in {overview.load_ms:.1f} ms)",
+            file=sys.stderr,
+            flush=True,
+        )
     sockets = tornado.netutil.bind_sockets(port, address="127.0.0.1")
     host = f"127.0.0.1:{sockets[0].getsockname()[1]}"
     token = re.escape(reader.dataset_id)
@@ -385,6 +417,7 @@ def listen(
         local_host=host,
         native=native,
         mapped=mapped,
+        overview=overview,
         overview_mib=overview_mib,
         pack_folder=str(reader.folder),
         websocket_max_message_size=256 << 10,

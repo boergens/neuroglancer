@@ -16,7 +16,12 @@ export interface DiskLayout {
   diskBytes: number[];
   statsUrl: string;
   native?: string;
-  overview?: { budgetMiB: number; first: number; bytes: number };
+  overview?: {
+    budgetMiB: number;
+    first: number;
+    bytes: number;
+    browser?: boolean;
+  };
   simulation: string;
   strokePercent?: number;
   io: string;

@@ -114,6 +114,34 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
             error = await self.http.fetch(self.base + path, raise_error=False)
             self.assertEqual(error.code, 404)
 
+    async def test_overview_browser_websocket_and_http(self):
+        server, base = listen(self.reader, self.root / "viewer", overview_mib=16)
+        self.addAsyncCleanup(server.close_all_connections)
+        self.addCleanup(server.stop)
+        self.url = base
+        self.base = base + "volume/" + self.reader.dataset_id + "/"
+        info = json.loads((await self.http.fetch(self.base + "info")).body)
+        self.assertTrue(info[FORMAT]["overview"]["browser"])
+        self.assertNotIn("overview_fd", info[FORMAT])
+        conn = await self.connect()
+        detail = self.reader.index.tile(1, 0, (1, 0, 1))
+        expected = bytes((await self.reader.read(detail.block, [detail]))[0])
+        before = self.reader.stats()["reads"]
+        with patch.object(
+            self.reader, "read", side_effect=AssertionError("Unexpected read")
+        ):
+            conn.write_message({"read": [[3, 1, 0, 1, 0, 1], [4, 1, 0, 0, 0, 1]]})
+            response = parse(await asyncio.wait_for(conn.read_message(), 3))
+            self.assertEqual(response[3], expected)
+            tile = await self.http.fetch(self.base + "1/64-128_0-64_1-2")
+            self.assertEqual(tile.body, expected)
+        stats = json.loads((await self.http.fetch(self.base + "stats")).body)
+        self.assertEqual(stats["overview_tiles"], 3)
+        self.assertEqual(stats["reads"], before)
+        full = await self.http.fetch(self.base + "0/64-128_0-64_1-2")
+        self.assertEqual(full.body, self.volume[1, :64, 64:128].tobytes())
+        self.assertEqual(sum(self.reader.stats()["reads"]), sum(before) + 1)
+
     async def test_local_access(self):
         for headers in [
             {"Origin": "http://other.test"},
@@ -188,6 +216,8 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
                     "folder": "unexpected",
                     "fullscreen": True,
                     "overview_mib": 8000,
+                    "overview_fd": -100,
+                    "overview_id": "other",
                 },
                 base[:-1],
             )
@@ -198,6 +228,17 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(options["camera"], camera)
             self.assertEqual(options["folder"], str(self.root.resolve()))
             self.assertEqual(options["overview_mib"], 32)
+            if info[FORMAT]["overview"]["browser"]:
+                self.assertEqual(
+                    launch.await_args.kwargs["pass_fds"], (options["overview_fd"],)
+                )
+                self.assertEqual(
+                    os.fstat(options["overview_fd"]).st_size,
+                    info[FORMAT]["overview"]["bytes"],
+                )
+                self.assertEqual(options["overview_id"], self.reader.dataset_id)
+            else:
+                self.assertNotIn("overview_fd", options)
             self.assertFalse(options["fullscreen"])
             self.assertEqual(options["target_ms"], 30)
             self.assertEqual(options["refresh_hz"], 240)

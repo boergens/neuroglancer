@@ -30,7 +30,7 @@ python -m hdd demo build/demo --grid 1x3 --block fullx384 --tile 128
 python -m hdd serve build/demo --native
 ```
 
-For browser-only use, install `hdd/requirements.txt` and omit `--native`. The local server binds to loopback. Linux users can add `--direct` to bypass the OS file cache when supported and `--mapped` to read directly into supported OpenGL buffers. Add `--overview-mib 512` to [preload whole coarse levels](hdd/README.md#keep-overview-levels-in-ram) in the local window.
+For browser-only use, install `hdd/requirements.txt` and omit `--native`. The local server binds to loopback. Linux users can add `--direct` to bypass the OS file cache when supported and `--mapped` to read directly into supported OpenGL buffers. Add `--overview-mib 512` to [preload whole coarse levels](hdd/README.md#keep-overview-levels-in-ram). On Linux the browser and local window can share one copy of those levels in RAM.
 
 After `npm ci`, run `python3 hdd/bundle.py --calculator-only spindles.html` to build an offline calculator. Open the HTML file directly to compare block layouts, change the drive assumptions and copy the pack command.
 
