@@ -487,6 +487,59 @@ python -m hdd benchmark PACK --direct --mapped --engine aio --verify --compare-r
 
 For the limited-travel trials add `--stroke-percent` with the number in the travel column. Use `7200` and `7200-worst` for the last two rows. Adjust the band height, tile width, drive count, orientation and guard size for each layout. Use the planner's maximum read size for the guards. Omit all simulation options on physical hardware.
 
+#### Reserving more time for the viewer
+
+A 7 ms budget for software leaves little room for a busy GPU, input delivery or other work. I reran the planner with **12 ms for the viewer and other delays**, the same 240 Hz display allowance, and a dedicated portion of each 15,000 RPM drive. These estimates require a contiguous region with no other I/O. The example uses the [short-stroke approximation](#short-stroke-estimates-for-high-capacity-drives) with 0.6 ms minimum seek and 7 ms full travel. Check the actual span and timing on each drive.
+
+| View         | Drives | Layout                                  | Fullest file for a 1 TB cube | Assumed span |  Modeled |
+| ------------ | -----: | --------------------------------------- | ---------------------------: | -----------: | -------: |
+| XY           |      9 | `--grid 1x9 --block fullx188 --tile 94` |                    127.03 GB |       14.12% | 29.81 ms |
+| Three panels |     15 | `--grid 1x5 --block fullx188 --tile 94` |                    228.65 GB |       25.41% | 29.45 ms |
+
+```sh
+node hdd/plan.mjs --size 10000x10000x10000 --near-seek-ms 0.6 --software-ms 12 --optimize
+node hdd/plan.mjs --size 10000x10000x10000 --near-seek-ms 0.6 --software-ms 12 --optimize \
+  --panel 960x540 --views xy,xz,yz
+```
+
+I compared full and limited head travel on a busy shared GPU. The tests used the same smaller synthetic volume sizes, two NVMe devices, Linux direct reads into OpenGL buffers, RAM replays and pixel checks as above. Each row includes a four-workload test of 1,000 jumps with variable simulated 15,000 RPM delays. It also includes 500 peak-read jumps forcing the longest modeled seek and a full rotation on every drive. The two travel settings used matching camera sequences for each layout. The shared GPU's median utilization ranged from 84% to 93% across the 16 runs. It varied during the comparison.
+
+The cells show **misses of 30 ms** after adding two 240 Hz intervals. The last column is the maximum over all 1,500 jumps for that travel setting including both intervals.
+
+| View         | Drives | Travel | Four workloads | Maximum delay | Max with display |
+| ------------ | -----: | -----: | -------------: | ------------: | ---------------: |
+| XY           |      7 |   Full |              1 |            67 |         32.62 ms |
+| XY           |      7 | 18.16% |              0 |             0 |         28.71 ms |
+| XY           |      9 |   Full |              2 |             8 |         31.33 ms |
+| XY           |      9 | 14.12% |              0 |             0 |         28.19 ms |
+| Three panels |      9 |   Full |              0 |             8 |         32.75 ms |
+| Three panels |      9 | 42.37% |              0 |             1 |         30.03 ms |
+| Three panels |     15 |   Full |              2 |             0 |         31.47 ms |
+| Three panels |     15 | 25.41% |              0 |             0 |         27.35 ms |
+
+Of 12,000 jumps, 89 missed with the 240 Hz allowance. All met the deadline with two 360 Hz intervals. This recalculation changes the modeled display budget without changing the time taken by the GPU. The pixel checks covered 6,480,000 samples including the RAM replays. Storage counters matched 40,343,576,576 bytes. There were 830 guard reads and no known splits.
+
+**Longer stress run.** I repeated the two proposed short-travel layouts with a fresh seed, 2,500 jumps per workload and the maximum simulated drive delay on every jump. The display column includes two 240 Hz intervals. The other times are in milliseconds through GPU completion, ahead of the display. The shared GPU's median utilization was 90% during XY and 85% during three panels.
+
+| View                    | Median |   p95 | p99.9 |   Max | Max + display | Under 30 ms with display | RAM median |
+| ----------------------- | -----: | ----: | ----: | ----: | ------------: | -----------------------: | ---------: |
+| 9 drives, XY            |  12.39 | 15.85 | 20.00 | 24.44 |         32.77 |           9,999 / 10,000 |       2.29 |
+| 15 drives, three panels |  13.10 | 16.42 | 20.60 | 27.69 |         36.02 |           9,993 / 10,000 |       3.15 |
+
+The XY miss came from alternating distant positions. Three panels missed twice at mixed zooms, four times at peak reads and once at distant positions. Both sweeps around scale changes stayed within budget. Charging two 360 Hz intervals instead leaves two misses, both with three panels. The median difference from the matching RAM frame was 9.65 ms for XY and 9.69 ms for three panels. The data show measurable delays. Use [the blind test](#can-you-tell-disk-from-ram) to judge how they feel on your machine.
+
+All 20,000 jumps issued real direct reads, one per active stripe, with 1,002 guard reads and no known splits. The kernel counted 54,850,564,096 bytes, matching the requests. Disk and RAM frames passed 10,800,000 pixel checks. Viewer overhead reached 15.03 ms for XY and 18.64 ms for three panels. Queueing and GPU completion can exceed the software allowance even when all modeled drives finish on time. Increasing the drive count alone cannot eliminate these delays. Neither the physical disk motion nor the screen's light output was measured.
+
+For the nine-drive XY case use the smaller XY volume above with the new grid, band height and tile size. For three panels use the 2304³ volume, its corresponding grid, a guard size of 270336 and a travel limit of 25.41. The target check exits with an error if even one frame misses.
+
+```sh
+python -m hdd guard PACK --read-bytes 520192 --verify
+python -m hdd benchmark PACK --engine aio --direct --mapped --verify --compare-ram \
+  --suite --count 2500 --seed 168018 --screen 1920x1080 \
+  --refresh-hz 240 --include-scanout --target-ms 30 --require-target \
+  --simulate 15k-worst --stroke-percent 14.12 --output long-run.json
+```
+
 #### Combined workload results
 
 I ran this command on two test packs with `--mapped --simulate 15k` in place of the two `--require` flags. The seven-stripe XY pack was 10,000 × 10,000 × 192. The nine-stripe three-view pack was 3,456³. Each used direct reads split across two NVMe devices and an NVIDIA L4 at 1920 × 1080. The disk model varies seek distance, rotation and transfer rate. **Peak reads** here describes the number of visible blocks. The [full-stroke tests](#limiting-travel-on-the-15000-rpm-drives) also maximize mechanical delay.
