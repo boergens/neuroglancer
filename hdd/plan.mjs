@@ -7,6 +7,7 @@ import {
   blockArgument,
   blockOptions,
   compareBlockOptions,
+  driveTest,
   fastDrives,
   capacityDrives,
   spindlePlan,
@@ -126,6 +127,7 @@ function main() {
     copies,
   );
   const { recommended: rec, installed } = plan;
+  const probe = driveTest(plan);
   const parameters = rec && [
     "--views",
     a.views,
@@ -148,6 +150,7 @@ function main() {
           ...plan,
           parameters,
           alternatives,
+          probe,
         },
         null,
         2,
@@ -198,6 +201,9 @@ function main() {
         " TB on the fullest drive",
     );
     console.log("Packer options  " + parameters.join(" "));
+    console.log(probe.description);
+    if (probe.command)
+      console.log("Test one candidate drive on Linux  " + probe.command);
     if (alternatives && rec.onTime) {
       console.log(
         "Fewest drives in the search. " +

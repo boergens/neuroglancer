@@ -11,6 +11,7 @@ import {
   blockOptions,
   capacityDrives,
   compareBlockOptions,
+  driveTest,
   fastDrives,
   spindlePlan,
 } from "../../src/sliceview/spindle_plan.js";
@@ -22,7 +23,7 @@ const field = (name: string) =>
 const value = (name: string) => Number(field(name).value);
 const results = id("results");
 const status = id("status");
-const code = document.querySelector("code")!;
+const code = id("pack-command");
 const copy = id("copy");
 const diskFields = [
   "driveTB",
@@ -159,6 +160,10 @@ async function update() {
       copies,
     );
     const rec = plan.recommended!;
+    const probe = driveTest(plan)!;
+    id("budget").textContent = probe.description;
+    id("probe").hidden = !probe.command;
+    id("probe-command").textContent = probe.command ?? "";
     for (const row of rows.rows)
       row.setAttribute("aria-selected", String(row === tr));
     id("count").textContent = onTime ? String(spindles) : "Out of reach";

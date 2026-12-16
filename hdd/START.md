@@ -20,7 +20,7 @@ For a browser-only visit, install `hdd/requirements.txt` instead and omit `--nat
 
 ## Plan your installation
 
-Open `spindles.html` directly in a browser. It needs no installation or running server. Set the volume dimensions, layout, refresh rate and drive assumptions. Select a drive count to see its timing estimate, required space and packer command. On the actual machine, replace the example mount paths with independent disks.
+Open `spindles.html` directly in a browser. It needs no installation or running server. Set the volume dimensions, layout, refresh rate and drive assumptions. Select a drive count to see its timing estimate, required space and packer command. On Linux, expand **Test a candidate drive before packing** to check the read budget on existing data. On the actual machine, replace the example mount paths with independent disks.
 
 Open [the local guide](hdd/README.md) at **Size the array**. The earlier source-build steps are already done. Use the **HDD** dialog to compare layouts at your display resolution and drive speeds. A 30 ms result is a hardware target. The built-in tests stop at GPU completion and exclude display refresh and scanout.
 

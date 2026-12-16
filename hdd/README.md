@@ -103,6 +103,26 @@ The toolbar count uses the open block shape or the default 1024² for an unpacke
 - With an 8 GB/s controller, 7 ms viewer budget and 240 Hz refresh, a single 1 MiB read on the fast profile models **27.16 ms**. The capacity profile gives **47.21 ms**. More drives cannot remove the seek and rotation of the slowest participating drive. At 60 Hz a single refresh already consumes 16.67 ms.
 - These calculations assume idle drives at the start of the jump, contiguous extents, concurrent dispatch, no retries, an adequate controller and no other load. Firmware corrections, queued work, OS scheduling, compositing and screen scanout can all add latency. For example, [table 5 of the Exos 15E900 manual](https://www.seagate.com/files/www-content/product-content/enterprise-performance-savvio-fam/enterprise-performance-15k-hdd/ent-perf-15k-6/en-us/docs/100827313c.pdf#page=38) lists a maximum recovery time of 155 ms per logical block even at a read retry count of one. Smaller blocks can trade more drives for lower transfer time. The model does not give a hard real-time guarantee.
 
+### Screen a drive before packing
+
+The planner shows the **time available for each round of parallel reads** and a seek allowance after subtracting transfer time and a full revolution. **Test a candidate drive before packing** generates a Linux command using that layout's maximum read size and fullest file span. Supply an existing, fully written regular file at least as large as the test span. This command reads the data and never writes to the file. It does not accept raw devices.
+
+```sh
+python -m hdd probe /path/to/existing-file --span-bytes 250000000000 \
+  --read-bytes 589824 --budget-ms 18.833 --require-hdd --require-target
+```
+
+The probe alternates unique direct reads between the first and last tenths of the span. It tests up to 1,000 rounds by default. The minimum file span is 20 read lengths. Do not use a sparse or unwritten file. For a controller test pass multiple filenames, one per drive. A round finishes when all drives finish, including dispatch overhead. The report gives per-file timing, round timing and missed deadlines. Use `--output path.json` for individual samples in a new file. The test fails if available kernel counters show fewer bytes fetched from storage than requested. `--require-hdd` requires counters and an independent rotating device per file as reported by Linux. `--require-target` fails on any missed round.
+
+For example, a 768² read at 108 MB/s takes 5.46 ms, and a revolution at 7,200 RPM takes 8.33 ms. With a 7 ms viewer and a 240 Hz display, the 30 ms budget leaves **about 5.04 ms for the seek**. The default 18 ms assumption misses this even with unlimited drives. One experiment is to dedicate a narrow band of each drive to the data. [Short stroking](https://www.oracle.com/webfolder/s/delivery_production/docs/FY16h1/doc27/Horison-storage-outlook-2016.pdf#page=14) limits head travel at the cost of usable capacity. [Measured disk geometry](https://blog.stuffedcow.net/2019/09/hard-disk-geometry-microbenchmarking/) illustrates why file offsets alone cannot establish seek time.
+
+**Hypothetical example.** If 250 GB per drive were usable at a measured 4.5 ms seek, the following would model 18 spindles at 29.46 ms. The busiest drive by space needs 237.22 GB. The tight margin makes actual testing essential. Keep all other activity off the drives. Test the entire packed array, since even a successful probe cannot prove the time from a jump to a visible image.
+
+```sh
+node hdd/plan.mjs --size 10000x10000x10000 --panel 960x540 --views xy,xz,yz \
+  --block 768 --profile 7200 --drive-tb 0.25 --seek-ms 4.5
+```
+
 ## Pack your own data
 
 Use a new output directory. Keep the input immutable. Use the packer options printed by the planner. For the 18-spindle example, mount one independent filesystem per HDD and supply existing directories in order. This Bash example assumes `/mnt/disk01` through `/mnt/disk18`.
@@ -215,6 +235,18 @@ A separate full-screen XY test using exact per-axis pixel addresses and `--max-r
 
 These figures stop **before** window presentation, compositor, refresh and scanout. The model above includes one refresh interval. At 240 Hz that consumes another 4.17 ms. A low p95 can coexist with perceptible outliers.
 
+### Testing the smaller arrays
+
+I tested three rectangular layouts at 1920 × 1080 on one NVMe drive using the same direct read and GPU completion test above. Each row used 1,000 mixed jumps with `--simulate 15k` and 1,000 peak jumps with `--simulate 15k-worst --max-reads --zoom 1.3635`. The XY tests used a 6144 × 4096 × 384 volume. The three-view test used 2304³. All used `--engine aio --verify --seed 518 --refresh-hz 240`. Timings are milliseconds. The final column adds one modeled refresh interval to each peak jump.
+
+|        Logical drives | Blocks     | Tile | Mixed p95 | Peak p95 | Peak maximum | Peak ≥30 ms | Peak ≥30 ms with refresh |
+| --------------------: | ---------- | ---: | --------: | -------: | -----------: | ----------: | -----------------------: |
+|                  8 XY | 896 × 1536 |  128 |     18.60 |    25.79 |        38.21 |          10 |                       50 |
+|                  9 XY | 1536 × 768 |  256 |     19.37 |    24.58 |        56.07 |           2 |                       29 |
+| 12 across three views | 1536 × 768 |  256 |     20.00 |    24.67 |        36.67 |           9 |                       31 |
+
+The eight-drive layout saved seven drives over the 768² layout for XY. It also left the least time for variation. In this peak workload, adding an interval for refresh pushed 5% of jumps over budget.
+
 ### Larger than RAM
 
 This test used a **12,288 × 9,216 × 1,280** synthetic uint8 image (145 GB raw, 166 GB packed, 7 scales) on a machine with 121 GiB of RAM. The streaming packer took 15 minutes 12 seconds and peaked at 998 MiB resident. All 15 logical stripes were on **one local NVMe** with Linux direct I/O. The same 1920 × 1080 XY renderer ran on an NVIDIA L4. Each measured jump finished a complete frame, including a GPU synchronization. Values are milliseconds.
@@ -243,6 +275,8 @@ run_big --simulate 15k-worst --count 1000 --zoom 1.3635 --max-reads --compare-re
 ```
 
 In the browser, 120 mixed jumps and their immediate revisits to this pack included 95 jumps with reads and 145 cached frames. GPU completion for the read-backed frames took 26.6 ms median and 41.9 ms p95, with 36 misses at 30 ms. The cached median was 6.0 ms. All 240 first frames were complete. To reproduce, serve `build/big` with `--direct --simulate 15k` and run the mixed-edges command below with `--count 120 --refresh-hz 240`.
+
+I repeated the test with all 15 files on one slower network-backed block device, using the same 166 GB pack and simulated delays. The 250 mixed jumps had an 18.44 ms p95 with zero GPU misses. The 100 peak jumps had a 45.27 ms p95 with 52 misses. The real backing store can dominate a parallel read even when typical workloads look good.
 
 ### Reproducible browser benchmark
 

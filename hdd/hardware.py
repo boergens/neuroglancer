@@ -54,3 +54,13 @@ def topology(devices, sysfs=Path("/sys/dev/block")):
         "shared": shared or len(by_device) < len(devices),
         "multiDevice": multiple,
     }
+
+
+def independent_rotating(info, count):
+    return (
+        not info["unknownStripes"]
+        and not info["multiDevice"]
+        and not info["shared"]
+        and info["nonRotating"] == 0
+        and info["rotating"] == count
+    )

@@ -5,6 +5,7 @@ import {
   blockOptions,
   capacityDrives,
   compareBlockOptions,
+  driveTest,
   fastDrives,
   largestStripeBytes,
   pyramid,
@@ -18,6 +19,28 @@ function panel(plane: Plane, width = 1920, height = 1080): PanelSize {
 const three = (["xy", "xz", "yz"] as Plane[]).map((p) => panel(p, 960, 540));
 
 describe("independent spindle planning", () => {
+  it("translates the timing target into a disk budget and a reproducible probe", () => {
+    const fast = spindlePlan(size, three, 768, 256, fastDrives);
+    expect(driveTest(fast)?.command).toContain(
+      "--read-bytes 589824 --span-bytes " +
+        fast.recommended!.maxBytes +
+        " --budget-ms 18.833 --require-hdd --require-target",
+    );
+    const capacity = spindlePlan(size, three, 768, 256, capacityDrives);
+    expect(capacity.recommended!.seekBudgetMs).toBeCloseTo(5.03867, 5);
+    const slowScreen = spindlePlan(size, three, 768, 256, {
+      ...fastDrives,
+      refreshHz: 30,
+    });
+    expect(driveTest(slowScreen)?.command).toBeUndefined();
+    expect(driveTest(slowScreen)?.description).toContain("no time");
+    const multiple = spindlePlan(size, three, 768, 256, {
+      ...fastDrives,
+      targetMs: 50,
+    });
+    expect(multiple.recommended!.rounds).toBe(2);
+    expect(driveTest(multiple)?.command).toContain("--budget-ms 19.416 ");
+  });
   it("keeps faster alternatives to the smallest array and explains unreachable targets", () => {
     const options = [...blockOptions(size, [panel("xy")], fastDrives)];
     expect(options).toHaveLength(320);

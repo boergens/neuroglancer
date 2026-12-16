@@ -27,17 +27,23 @@ try {
   };
   await check("12", "27.32");
   assert.match(
-    await page.locator("code").textContent(),
+    await page.locator("#pack-command").textContent(),
     /--grid 2x2 --block 1408x768 --tile 128/,
   );
   if (capture)
     await page.screenshot({ path: capture + ".png", fullPage: true });
+  await page.locator("#probe summary").click();
+  assert.match(
+    await page.locator("#probe-command").textContent(),
+    /--read-bytes 1081344 --span-bytes \d+ --budget-ms 18\.833 --require-hdd --require-target/,
+  );
+  await page.locator("#probe summary").click();
   await page.getByRole("button", { name: "Plan for 18 drives" }).click();
   await check("18", "24.74");
   await input("mirror").check();
   await check("24", "27.32");
   assert.match(
-    await page.locator("code").textContent(),
+    await page.locator("#pack-command").textContent(),
     /--mirror-drives .*13\.\.24/,
   );
   await input("mirror").uncheck();
@@ -51,11 +57,15 @@ try {
   await input("refreshHz").fill("60");
   await result.waitFor();
   assert.equal(await page.locator("#count").textContent(), "Out of reach");
+  await input("refreshHz").fill("30");
+  await result.waitFor();
+  assert(await page.locator("#probe").isHidden());
+  assert.match(await page.locator("#budget").textContent(), /no time/);
   await input("z").fill("");
   assert(await result.isHidden());
   await page.getByRole("button", { name: "Reset example" }).click();
   await check("12", "27.32");
-  await page.locator("summary").click();
+  await page.locator("form summary").click();
   await input("tile").selectOption("256");
   await check("12", "27.78");
   await input("driveTB").fill("0.000001");

@@ -230,6 +230,8 @@ export function spindlePlan(
       (rounds * maxReadBytes) / (hw.rateMB * 1000),
     );
     const latencyMs = positioningMs * rounds + transferMs + fixedMs;
+    const readBudgetMs = (hw.targetMs - fixedMs) / rounds;
+    const seekBudgetMs = readBudgetMs - transferMs / rounds - 60000 / hw.rpm;
     return {
       grid,
       spindles,
@@ -237,6 +239,8 @@ export function spindlePlan(
       rounds,
       transferMs,
       latencyMs,
+      readBudgetMs,
+      seekBudgetMs,
       fits: maxBytes <= hw.driveTB * 1e12,
       onTime: latencyMs < hw.targetMs,
     };
@@ -294,6 +298,36 @@ export function spindlePlan(
     tileCount,
     batchLimit,
   };
+}
+
+/** Translate the timing model into a read-only test on a candidate drive. */
+export function driveTest(plan: ReturnType<typeof spindlePlan>) {
+  const grid = plan.recommended;
+  if (!grid) return;
+  const budget = Math.floor(grid.readBudgetMs * 1000) / 1000;
+  if (budget <= 0) {
+    return { description: "Viewer and refresh leave no time for disk reads." };
+  }
+  const seek = Math.floor(grid.seekBudgetMs * 1000) / 1000;
+  const description =
+    "Each round of parallel reads must finish in under " +
+    budget +
+    " ms." +
+    (seek > 0
+      ? " After transfer and one revolution, each seek has under " +
+        seek +
+        " ms."
+      : " The modeled transfer and rotation leave no time for a seek.");
+  const span = Math.max(grid.maxBytes, 20 * plan.maxReadBytes);
+  const command =
+    "python -m hdd probe /path/to/existing-file --read-bytes " +
+    plan.maxReadBytes +
+    " --span-bytes " +
+    span +
+    " --budget-ms " +
+    budget +
+    " --require-hdd --require-target";
+  return { description, command };
 }
 
 export type BlockOption = {

@@ -223,6 +223,7 @@
                 <div><span>Fullest drive</span><b></b></div>
                 <div><span>Peak reads / drive</span><b></b></div>
               </div>
+              <p id="budget"></p>
             </article>
             <article>
               <h2>Choose a layout</h2>
@@ -245,11 +246,20 @@
                 <h2>Pack this volume</h2>
                 <button id="copy" type="button">Copy command</button>
               </div>
-              <pre><code></code></pre>
+              <pre><code id="pack-command"></code></pre>
               <small
                 >Use Bash and adjust the paths. Each mount directory must point
                 to a separate physical drive.</small
               >
+              <details id="probe">
+                <summary>Test a candidate drive before packing</summary>
+                <p>
+                  Supply a fully written regular file on Linux. This read-only
+                  test samples opposite ends of the planned file span. Check the
+                  complete array with a packed volume.
+                </p>
+                <pre><code id="probe-command"></code></pre>
+              </details>
             </article>
           </div>
           <aside>

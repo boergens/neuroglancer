@@ -42,6 +42,13 @@ try {
   await widget.click();
   assert(await plan.isVisible());
   console.log(await plan.locator("article").textContent());
+  const probe = plan.locator("article details");
+  await probe.locator("summary").click();
+  assert.match(
+    await probe.locator("code").textContent(),
+    /python -m hdd probe .*--read-bytes \d+ --span-bytes \d+ --budget-ms 18\.833 --require-hdd --require-target/,
+  );
+  await probe.locator("summary").click();
   const profile = plan.locator("select").first();
   const inputs = plan.locator("input");
   await plan.getByRole("button", { name: "Measure browser Hz" }).click();

@@ -154,6 +154,52 @@ def main():
     bench = sub.add_parser(
         "benchmark", help="Time random jumps on the disks and native GPU renderer"
     )
+    probe = sub.add_parser(
+        "probe",
+        help="Measure direct reads on existing data files before packing (Linux)",
+    )
+    probe.add_argument(
+        "files",
+        type=Path,
+        nargs="+",
+        help="One existing, fully written file per independent drive",
+    )
+    probe.add_argument(
+        "--read-bytes",
+        type=int,
+        default=768**2,
+        help="Aligned bytes per read from the planner",
+    )
+    probe.add_argument(
+        "--span-bytes",
+        type=int,
+        help="Restrict reads to this many bytes from the start of each file",
+    )
+    probe.add_argument(
+        "--count",
+        type=int,
+        help="Concurrent read rounds, default up to 1000 with unique addresses",
+    )
+    probe.add_argument(
+        "--budget-ms",
+        type=float,
+        default=30 - 7 - 1000 / 240,
+        help="Disk time available per round",
+    )
+    probe.add_argument("--seed", type=int, default=42)
+    probe.add_argument(
+        "--require-target",
+        action="store_true",
+        help="Fail if any read round misses the disk budget",
+    )
+    probe.add_argument(
+        "--require-hdd",
+        action="store_true",
+        help="Check independent rotating drives and kernel I/O counters",
+    )
+    probe.add_argument(
+        "--output", type=Path, help="Write timing samples to a new JSON file"
+    )
     for p in (server, bench):
         p.add_argument("folder", type=Path)
         p.add_argument(
@@ -245,6 +291,11 @@ def main():
     )
     args = parser.parse_args()
 
+    if args.command == "probe":
+        from .probe import probe_files
+
+        probe_files(args)
+        return
     if args.command == "benchmark":
         from .benchmark import benchmark
 

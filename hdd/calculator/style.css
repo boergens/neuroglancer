@@ -297,6 +297,10 @@ td button {
   justify-content: space-between;
   margin-top: 22px;
 }
+#budget,
+#probe {
+  margin: 14px 0 0;
+}
 pre {
   padding: 12px;
   background: #0d151d;

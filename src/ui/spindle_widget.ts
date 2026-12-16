@@ -13,6 +13,7 @@ import {
   blockArgument,
   blockShape,
   capacityDrives,
+  driveTest,
   fastDrives,
   panelAxes,
   spindlePlan,
@@ -663,6 +664,20 @@ export class SpindleWidget extends RefCounted {
         "small",
         costs.map(([l, t]) => l + " " + t.toFixed(1) + " ms").join("   ·   "),
       );
+      const probe = driveTest(plan)!;
+      line("p", probe.description);
+      if (probe.command) {
+        const details = document.createElement("details");
+        const summary = document.createElement("summary");
+        summary.textContent = "Test a candidate drive before packing";
+        const command = document.createElement("code");
+        command.textContent = probe.command;
+        const help = document.createElement("small");
+        help.textContent =
+          "Use a fully written regular file on Linux. The test reads from opposite ends of the planned file span. Check the complete array with a packed volume.";
+        details.append(summary, command, help);
+        article.append(details);
+      }
       line(
         "code",
         "--grid " +

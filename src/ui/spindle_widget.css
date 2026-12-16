@@ -159,7 +159,7 @@
   border: 1px solid #40484f;
   border-radius: 6px;
 }
-.neuroglancer-spindle-plan .comparison summary {
+.neuroglancer-spindle-plan summary {
   cursor: pointer;
   color: #b6f5eb;
   font-weight: 600;

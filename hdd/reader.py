@@ -13,7 +13,7 @@ from contextlib import ExitStack, aclosing
 from dataclasses import dataclass
 from pathlib import Path
 
-from .hardware import topology
+from .hardware import independent_rotating, topology
 from .layout import ALIGNMENT, Block, Tile, align
 from .pack import check_file, load_manifest
 
@@ -260,15 +260,10 @@ class Reader:
 
     @property
     def independent_hdds(self):
-        t = self.topology
         return (
             self.direct
             and self.simulation == "none"
-            and not t["unknownStripes"]
-            and not t["multiDevice"]
-            and not t["shared"]
-            and t["nonRotating"] == 0
-            and t["rotating"] == len(self.physical)
+            and independent_rotating(self.topology, len(self.physical))
         )
 
     def enable_batches(self, engine="auto"):
