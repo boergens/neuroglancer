@@ -29,7 +29,10 @@ import type {
   NavigationState,
 } from "#src/navigation_state.js";
 import type { PerspectiveViewerState } from "#src/perspective_view/panel.js";
-import { updateProjectionParametersFromInverseViewAndProjection } from "#src/projection_parameters.js";
+import {
+  projectionParametersEqual,
+  updateProjectionParametersFromInverseViewAndProjection,
+} from "#src/projection_parameters.js";
 import type {
   ChunkDisplayTransformParameters,
   ChunkTransformParameters,
@@ -225,9 +228,12 @@ export class SliceView extends Base {
     super(
       new DerivedProjectionParameters({
         parametersConstructor: SliceViewProjectionParameters,
+        isEqual: (a, b) =>
+          a.sectionZoom === b.sectionZoom && projectionParametersEqual(a, b),
         navigationState,
         update: (out, navigationState) => {
           const { invViewMatrix, centerDataPosition } = out;
+          out.sectionZoom = navigationState.zoomFactor.value;
           navigationState.toMat4(invViewMatrix);
           const { canonicalVoxelFactors, voxelPhysicalScales } =
             out.displayDimensionRenderInfo;
@@ -357,6 +363,10 @@ export class SliceView extends Base {
       chunkLayout,
       callback,
     );
+  }
+
+  get hasSingleScaleLayer() {
+    return this.singleScale;
   }
 
   get waitingForSingleScale() {

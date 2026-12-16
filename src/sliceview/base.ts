@@ -21,6 +21,7 @@ import {
 import { ProjectionParameters } from "#src/projection_parameters.js";
 import { getChunkPositionFromCombinedGlobalLocalPositions } from "#src/render_coordinate_transform.js";
 import { ChunkLayout } from "#src/sliceview/chunk_layout.js";
+import { getSectionGrid, sectionLevel } from "#src/sliceview/section_grid.js";
 import type {
   WatchableValueChangeInterface,
   WatchableValueInterface,
@@ -290,6 +291,9 @@ export class SliceViewProjectionParameters extends ProjectionParameters {
 
   centerDataPosition = vec3.create();
 
+  // Retain the unrounded camera scale for pixel-center addressing on disk.
+  sectionZoom = 0;
+
   /**
    * Size in physical units of a single pixel.
    */
@@ -305,7 +309,11 @@ function visibleSourcesInvalidated(
   ) {
     return true;
   }
-  if (oldValue.pixelSize !== newValue.pixelSize) return true;
+  if (
+    oldValue.pixelSize !== newValue.pixelSize ||
+    oldValue.sectionZoom !== newValue.sectionZoom
+  )
+    return true;
   const { viewMatrix: oldViewMatrix } = oldValue;
   const { viewMatrix: newViewMatrix } = newValue;
   for (let i = 0; i < 12; ++i) {
@@ -698,6 +706,17 @@ export function* filterVisibleSources(
   const smallestVoxelSize = sources[0].effectiveVoxelSize;
 
   const renderScaleTarget = renderLayer.renderScaleTarget.value;
+  if (sources[0].source.spec.singleScale) {
+    const level = sectionLevel(
+      sliceView.projectionParameters.value,
+      sources,
+      renderScaleTarget,
+    );
+    if (level !== undefined) {
+      yield sources[level];
+      return;
+    }
+  }
 
   /**
    * Determines whether we should continue to look for a finer-resolution source *after* one
@@ -949,6 +968,25 @@ export function forEachPlaneIntersectingVolumetricChunk<
     )
   ) {
     return;
+  }
+  if (
+    candidateChunks === undefined &&
+    transformedSource.source.spec.singleScale
+  ) {
+    const grid = getSectionGrid(projectionParameters, transformedSource);
+    if (grid) {
+      const { x, y, normal, plane } = grid;
+      const pos = transformedSource.curPositionInChunks;
+      pos[normal] = plane;
+      for (const j of y.spans.keys()) {
+        pos[y.dimension] = j;
+        for (const i of x.spans.keys()) {
+          pos[x.dimension] = i;
+          callback(pos as vec3);
+        }
+      }
+      return;
+    }
   }
   const { size: chunkSize } = chunkLayout;
   const modelViewProjection = mat4.multiply(

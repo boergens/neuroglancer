@@ -130,6 +130,8 @@ function navigate({ position, zoom, verify, expectedLevel }) {
       width,
       height,
       invViewProjectionMat: m,
+      invViewMatrix: orientation,
+      sectionZoom,
     } = slice.projectionParameters.value;
     const before = gl.getParameter(gl.READ_FRAMEBUFFER_BINDING);
     gl.bindFramebuffer(
@@ -152,23 +154,61 @@ function navigate({ position, zoom, verify, expectedLevel }) {
     const shape = source.spec.chunkDataSize;
     const size = [...slice.visibleLayers.values()][0].visibleSources[0]
       .upperClipBound;
+    // All benchmark cameras are in Neuroglancer's default orthogonal
+    // planes. In the local renderer verify exact ties, too, without using
+    // its selection logic, tile spans or GPU address tables.
+    const axis = (column) =>
+      [0, 1, 2].find((i) => Math.abs(orientation[column * 4 + i]) > 0.5 * zoom);
+    const u = axis(0),
+      v = axis(1);
+    const exact =
+      source.spec.singleScale &&
+      sectionZoom === zoom &&
+      u !== undefined &&
+      v !== undefined &&
+      shape[3 - u - v] === 1;
+    const sample = (dim, delta) => {
+      const center = position[dim];
+      if (
+        delta === 0.5 &&
+        center - zoom / 2 < 0 &&
+        center + zoom / 2 >= size[dim] * scale
+      )
+        return center / scale;
+      return (center + zoom * delta) / scale;
+    };
     let checked = 0;
     function check(x, y) {
-      const a = (2 * x + 1) / width - 1;
-      const b = (2 * y + 1) / height - 1;
-      const point = [0, 1, 2].map(
-        (i) => (m[i] * a + m[i + 4] * b + m[i + 12]) / scale,
-      );
-      // The rasterizer can round either way at an exact texel boundary.
-      if (
-        point.some(
-          (v, i) =>
-            v < 0 ||
-            v >= size[i] ||
-            (shape[i] > 1 && Math.abs(v - Math.round(v)) < 0.04),
+      let point;
+      if (exact) {
+        point = position.map((value) => value / scale);
+        point[u] = sample(u, (x + 0.5 - width / 2) * Math.sign(orientation[u]));
+        point[v] = sample(
+          v,
+          (height / 2 - y - 0.5) * Math.sign(orientation[4 + v]),
+        );
+      } else {
+        const a = (2 * x + 1) / width - 1;
+        const b = (2 * y + 1) / height - 1;
+        point = [0, 1, 2].map(
+          (i) => (m[i] * a + m[i + 4] * b + m[i + 12]) / scale,
+        );
+        // The ordinary rasterizer can round either way at a texel boundary.
+        if (
+          point.some(
+            (value, i) =>
+              shape[i] > 1 && Math.abs(value - Math.round(value)) < 0.04,
+          )
         )
-      )
+          return;
+      }
+      if (point.some((value, i) => value < 0 || value >= size[i])) {
+        if (exact && pixels[(y * width + x) * 4 + 3] !== 0)
+          throw new Error(
+            "Unexpected data outside the volume at " + point.join(),
+          );
         return;
+      }
       const key = point.map((v, i) => Math.floor(v / shape[i])).join();
       const chunk = source.chunks.get(key);
       const local = Uint32Array.from(point, (v, i) => Math.floor(v) % shape[i]);

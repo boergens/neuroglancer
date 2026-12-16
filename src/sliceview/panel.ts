@@ -36,6 +36,11 @@ import type {
   SliceViewPanelRenderContext,
 } from "#src/sliceview/renderlayer.js";
 import { SliceViewPanelRenderLayer } from "#src/sliceview/renderlayer.js";
+import {
+  getSectionGrid,
+  sectionPick,
+  type SectionGrid,
+} from "#src/sliceview/section_grid.js";
 import { ImageRenderLayer } from "#src/sliceview/volume/image_renderlayer.js";
 import type { TrackableBoolean } from "#src/trackable_boolean.js";
 import type { TrackableRGB } from "#src/util/color.js";
@@ -336,6 +341,7 @@ export class SliceViewPanel extends RenderedDataPanel {
   }
 
   private blitted = false;
+  private sectionPicks = new WeakMap<FramePickingData, SectionGrid>();
 
   drawWithPicking(pickingData: FramePickingData): boolean {
     const { sliceView } = this;
@@ -365,7 +371,11 @@ export class SliceViewPanel extends RenderedDataPanel {
       !!sliceView.visibleLayers.get(firstLayer)?.visibleSources[0]?.source.spec
         .singleScale &&
       crossSectionBackgroundColor.every((x) => x === 0);
+    this.sectionPicks.delete(pickingData);
     if (this.blitted) {
+      const source = sliceView.visibleLayers.get(firstLayer)!.visibleSources[0];
+      const grid = getSectionGrid(projectionParameters, source);
+      if (grid) this.sectionPicks.set(pickingData, grid);
       const left = this.canvasRelativeClippedLeft;
       const bottom =
         this.context.canvas.height - this.canvasRelativeClippedTop - height;
@@ -470,11 +480,17 @@ export class SliceViewPanel extends RenderedDataPanel {
       const {
         zoomFactor: { value: zoom },
       } = this.viewer.navigationState;
-      this.axesLineHelper.draw(
-        disableZProjection(
-          computeAxisLineMatrix(projectionParameters, axisLength * zoom),
-        ),
+      const axes = computeAxisLineMatrix(
+        projectionParameters,
+        axisLength * zoom,
       );
+      if (this.sliceView.hasSingleScaleLayer) {
+        // The camera is at the axis origin. Project it in view coordinates
+        // to avoid subtracting two large translations at deep zoom.
+        axes[12] = projectionParameters.projectionMat[12];
+        axes[13] = projectionParameters.projectionMat[13];
+      }
+      this.axesLineHelper.draw(disableZProjection(axes));
     }
     if (this.viewer.showScaleBar.value) {
       gl.enable(WebGL2RenderingContext.BLEND);
@@ -544,12 +560,17 @@ export class SliceViewPanel extends RenderedDataPanel {
       relativeY: number,
       position: Float32Array,
     ) => {
-      tempVec3[0] =
-        (2.0 * (glWindowX + relativeX - pickRadius)) / viewportWidth - 1.0;
-      tempVec3[1] =
-        (2.0 * (glWindowY + relativeY - pickRadius)) / viewportHeight - 1.0;
-      tempVec3[2] = 0;
-      vec3.transformMat4(tempVec3, tempVec3, pickingData.invTransform);
+      const x = glWindowX + relativeX - pickRadius;
+      const y = glWindowY + relativeY - pickRadius;
+      const grid = this.sectionPicks.get(pickingData);
+      if (grid) {
+        sectionPick(grid, x, y, tempVec3);
+      } else {
+        tempVec3[0] = (2.0 * x) / viewportWidth - 1.0;
+        tempVec3[1] = (2.0 * y) / viewportHeight - 1.0;
+        tempVec3[2] = 0;
+        vec3.transformMat4(tempVec3, tempVec3, pickingData.invTransform);
+      }
       position.set(voxelCoordinates);
       for (let i = 0; i < displayRank; ++i) {
         position[displayDimensionIndices[i]] = tempVec3[i];

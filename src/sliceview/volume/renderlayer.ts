@@ -35,6 +35,10 @@ import type {
   SliceViewRenderLayerOptions,
 } from "#src/sliceview/renderlayer.js";
 import { SliceViewRenderLayer } from "#src/sliceview/renderlayer.js";
+import {
+  getSectionGrid,
+  type SectionGrid,
+} from "#src/sliceview/section_grid.js";
 import type { VolumeSourceOptions } from "#src/sliceview/volume/base.js";
 import type { VolumeChunk } from "#src/sliceview/volume/chunk.js";
 import type {
@@ -72,6 +76,7 @@ import {
   VERTICES_PER_LINE,
 } from "#src/webgl/lines.js";
 import type { ShaderBuilder, ShaderProgram } from "#src/webgl/shader.js";
+import { setRawTextureParameters } from "#src/webgl/texture.js";
 import { defineVertexId, VertexIdHelper } from "#src/webgl/vertex_id.js";
 
 const DEBUG_VERTICES = false;
@@ -92,6 +97,9 @@ const CHUNK_POSITION_EPSILON = 1e-3;
 const tempMat4 = mat4.create();
 const MAX_INSTANCES = 48;
 const instancePositions = new Float32Array(4 * MAX_INSTANCES);
+const instanceRects = new Float32Array(4 * MAX_INSTANCES);
+const sectionSampler = Symbol("sectionPositions");
+const noSection = new Float32Array(9);
 
 function defineVolumeShader(
   builder: ShaderBuilder,
@@ -105,6 +113,9 @@ function defineVolumeShader(
   if (instances) {
     builder.addUniform("highp vec4", "uSliceInstances", MAX_INSTANCES);
     builder.addVarying("highp int", "vSliceRow", "flat");
+    builder.addUniform("highp vec4", "uSectionRects", MAX_INSTANCES);
+    builder.addUniform("highp vec3", "uSectionAxes", 3);
+    builder.addTextureSampler("sampler2D", "uSectionPositions", sectionSampler);
   } else {
     builder.addUniform("highp vec3", "uTranslation");
   }
@@ -137,6 +148,17 @@ emit(vec4(1.0, 1.0, 1.0, getLineAlpha()));
 
   // Position within chunk of vertex, in floating point range [0, chunkDataSize].
   builder.addVarying("highp vec3", "vChunkPosition");
+  if (instances) {
+    builder.addFragmentCode(`
+highp vec3 sectionPosition() {
+  if (uSectionAxes[0] == vec3(0.0)) return vChunkPosition;
+  ivec2 pixel = ivec2(gl_FragCoord.xy);
+  return uSectionAxes[2] +
+    texelFetch(uSectionPositions, ivec2(pixel.x, 0), 0).r * uSectionAxes[0] +
+    texelFetch(uSectionPositions, ivec2(pixel.y, 1), 0).r * uSectionAxes[1];
+}
+`);
+  }
 
   // Set gl_Position.z = 0 since we use the depth buffer as a stencil buffer to avoid overwriting
   // higher-resolution data with lower-resolution data.  The depth buffer is used rather than the
@@ -146,7 +168,14 @@ emit(vec4(1.0, 1.0, 1.0, getLineAlpha()));
 ${
   instances
     ? `highp vec3 uTranslation = uSliceInstances[gl_InstanceID].xyz;
-vSliceRow = int(uSliceInstances[gl_InstanceID].w);`
+vSliceRow = int(uSliceInstances[gl_InstanceID].w);
+if (uSectionAxes[0] != vec3(0.0)) {
+  vec4 rect = uSectionRects[gl_InstanceID];
+  bvec2 corner = bvec2(gl_VertexID == 1 || gl_VertexID == 2, gl_VertexID >= 2);
+  gl_Position = vec4(mix(rect.xy, rect.zw, corner), 0.0, 1.0);
+  vChunkPosition = vec3(0.0);
+  return;
+}`
     : ""
 }
 vec3 position = getBoundingBoxPlaneIntersectionVertexPosition(uChunkDataSize, uTranslation, uLowerClipBound, uUpperClipBound, gl_VertexID);
@@ -338,6 +367,7 @@ function groupSliceDraws(
   group: NonNullable<ChunkFormat["getSliceBatch"]>,
   bind: (chunk: VolumeChunk) => void,
   place: (chunk: VolumeChunk) => vec3,
+  grid: SectionGrid | undefined,
 ) {
   const { gl } = shader;
   const groups = new Map<object, { chunk: VolumeChunk; row: number }[]>();
@@ -352,6 +382,15 @@ function groupSliceDraws(
           const { chunk, row } = tiles[start + i];
           instancePositions.set(place(chunk), 4 * i);
           instancePositions[4 * i + 3] = row - first;
+          if (grid) {
+            const pos = chunk.chunkGridPosition;
+            const x = grid.x.spans.get(pos[grid.x.dimension])!;
+            const y = grid.y.spans.get(pos[grid.y.dimension])!;
+            instanceRects[4 * i] = x.begin;
+            instanceRects[4 * i + 1] = y.begin;
+            instanceRects[4 * i + 2] = x.end;
+            instanceRects[4 * i + 3] = y.end;
+          }
         }
         gl.uniform4fv(
           shader.uniform("uSliceInstances"),
@@ -359,6 +398,13 @@ function groupSliceDraws(
           0,
           4 * n,
         );
+        if (grid)
+          gl.uniform4fv(
+            shader.uniform("uSectionRects"),
+            instanceRects,
+            0,
+            4 * n,
+          );
         gl.drawArraysInstanced(gl.TRIANGLE_FAN, 0, 6, n);
       }
     }
@@ -415,6 +461,49 @@ export abstract class SliceViewVolumeRenderLayer<
   shaderParameters: WatchableValueInterface<ShaderParameters>;
   highestResolutionLoadedVoxelSize: Float32Array | undefined;
   private vertexIdHelper: VertexIdHelper;
+  private sectionTexture?: WebGLTexture;
+  private boundGrid?: SectionGrid;
+
+  private bindSection(shader: ShaderProgram, grid: SectionGrid | undefined) {
+    const { gl } = shader;
+    gl.uniform3fv(shader.uniform("uSectionAxes"), grid?.axes ?? noSection);
+    gl.activeTexture(gl.TEXTURE0 + shader.textureUnit(sectionSampler)!);
+    if (!this.sectionTexture) {
+      const texture = (this.sectionTexture = gl.createTexture()!);
+      this.registerDisposer(() => gl.deleteTexture(texture));
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+      setRawTextureParameters(gl);
+      if (!grid)
+        gl.texImage2D(
+          gl.TEXTURE_2D,
+          0,
+          gl.R32F,
+          1,
+          1,
+          0,
+          gl.RED,
+          gl.FLOAT,
+          null,
+        );
+    } else {
+      gl.bindTexture(gl.TEXTURE_2D, this.sectionTexture);
+    }
+    if (grid && this.boundGrid !== grid) {
+      const { positions } = grid;
+      gl.texImage2D(
+        gl.TEXTURE_2D,
+        0,
+        gl.R32F,
+        positions.length / 2,
+        2,
+        0,
+        gl.RED,
+        gl.FLOAT,
+        positions,
+      );
+      this.boundGrid = grid;
+    }
+  }
 
   constructor(
     multiscaleSource: MultiscaleVolumeChunkSource,
@@ -486,7 +575,7 @@ void emit(vec4 color) {
           builder,
           chunkFormat,
           numChannelDimensions,
-          "vChunkPosition",
+          instances ? "sectionPosition()" : "vChunkPosition",
           instances ? "vSliceRow" : undefined,
         );
         const numHistograms = dataHistogramChannelSpecifications.length;
@@ -595,7 +684,7 @@ void main() {
         }
         this.initializeShader(sliceView, shader, parameters, fallback);
         // FIXME: may need to fix wire frame rendering
-        chunkFormat.beginDrawing(gl, shader);
+        if (!chunkFormat.getSliceBatch) chunkFormat.beginDrawing(gl, shader);
       }
     }
     return shaderResult;
@@ -659,8 +748,12 @@ void main() {
     const endShader = () => {
       if (shader === null) return;
       shader.unbindTransferFunctionTextures();
-      if (prevChunkFormat !== null) {
-        prevChunkFormat!.endDrawing(gl, shader);
+      if (prevChunkFormat) {
+        prevChunkFormat.endDrawing(gl, shader);
+        if (prevChunkFormat.getSliceBatch) {
+          gl.activeTexture(gl.TEXTURE0 + shader.textureUnit(sectionSampler)!);
+          gl.bindTexture(gl.TEXTURE_2D, null);
+        }
       }
       this.endSlice(sliceView, shader, shaderResult.parameters);
     };
@@ -681,8 +774,8 @@ void main() {
       }
       const chunkFormat = wireFrame ? null : source.chunkFormat;
       if (chunkFormat !== prevChunkFormat) {
-        prevChunkFormat = chunkFormat;
         endShader();
+        prevChunkFormat = chunkFormat;
         shaderResult = this.beginChunkFormat(
           sliceView,
           chunkFormat,
@@ -708,6 +801,12 @@ void main() {
         transformedSource,
         chunkLayout,
       );
+      let grid: SectionGrid | undefined;
+      if (chunkFormat?.getSliceBatch) {
+        grid = getSectionGrid(projectionParameters, transformedSource);
+        this.bindSection(shader, grid);
+        chunkFormat.beginDrawing(gl, shader);
+      }
       if (chunkFormat !== null) {
         chunkFormat.beginSource(gl, shader);
       }
@@ -758,6 +857,7 @@ void main() {
             chunkFormat.getSliceBatch,
             bind,
             place,
+            grid,
           )
         : undefined;
       sliceView.forEachVisibleChunk(transformedSource, chunkLayout, (key) => {

@@ -55,7 +55,7 @@ The local OpenGL renderer sends each completed block directly to the GPU, skippi
 
 For the microscopy example, install `tensorstore` in the same environment, run `python tests/hdd/flyem.py build/flyem.npy` with internet access, then `python -m hdd pack build/flyem.npy build/flyem --grid 1x3 --block fullx370 --tile 74` and `python -m hdd serve build/flyem --native`. Serving and navigating a pack work offline. The screenshot uses this nine-file layout, which also covers much wider planes. The cropped volume needs only six independent drives for the illustrated settings.
 
-The local window samples the selected scale at pixel centers. If an extremely thin section projects between two pixels, the renderer keeps a one-pixel sample at the camera along that axis. This prevents the entire image disappearing when zooming far out. Use a closer zoom to judge thickness.
+The local window and the browser’s default packed sections sample the selected scale at pixel centers. On a scale change all three orthogonal panels use the same zoom threshold. The browser uses the same pixel positions when you point at the raw grayscale layer. If an extremely thin section projects between two pixels, the renderer keeps a one-pixel sample at the camera along that axis. This prevents the entire image disappearing when zooming far out. Use a closer zoom to judge thickness.
 
 ### Keep overview levels in RAM
 
@@ -1105,7 +1105,7 @@ node tests/hdd/benchmark.mjs --url http://127.0.0.1:8080/ --minimal --vulkan \
   --layout xy --mixed-edges --count 100 --warm --verify --strict
 ```
 
-`--verify` compares a grid of pixels with the underlying tile data after the timed GPU fence. It skips points close enough to voxel boundaries to round either way. If a zoomed-out volume falls between samples, it checks a dense patch around the jump position. The report counts frames without samples in `uncheckedFrames`. With both `--verify` and `--strict` the run fails if even one jump has no sampled pixels, including cached jumps. Extremely thin volumes can project between pixels at some zooms.
+`--verify` compares a grid of pixels with the underlying tile data after the timed GPU fence. For orthogonal packed sections it checks exact voxel boundaries and transparency outside the volume. For the ordinary rasterizer it skips points close enough to voxel boundaries to round either way. If a zoomed-out volume falls between samples, it checks a dense patch around the jump position. The report counts frames without samples in `uncheckedFrames`. With both `--verify` and `--strict` the run fails if even one jump has no sampled pixels, including cached jumps.
 
 An initial comparison used the first 40 identical random jumps in a 1920 × 1080 headless Chromium window on a shared Linux machine with an NVIDIA L4. Both paths read the same files on **one local NVMe device** with a simulated 15,000 RPM service floor per logical drive. The upstream run used [google/neuroglancer at c46344a](https://github.com/google/neuroglancer/commit/c46344ad1bc117be9607398bdb1727a5a3f98df7) served with `--viewer` pointing to its production build and `--stock --no-prefetch` in place of `--strict`. The standard path makes a separate HTTP read per tile.
 
@@ -1172,7 +1172,38 @@ Across all 3,840 jumps, the first frame at the new camera was complete and all 1
 
 These tests used the [9- and 15-stripe packs](#reserving-more-time-for-the-viewer), two NVMe devices and the same maximum simulated 15,000 RPM delays. Start the server with `--native --direct --mapped --simulate 15k-worst --stroke-percent 14.12` for XY or `25.41` for three panels. Repeat with `--overview-mib 2048`. The XY pack preloaded 1.84 GB starting at 40 nm. The three-view pack used 678 MB starting at 80 nm. Run the browser benchmark with `--minimal --vulkan --verify --strict --zoom sweep --width 1920 --height 1080 --refresh-hz 240 --include-scanout --count 480` and `--layout xy` or `--layout 4panel`. Use seed 59238 with the cache off first and seed 55112 with it on first. The image panels measured 1916 × 1028 or three times 956 × 512 after subtracting browser controls.
 
-For a full-image comparison, serve a small three-view pack such as the FlyEM crop with `--grid 1x3 --block fullx64 --tile 16`. Run `node tests/hdd/frames.mjs http://127.0.0.1:8080/` with your port. The test compares the completed section framebuffers with conventional Precomputed reads from the same pack. I checked ten cameras around the edges and scale changes of the 512 × 512 × 256 crop. All 4,935,060 pixels matched on each renderer tested (SwiftShader and NVIDIA Vulkan). Set `NG_HDD_VULKAN=1` to run the hardware version. This test waits for the final redraw and measures equality only.
+#### Verify every pixel of a small volume
+
+Camera rotations and projection matrices use single precision. At very high magnification, subtracting two large translations in the shader can select the wrong slice, miss a strip at a boundary or displace the axes. For aligned, untransformed packed sections, the browser now computes the samples once per screen row and column in double precision. It reads only tiles containing those samples and gives WebGL the pixel rectangles and texel addresses. The worker and renderer use the same rules as the local window. Rotated or transformed layers still use Neuroglancer’s plane intersection code.
+
+For a full-image comparison use the [FlyEM crop](#fast-fullscreen-controls) or another small, nonblank 8-bit ZYX NumPy image of a similar size. The source test builds the complete reference pyramid in memory. Use the source checkout with the native requirements and Playwright Chromium installed. Create a separate pack with small tiles and start the local server.
+
+```sh
+python -m hdd pack build/flyem.npy build/pixel-check --grid 1x3 --block fullx64 --tile 16
+python -m hdd serve build/pixel-check --port 8080
+```
+
+In a second shell with the same environment, choose an unused path for the frame digests.
+
+```sh
+node tests/hdd/frames.mjs http://127.0.0.1:8080/ build/frames.json
+PYTHONPATH=. python tests/hdd/compare_frames.py build/pixel-check build/flyem.npy build/frames.json
+```
+
+The first command checks a full set of RGBA pixels against independent HTTP tile reads, then compares ten aligned and six oblique views against ordinary Precomputed rendering. It includes 27 additional cameras at voxel boundaries, extreme zooms and either side of each of the first three scale changes. The second command checks the exact grayscale frames of those 27 cameras against both the original source and the native renderer. Set `NG_HDD_VULKAN=1` on the first command for Chromium Vulkan. Use `--egl` for headless OpenGL on the second command and `--mapped` to exercise direct Linux AIO into GPU buffers.
+
+On the 512 × 512 × 256 crop, the browser matched **21,220,758** section pixels on each of SwiftShader and NVIDIA Vulkan. Both the browser and the native renderer matched all **13,324,662** source pixels in the exact grayscale checks. A separate stress test of 161 cameras at three viewport sizes on the NVIDIA L4 checked 79,469,478 pixels in each renderer against independent NumPy slices with no differences. The viewport sizes included even and odd widths and heights. These are correctness tests. The readbacks happen outside any jump timings.
+
+I separately compared the previous browser with pixel-center sampling on the same two fully populated packs as the preceding test. This used 256 jumps on either side of scale transitions (seed 13455, previous version first) and 256 at mixed zooms (seed 43661, new version first). The table includes only jumps with disk reads. Times stop at GPU completion. The last column counts jumps reaching 30 ms after adding two 240 Hz intervals.
+
+| View  | Pixel centers | Jumps with reads |  Median |     p95 | Misses |
+| ----- | ------------- | ---------------: | ------: | ------: | -----: |
+| XY    | Before        |              328 | 22.5 ms | 41.9 ms |    179 |
+| XY    | After         |              328 | 22.7 ms | 41.8 ms |    176 |
+| Three | Before        |              510 | 21.7 ms | 40.9 ms |    257 |
+| Three | After         |              510 | 21.8 ms | 39.7 ms |    259 |
+
+All 2,048 first frames were complete. Each version passed the same 2,990,966 sampled pixel checks. This comparison used the earlier verification grid, with ambiguous boundary samples excluded for both versions. The new renderer requested four fewer physical reads in total. Its primary benefit on these layouts was accuracy. For the shortest times use **HDD → Open fullscreen**.
 
 Simulation uses a seeded head position, square-root seek curve, rotational phase, track-dependent speed and serialized reads per stripe. Actual backing reads overlap the simulated service interval. Slow reads can overrun it. `15k-worst` and `7200-worst` force full seeks, a full revolution and inner-track speed. The server never supplies simulated image bytes.
 
