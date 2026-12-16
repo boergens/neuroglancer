@@ -114,23 +114,79 @@ def cube_shape(size, origin, s):
     return tuple(min(s, n - i) for n, i in zip(size, origin))[::-1]
 
 
-def lower_resolution_cube(files, index: Index, level: int, origin):
-    """Use the previous scale as scratch space, without materializing a second volume."""
-    s = index.layout.block_size
-    result = np.empty(cube_shape(index.sizes[level], origin, s), dtype=np.uint8)
-    size = index.sizes[level - 1]
+def child_cubes(origin, size, s):
     for delta in product((0, s // 2), repeat=3):
         src = tuple(2 * (i + d) for i, d in zip(origin, delta))
-        if any(i >= n for i, n in zip(src, size)):
-            continue
-        child = np.empty(cube_shape(size, src, s), dtype=np.uint8)
-        transfer_cube(files, index, level - 1, 0, src, child, write=False)
-        reduced = half(child)
-        del child
-        result[tuple(slice(i, i + k) for i, k in zip(delta[::-1], reduced.shape))] = (
-            reduced
+        if all(i < n for i, n in zip(src, size)):
+            yield delta, src
+
+
+def cubes(source, files, index: Index, skip, paired):
+    """Stream the first two scales together, saving one full-volume disk pass.
+
+    Hold one output cube and one source cube at a time. On resumption, recover
+    the already written children of a partially finished parent from the pack.
+    Legacy checkpoints used level order and must finish in that order.
+    """
+    s = index.layout.block_size
+
+    def input_cube(origin):
+        # TensorStore requires the requested interval itself to be in bounds.
+        selection = tuple(
+            slice(i, min(i + s, n)) for i, n in zip(origin[::-1], source.shape)
         )
-    return result
+        data = np.ascontiguousarray(source[selection])
+        if (
+            data.shape != cube_shape(index.layout.size, origin, s)
+            or data.dtype != np.uint8
+        ):
+            raise ValueError(f"Invalid source region at {origin}")
+        return data
+
+    paired = paired and len(index.sizes) > 1
+    for level, size in enumerate(index.sizes):
+        starts = [range(0, d, s) for d in size]
+        print(
+            f"Level {level}, {size}, {math.prod(map(len, starts))} cubes",
+            file=sys.stderr,
+        )
+        if paired and level == 0:
+            continue
+        for origin in product(*starts):
+            if level == 0:
+                if skip:
+                    skip -= 1
+                else:
+                    yield level, origin, input_cube(origin)
+                continue
+            previous = index.sizes[level - 1]
+            children = list(child_cubes(origin, previous, s))
+            emit_children = paired and level == 1
+            count = 1 + (len(children) if emit_children else 0)
+            if skip >= count:
+                skip -= count
+                continue
+            parent = np.empty(cube_shape(size, origin, s), dtype=np.uint8)
+            for delta, src in children:
+                if emit_children and not skip:
+                    child = input_cube(src)
+                    yield 0, src, child
+                else:
+                    if emit_children:
+                        skip -= 1
+                    child = np.empty(cube_shape(previous, src, s), dtype=np.uint8)
+                    transfer_cube(files, index, level - 1, 0, src, child, write=False)
+                reduced = half(child)
+                del child
+                region = tuple(
+                    slice(i, i + k) for i, k in zip(delta[::-1], reduced.shape)
+                )
+                parent[region] = reduced
+                del reduced
+            yield level, origin, parent
+            del parent
+    if skip:
+        raise ValueError("Checkpoint exceeds the number of cubes in this layout")
 
 
 def save_manifest(path: Path, manifest: dict):
@@ -264,6 +320,7 @@ def _pack(source, folder, layout, drives, resume, source_id, checkpoint_bytes):
             "layout": asdict(layout),
             "files": paths,
             "completed_cubes": 0,
+            "paired": True,
             "allocated": False,
             "source_id": source_id,
         }
@@ -302,39 +359,25 @@ def _pack(source, folder, layout, drives, resume, source_id, checkpoint_bytes):
         if not manifest.get("allocated", True):
             manifest["allocated"] = True
             checkpoint()
-        s = layout.block_size
-        count = 0
+        count = manifest["completed_cubes"]
         pending = 0
-        for level, size in enumerate(index.sizes):
-            starts = [range(0, d, s) for d in size]
-            print(
-                f"Level {level}, {size}, {math.prod(map(len, starts))} cubes",
-                file=sys.stderr,
-            )
-            for origin in product(*starts):
-                count += 1
-                if count <= manifest["completed_cubes"]:
-                    continue
-                if level == 0:
-                    cube = np.ascontiguousarray(
-                        source[tuple(slice(i, i + s) for i in origin[::-1])]
-                    )
-                else:
-                    cube = lower_resolution_cube(files, index, level, origin)
-                if cube.shape != cube_shape(size, origin, s) or cube.dtype != np.uint8:
-                    raise ValueError(f"Invalid source region at {origin}")
-                for view in range(len(layout.views)):
-                    transfer_cube(files, index, level, view, origin, cube, write=True)
-                pending += cube.nbytes * len(layout.views)
-                del cube
-                manifest["completed_cubes"] = count
-                if pending >= checkpoint_bytes:
-                    checkpoint()
-                    pending = 0
-                    print(f"Wrote {count} cubes", file=sys.stderr)
+        for level, origin, cube in cubes(
+            source, files, index, count, manifest.get("paired", False)
+        ):
+            for view in range(len(layout.views)):
+                transfer_cube(files, index, level, view, origin, cube, write=True)
+            pending += cube.nbytes * len(layout.views)
+            del cube
+            count += 1
+            manifest["completed_cubes"] = count
+            if pending >= checkpoint_bytes:
+                checkpoint()
+                pending = 0
+                print(f"Wrote {count} cubes", file=sys.stderr)
         checkpoint()
     # Do not include the source path in the published metadata.
     manifest.pop("source_id", None)
+    manifest.pop("paired", None)
     save_manifest(complete, manifest)
     partial.unlink()
     sync_directory(folder)

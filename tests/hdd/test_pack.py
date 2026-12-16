@@ -1,14 +1,16 @@
 # SPDX-License-Identifier: Apache-2.0
 
+import json
 import tempfile
 import unittest
 from itertools import product
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 
 from hdd.layout import ALIGNMENT, Index, Layout
-from hdd.pack import check_file, load_manifest, pack
+from hdd.pack import check_file, cubes, load_manifest, pack, transfer_cube
 
 
 def reference_half(a):
@@ -85,10 +87,47 @@ class PackTests(unittest.TestCase):
             )
             with self.assertRaises(FileExistsError):
                 pack(data, root, layout)
+            with self.assertRaisesRegex(ValueError, "modified source"):
+                pack(data, root, layout, resume=True, source_id={"path": "different"})
             pack(data, root, layout, resume=True)
             self.verify(root, data)
             with self.assertRaises(FileExistsError):
                 pack(data, root, layout)
+
+    def test_streams_first_two_levels_and_resumes_old_checkpoints(self):
+        data = np.random.default_rng(53).integers(
+            256, size=(17, 15, 25), dtype=np.uint8
+        )
+        layout = Layout(data.shape[::-1], grid=(1, 1), block_size=8, tile_size=4)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with patch("hdd.pack.transfer_cube", wraps=transfer_cube) as transfer:
+                pack(data, root, layout)
+            # A fresh conversion must never read back a full-resolution block.
+            self.assertTrue(
+                all(
+                    call.kwargs["write"] or call.args[2] > 0
+                    for call in transfer.call_args_list
+                )
+            )
+            self.verify(root, data)
+            legacy = root / "legacy"
+
+            def interrupted(source, files, index, skip, paired):
+                for i, cube in enumerate(cubes(source, files, index, skip, False)):
+                    if i == 10:
+                        raise OSError("Test interruption")
+                    yield cube
+
+            with patch("hdd.pack.cubes", interrupted):
+                with self.assertRaisesRegex(OSError, "Test interruption"):
+                    pack(data, legacy, layout, checkpoint_bytes=1)
+            partial = legacy / "partial.json"
+            state = json.loads(partial.read_text())
+            del state["paired"]
+            partial.write_text(json.dumps(state))
+            pack(data, legacy, layout, resume=True)
+            self.verify(legacy, data)
 
     def test_single_seek_per_disk_at_all_zoom_levels(self):
         layout = Layout((200_003, 180_001, 187_003))
