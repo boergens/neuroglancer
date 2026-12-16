@@ -234,6 +234,28 @@ try {
       await page.locator("#on-time").textContent(),
       browserRun ? /1 of 1/ : /0 of 1/,
     );
+    const original = page.getByRole("button", { name: /Apply this run/ });
+    assert.match(
+      await original.textContent(),
+      browserRun
+        ? /20 ms target, 240 Hz with wait and scanout/
+        : /25 ms target, 120 Hz with wait only/,
+    );
+    await original.click();
+    assert(await original.isHidden());
+    assert.equal(await hz.inputValue(), browserRun ? "240" : "120");
+    assert.equal(
+      await page.locator("#display").inputValue(),
+      browserRun ? "2" : "1",
+    );
+    assert.equal(
+      await page.locator("#target").inputValue(),
+      browserRun ? "20" : "25",
+    );
+    assert.match(
+      await page.locator("#on-time").textContent(),
+      browserRun ? /0 of 1/ : /1 of 1/,
+    );
   }
   assert.deepEqual(errors, []);
 } finally {

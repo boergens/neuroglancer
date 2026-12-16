@@ -10,6 +10,7 @@ const hz = id("hz") as HTMLInputElement;
 const target = id("target") as HTMLInputElement;
 const files = id("files") as HTMLInputElement;
 const save = id("save") as HTMLButtonElement;
+const original = id("original") as HTMLButtonElement;
 const template = document.documentElement.cloneNode(true) as HTMLElement;
 type State = {
   runs: Run[];
@@ -217,6 +218,14 @@ function row(
   else cell.style.color = "var(--accent)";
 }
 
+function useSettings(run: Run) {
+  if (run.targetMs !== undefined) target.value = String(run.targetMs);
+  if (run.refreshHz !== undefined) {
+    display.value = String(run.intervals);
+    hz.value = String(run.refreshHz);
+  }
+}
+
 function render() {
   const displayIntervals = Number(display.value);
   hz.disabled = displayIntervals === 0;
@@ -226,6 +235,22 @@ function render() {
   if (!runs.length) return;
   const current = runs[pick.selectedIndex];
   const goal = target.valueAsNumber;
+  const { refreshHz, intervals, targetMs } = current;
+  const differences = [];
+  if (targetMs !== undefined && targetMs !== goal)
+    differences.push(targetMs + " ms target");
+  if (
+    refreshHz !== undefined &&
+    (refreshHz !== hz.valueAsNumber || intervals !== displayIntervals)
+  )
+    differences.push(
+      refreshHz +
+        " Hz with " +
+        (intervals === 2 ? "wait and scanout" : "wait only"),
+    );
+  original.hidden = !differences.length;
+  original.textContent =
+    "Apply this run’s settings to all runs · " + differences.join(", ");
   if (!target.validity.valid || goal > 1e6) {
     save.disabled = true;
     showError("Choose a deadline between 0.01 and 1,000,000 ms.");
@@ -306,6 +331,10 @@ function refresh(index: number) {
 }
 
 id("load").onclick = () => files.click();
+original.onclick = () => {
+  useSettings(runs[pick.selectedIndex]);
+  render();
+};
 files.onchange = async () => {
   const errors: string[] = [];
   const selected = runs.length;
@@ -319,14 +348,7 @@ files.onchange = async () => {
   files.value = "";
   // Use the original budget for the first measurement. Keep it fixed when
   // comparing subsequent files so a change of run cannot move the deadline.
-  if (!selected && runs.length) {
-    const first = runs[0];
-    if (first.targetMs !== undefined) target.value = String(first.targetMs);
-    if (first.refreshHz !== undefined) {
-      display.value = String(first.intervals);
-      hz.value = String(first.refreshHz);
-    }
-  }
+  if (!selected && runs.length) useSettings(runs[0]);
   if (runs.length > selected) refresh(selected);
   if (errors.length) showError(errors.join(" "));
 };

@@ -136,6 +136,10 @@ select:hover {
   margin-left: auto;
   color: var(--warn);
 }
+#original {
+  margin-bottom: 12px;
+  white-space: normal;
+}
 #conditions,
 #difference,
 #error {
