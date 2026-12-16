@@ -4,7 +4,7 @@ This fork is for jumping to unrelated places and magnifications in a single-chan
 
 **30 ms is a design target.** The toolbar predicts the drive count from the dataset, visible panels and editable hardware assumptions. The timing test measures the running viewer separately. Neither includes a measurement of photons reaching a physical screen. The timing results below use simulated HDD delays on real reads. Test your drives before committing to an array.
 
-[Try it](#try-it) · [Drive counts](#how-many-spindles) · [Test one disk](#screen-a-drive-before-packing) · [Pack a volume](#pack-your-own-data) · [Test the array](#check-an-actual-array-in-one-run) · [Timing results](#combined-workload-results)
+[Try it](#try-it) · [Drive counts](#how-many-spindles) · [Test one disk](#screen-a-drive-before-packing) · [Pack a volume](#pack-your-own-data) · [Test the array](#check-an-actual-array-in-one-run) · [Timing results](#testing-narrower-columns)
 
 ![The HDD dialog on an image of the fly medulla, showing a six-spindle estimate and warning about shared storage](spindle-estimate.png)
 
@@ -80,7 +80,7 @@ Use **Measure browser Hz** to replace the 240 Hz assumption with the median brow
 
 The default model reserves one full interval for the wait until the next refresh. Choose **Add one interval for scanout** to reserve a second interval for the scan to reach the bottom of the screen. At 240 Hz the combined allowance is 8.33 ms. [NVIDIA's latency overview](https://www.nvidia.com/en-us/geforce/news/reflex-low-latency-platform/) explains the wait for synchronization and line-by-line scanout. The two-interval allowance is a planning assumption. Both estimates exclude input delivery, any additional frames in a queue and pixel response. Measure the total with the [live markers](#time-live-jumps-on-a-real-screen) before deciding that a jump is fast enough.
 
-Expand **Compare block sizes for a display** to size a fullscreen layout. Choose **Use this screen** or type the display dimensions in physical pixels. **Find fewest drives** compares 344 choices of bands, rectangular blocks and tiles. It starts with the least expensive layout by drive count that meets the budget, then lists configurations that reduce modeled time. Select a row for the exact packer options. A row labeled **over** misses the time budget even after parallelizing the reads. Change the viewer budget or drive assumptions to match your equipment.
+Expand **Compare block sizes for a display** to size a fullscreen layout. Choose **Use this screen** or type the display dimensions in physical pixels. **Find fewest drives** compares 4,690 layouts (4,370 bands and 320 rectangular blocks, including squares). It starts with the least expensive layout by drive count that meets the budget, then lists configurations that reduce modeled time. Select a row for the exact packer options. A row labeled **over** misses the time budget even after parallelizing the reads. Change the viewer budget or drive assumptions to match your equipment.
 
 The command line and toolbar share the [same planner](../src/sliceview/spindle_plan.ts). No volume or installed packages are needed for these commands.
 
@@ -97,7 +97,7 @@ node hdd/plan.mjs --help
 
 ### How many spindles?
 
-**For a 1 TB cube and a 1920 × 1080 display, start testing seven drives for XY or nine for three simultaneous sections.** These are independent drives, one file per drive, with no parity or mirroring. This example assumes 15,000 RPM, 7 ms full seek, 210 MB/s, 0.9 TB usable per drive, an 8 GB/s controller, 7 ms for the viewer and one 240 Hz refresh interval. The complete search finds smaller configurations with less margin. A 30 ms estimate is a screening criterion. Measure the slowest jumps on the intended hardware.
+**For a 1 TB cube and a 1920 × 1080 display, start testing seven drives for XY or nine for three simultaneous sections.** These are independent drives, one file per drive, with no parity or mirroring. This example assumes 15,000 RPM, 7 ms full seek, 210 MB/s, 0.9 TB usable per drive, an 8 GB/s controller, 7 ms for the viewer and one 240 Hz refresh interval. The following table uses standard 128-pixel columns. The wider search can reduce the size of each read. A 30 ms estimate is a screening criterion. Measure the slowest jumps on the intended hardware.
 
 | Layout          | Drives | Options                                  | Maximum read |  Modeled |  Margin |
 | --------------- | -----: | ---------------------------------------- | -----------: | -------: | ------: |
@@ -107,23 +107,32 @@ node hdd/plan.mjs --help
 | Three 960 × 540 |  **9** | `--grid 1x3 --block fullx384 --tile 128` |     0.594 MB | 24.99 ms | 5.01 ms |
 | Three 960 × 540 |     12 | `--grid 1x4 --block fullx256 --tile 128` |     0.397 MB | 24.06 ms | 5.94 ms |
 
-With the second interval for scanout the same search gives a minimum of **seven drives for XY (29.79 ms)** and **nine for three panels (29.16 ms)**. The margins fall to 0.21 and 0.84 ms. This leaves only 14.67 ms for the disk reads, including transfer. A faster display can be more useful than adding spindles when every drive already handles a single read. Measure the cost of the renderer on your own GPU. The following tables use the default one-interval allowance.
+The extended search can use narrower tiles and more band heights. The following are the smallest arrays found with the same hardware and either one or two 240 Hz intervals. Reserving two intervals leaves only 14.67 ms for all disk reads including transfer.
+
+| Layout          | Intervals | Drives | Options                                 | Maximum read |  Modeled |  Margin |
+| --------------- | --------: | -----: | --------------------------------------- | -----------: | -------: | ------: |
+| One 1920 × 1080 |         1 |      4 | `--grid 1x4 --block fullx492 --tile 82` |     1.339 MB | 28.54 ms | 1.46 ms |
+| Three 960 × 540 |         1 |      6 | `--grid 1x2 --block fullx738 --tile 82` |     1.036 MB | 27.10 ms | 2.90 ms |
+| One 1920 × 1080 |         2 |      7 | `--grid 1x7 --block fullx246 --tile 82` |     0.672 MB | 29.53 ms | 0.47 ms |
+| Three 960 × 540 |         2 |      9 | `--grid 1x3 --block fullx370 --tile 74` |     0.528 MB | 28.85 ms | 1.15 ms |
+
+With two intervals, the standard widths in the first table still fit at seven drives for XY (29.79 ms) or nine for three panels (29.16 ms). A faster display can be more useful than adding spindles when every drive already handles a single read. Measure the cost of the renderer on your own GPU. The following tables use the default one-interval allowance.
 
 The following are minima within the search at 30 ms. The counts include space for all scales. Capacities use decimal TB. Keeping the source, a backup or an additional mirror requires more storage.
 
 | Cube at 20 nm             |    Raw | XY 1920 × 1080 | XY, XZ, YZ at 960 × 540 each | Packed for three views |
 | ------------------------- | -----: | -------------: | ---------------------------: | ---------------------: |
 | 10,000³ (200 µm per side) |   1 TB |              4 |                            6 |                3.43 TB |
-| 20,000³ (400 µm per side) |   8 TB |             11 |                           33 |               27.44 TB |
-| 50,000³ (1 mm per side)   | 125 TB |            159 |                          477 |              428.75 TB |
+| 20,000³ (400 µm per side) |   8 TB |             11 |                           33 |               27.48 TB |
+| 50,000³ (1 mm per side)   | 125 TB |            159 |                          477 |              429.00 TB |
 
 For the same 1 TB image, display resolution and refresh rate can change the minimum substantially. Each entry below gives **one full-screen XY view / three quarter-screen sections**. The three sections occupy three of four quadrants. An em dash means no tested layout fits the model. These results assume the same 7 ms viewer budget at every resolution. Measure it on your GPU, particularly at 4K.
 
 | Screen      | 60 Hz |  120 Hz |  144 Hz |  240 Hz |
 | ----------- | ----: | ------: | ------: | ------: |
-| 1920 × 1080 |     — |   7 / 9 |   7 / 9 |   4 / 6 |
-| 2560 × 1440 |     — | 17 / 12 |   9 / 9 |   7 / 9 |
-| 3840 × 2160 |     — | 25 / 21 | 25 / 21 | 13 / 12 |
+| 1920 × 1080 |     — |   7 / 9 |   5 / 6 |   4 / 6 |
+| 2560 × 1440 |     — | 11 / 12 |   8 / 9 |   6 / 9 |
+| 3840 × 2160 |     — | 22 / 21 | 17 / 15 | 11 / 12 |
 
 ### Full-width bands
 
@@ -146,7 +155,7 @@ On a wide display, changing the width and height of the on-disk blocks independe
 | Three 960 × 540 |     12 | 2 × 2         | `--block 1536x768 --tile 256` | 27.78 ms |         2.22 ms |
 | Three 960 × 540 |     18 | 3 × 2         | `--block 768 --tile 256`      | 24.98 ms |         5.02 ms |
 
-The toolbar count uses the open pack layout. On an unpacked volume it first checks full-width bands, with a 768² fallback for very wide panels. The wider search also considers rectangular grids up to 64 × 64 with blocks up to 2048 on each side, in multiples of a 128 or 256 pixel tile width. Use `--optimize --tile 256` to restrict the search to larger tiles. For each shape it tests the smallest grid that meets the budget and fits the data. These are minima within the search. A lower target such as `--target-ms 25` reserves extra margin.
+The toolbar count uses the open pack layout. On an unpacked volume it first checks full-width bands using 128 and 256 pixel columns, with a 768² fallback for very wide panels. The wider search tries every even band height through 2048 and every integer tile width from 64 that divides that height. It also considers rectangular grids up to 64 × 64 with blocks up to 2048 on each side, in multiples of a 128 or 256 pixel tile width. Use `--optimize --tile 256` to restrict both searches to 256-wide tiles. Smaller columns can increase browser overhead, especially near scale changes. Retest after repacking. For each shape it tests the smallest grid that meets the budget and fits the data. These are minima within the search. A lower target such as `--target-ms 25` reserves extra margin.
 
 ### What the estimate means
 
@@ -191,12 +200,14 @@ node hdd/plan.mjs --size 10000x10000x10000 --panel 960x540 --views xy,xz,yz \
 
 For the 1 TB example, using 18 TB drives with 1 ms minimum seek, 18 ms full seek, 108 MB/s and otherwise the same assumptions as above, the smallest configurations found are as follows.
 
-| Layout                           | Drives | Fullest file | Fraction used | Estimated seek | Modeled total |
-| -------------------------------- | -----: | -----------: | ------------: | -------------: | ------------: |
-| One 1920 × 1080, band height 256 |      7 |    163.32 GB |         0.91% |        2.62 ms |      28.83 ms |
-| Three 960 × 540, band height 384 |      9 |    381.19 GB |         2.12% |        3.47 ms |      28.47 ms |
+| Layout          | Intervals | Drives | Band height × tile width | Fullest file | Fraction used | Estimated seek | Modeled total |
+| --------------- | --------: | -----: | -----------------------: | -----------: | ------------: | -------------: | ------------: |
+| One 1920 × 1080 |         1 |      6 |                 296 × 74 |    190.61 GB |         1.06% |        2.75 ms |      29.80 ms |
+| Three 960 × 540 |         1 |      9 |                 370 × 74 |    381.25 GB |         2.12% |        3.47 ms |      27.87 ms |
+| One 1920 × 1080 |         2 |     11 |                 148 × 74 |    104.11 GB |         0.58% |        2.29 ms |      29.75 ms |
+| Three 960 × 540 |         2 |     15 |                 188 × 94 |    228.65 GB |         1.28% |        2.92 ms |      29.09 ms |
 
-For the 1 mm cube, the same search estimates 39 and 96 spindles respectively, within 0.2 ms of the target. Those cases use much larger fractions of each disk. Do not buy a system based on this extrapolation. Measure the proposed span on actual drives with the generated probe command and allow additional margin.
+Add `--include-scanout` for the last two rows. Percentages here round up to hundredths of a percent. These layouts use very little of each drive. On a 1 mm cube, the same one-interval search estimates 38 and 93 spindles respectively, within 0.1 ms of the target. Those cases use much larger fractions of each disk. Do not buy a system based on this extrapolation. Measure the proposed span on actual drives with the generated probe command and allow additional margin.
 
 ## Pack your own data
 
@@ -306,7 +317,7 @@ Press **L** again for software timings from the triggering input callback to the
 
 For an interactive test, open the local section window, choose the views and press **T**. Use **Shift+T** to stress the array with peak read counts just before a scale change. The test draws 48 hidden frames at the window's physical pixel dimensions, leaving your image on screen. Each jump is replayed from CPU RAM. The paired gap is the median difference in time between each disk-backed frame and its replay. **Esc** stops an active test. After the results appear, press **Esc** to dismiss them and **Esc** again to return. Display refresh and scanout are excluded. The window and browser each have their own rendering costs.
 
-The **HDD** dialog keeps the results for the tested panels. Change **Target (ms)** or **Display Hz** to recount misses without repeating the jumps. With at least ten read-backed frames and no reported errors or partial images, it also sizes a new band layout. **Slowest measured** uses the largest viewer time in this sample by default. Select **95th percentile** to see how sensitive the estimate is to the slowest jumps. Neither statistic guarantees future performance. It uses the actual test dimensions and orientations even if the browser layout differs. This calculation holds the viewer cost fixed while changing the disk layout. Any change in block count or transfer size can affect rendering, so repeat the test after repacking. The top estimate keeps the browser panels and the viewer budget you entered. Choose **Use … ms viewer budget** to apply the measured cost there.
+The **HDD** dialog keeps the results for the tested panels. Change **Target (ms)** or **Display Hz** to recount misses without repeating the jumps. With at least ten read-backed frames and no reported errors or partial images, it also sizes a new band layout using the 128 and 256 pixel columns in the quick search. **Slowest measured** uses the largest viewer time in this sample by default. Select **95th percentile** to see how sensitive the estimate is to the slowest jumps. Neither statistic guarantees future performance. It uses the actual test dimensions and orientations even if the browser layout differs. This calculation holds the viewer cost fixed while changing the disk layout. Any change in block count or transfer size can affect rendering, so repeat the test after repacking. The top estimate keeps the browser panels and the viewer budget you entered. Choose **Use … ms viewer budget** to apply the measured cost there.
 
 Use the native dependencies and a Linux GPU with EGL. The test exercises the same section renderer offscreen, including final image copy, readout and GPU completion. Each jump reads the pack afresh. It reports initialization and first image times separately. Add `--reads-only` and remove `--verify` to measure disk service without a GPU. Output files must be new.
 
@@ -379,6 +390,48 @@ The native **`--suite`** runs four consecutive workloads in one session. The cou
 4. Scale changes maximize the number of reads on either side of every resolution change.
 
 Inspect the `workloads` section and open the file in **latency.html**. All four groups must meet the deadline. `--require-target` returns a failure status for even one miss including the chosen display allowance. A completed run writes the JSON before applying the hardware and latency checks. A hardware failure can mean shared storage, unavailable counters or missing device information. Passing this test covers the measured jumps through GPU completion with a refresh allowance. Use [live markers](#time-live-jumps-on-a-real-screen) to check physical display latency.
+
+#### Testing narrower columns
+
+I tested the two-interval recommendations for a 1 TB cube on smaller, fully written synthetic volumes. The measured jumps each used direct reads into mapped OpenGL buffers on **two NVMe devices** with simulated service times. The GPU was an NVIDIA L4. XY used 6144 × 4096 × 512 and three panels used 2304³. The screen was 1920 × 1080. Percentages specify maximum simulated head travel for the 1 TB layout. They do not describe physical file placement on the test machine.
+
+Each row combines four workloads of 500 jumps each. Times are in milliseconds. **Max + display** adds two 240 Hz intervals (8.33 ms) to the maximum time through GPU completion. The RAM column is the median for the same cameras and bytes staged in CPU RAM before rendering. Each of the 12,000 storage jumps stayed below 30 ms with this display allowance.
+
+|    RPM | Travel | Drives          | Band × tile | Median |   p95 | Max + display |  RAM |
+| -----: | -----: | --------------- | ----------: | -----: | ----: | ------------: | ---: |
+| 15,000 |   Full | 7 XY            |    246 × 82 |  12.63 | 15.52 |         25.38 | 2.37 |
+| 15,000 |   Full | 9 three panels  |    370 × 74 |  12.47 | 15.53 |         28.51 | 2.66 |
+| 15,000 |  18.2% | 7 XY            |    246 × 82 |  10.94 | 14.26 |         28.06 | 2.27 |
+| 15,000 |  42.4% | 9 three panels  |    370 × 74 |  11.42 | 14.36 |         27.17 | 2.62 |
+|  7,200 |  0.58% | 11 XY           |    148 × 74 |  15.04 | 17.55 |         29.24 | 2.40 |
+|  7,200 |  1.28% | 15 three panels |    188 × 94 |  14.46 | 16.52 |         26.28 | 2.70 |
+
+An additional stress test forced every drive to wait the longest simulated seek in the specified span and a full revolution, then transfer at the slowest modeled rate. It maximized the number of reads near a scale change. **13 of 3,000 jumps missed 30 ms** with the same display allowance. The margins are small and vary with system load. Even favorable tests leave a gap between storage and RAM.
+
+|    RPM | Travel | Drives          | Max + display | Misses out of 500 |
+| -----: | -----: | --------------- | ------------: | ----------------: |
+| 15,000 |   Full | 7 XY            |         31.23 |                 9 |
+| 15,000 |   Full | 9 three panels  |         29.60 |                 0 |
+| 15,000 |  18.2% | 7 XY            |         32.68 |                 2 |
+| 15,000 |  42.4% | 9 three panels  |         28.52 |                 0 |
+|  7,200 |  0.58% | 11 XY           |         31.43 |                 2 |
+|  7,200 |  1.28% | 15 three panels |        29.993 |                 0 |
+
+The 15,000 storage jumps and their RAM replays passed 8,100,000 pixel checks. Storage counters matched 47,543,943,168 bytes. There were 1,022 guard reads, zero known splits and at most one read per stripe. A separate check of the packer used `tests/hdd/verify_demo.py --count 512 --direct` on each volume.
+
+To reproduce the first row, create an XY demo with `--size 6144x4096x512 --views xy --grid 1x7 --block fullx246 --tile 82`, put the stripe files on separate disks, then run
+
+```sh
+python -m hdd guard PACK --read-bytes 671744 --verify
+python -m hdd benchmark PACK --direct --mapped --engine aio --verify --compare-ram \
+  --suite --count 500 --seed 518 --screen 1920x1080 --refresh-hz 240 --include-scanout \
+  --simulate 15k --output suite.json
+python -m hdd benchmark PACK --direct --mapped --engine aio --verify --compare-ram \
+  --max-reads --zoom 1.3635 --count 500 --seed 518 --screen 1920x1080 --refresh-hz 240 \
+  --include-scanout --simulate 15k-worst --output stress.json
+```
+
+For the limited-travel trials add `--stroke-percent` with the number in the travel column. Use `7200` and `7200-worst` for the last two rows. Adjust the band height, tile width, drive count, orientation and guard size for each layout. Use the planner's maximum read size for the guards. Omit all simulation options on physical hardware.
 
 #### Combined workload results
 

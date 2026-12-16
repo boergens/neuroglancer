@@ -11,8 +11,8 @@ import {
   BatchLimitError,
   blockArgument,
   blockLabel,
-  blockOptions,
   compareBlockOptions,
+  optimizedLayouts,
   spindlePlan,
   tileLabel,
 } from "#src/sliceview/spindle_plan.js";
@@ -145,7 +145,12 @@ export class SpindleComparison {
         message.textContent = "Checking bands, blocks and tile sizes…";
         let tried = 0;
         let start = performance.now();
-        for (const candidate of blockOptions(size, targets, hardware, copies)) {
+        for (const candidate of optimizedLayouts(
+          size,
+          targets,
+          hardware,
+          copies,
+        )) {
           ++tried;
           if (candidate) candidates.push(candidate);
           if (performance.now() - start > 5) {

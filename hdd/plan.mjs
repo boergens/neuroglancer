@@ -5,8 +5,8 @@ import process from "node:process";
 import { parseArgs } from "node:util";
 import {
   blockArgument,
-  blockOptions,
   compareBlockOptions,
+  optimizedLayouts,
   driveTest,
   fastDrives,
   capacityDrives,
@@ -21,8 +21,9 @@ const help = `Estimate independent spindles for an 8-bit isotropic volume.
   --views xy,xz,yz         simultaneous orthogonal panels (default xy)
   --block 1024 --tile 256  block side (or WxH, e.g. 1536x768) and tile width
   --block fullx512          full-width bands with --grid 1xN for N drives per view
-  --optimize               search block shapes for the fewest drives. Uses
-                           128 and 256 tiles unless you specify --tile
+  --optimize               search bands with 64–2048 pixel tile widths
+                           and rectangles with 128 or 256 pixel tiles.
+                           Use --tile to set one width for both searches.
   --grid 4x3               also evaluate this grid per view
   --mirrored               race two copies on separate drives
   --profile 15k|7200       select a starting profile (default 15k)
@@ -105,12 +106,12 @@ function main() {
         "--optimize selects both block and grid. Omit --block and --grid.",
       );
     alternatives = compareBlockOptions(
-      blockOptions(
+      optimizedLayouts(
         size,
         panels,
         hardware,
         copies,
-        a.tile === undefined ? undefined : [Number(a.tile)],
+        a.tile === undefined ? undefined : Number(a.tile),
       ),
     );
     if (!alternatives.length)

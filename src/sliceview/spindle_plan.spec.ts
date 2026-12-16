@@ -8,6 +8,7 @@ import {
   driveTest,
   fastDrives,
   largestStripeBytes,
+  optimizedLayouts,
   pyramid,
   spindlePlan,
   viewerBudgets,
@@ -20,6 +21,55 @@ function panel(plane: Plane, width = 1920, height = 1080): PanelSize {
 const three = (["xy", "xz", "yz"] as Plane[]).map((p) => panel(p, 960, 540));
 
 describe("independent spindle planning", () => {
+  it("includes narrow bands in the extended search and honors a fixed width", () => {
+    const hw = { ...capacityDrives, nearSeekMs: 1, displayIntervals: 2 };
+    const xy = [panel("xy")];
+    const layouts = [...optimizedLayouts(size, xy, hw)];
+    expect(layouts).toHaveLength(4690);
+    const best = compareBlockOptions(layouts)[0];
+    expect(best).toMatchObject({
+      spindles: 11,
+      block: ["full", 148],
+      tile: 74,
+      grid: [1, 11],
+      onTime: true,
+    });
+    expect(best.latencyMs).toBeCloseTo(29.75, 2);
+    expect(
+      compareBlockOptions(optimizedLayouts(size, three, hw))[0],
+    ).toMatchObject({
+      spindles: 15,
+      block: ["full", 188],
+      tile: 94,
+      grid: [1, 5],
+      onTime: true,
+    });
+    expect([...optimizedLayouts(size, xy, hw, 2, 71)]).toEqual([
+      ...blockOptions(size, xy, hw, 2, [71]),
+    ]);
+  });
+  it("keeps the fullest band stripe nonincreasing with clipped rows and planes", () => {
+    for (const dims of [
+      [421, 8711, 111],
+      [182, 4319, 24],
+      [91, 1, 4],
+    ] as Size[]) {
+      const sizes = pyramid(dims, 71);
+      for (const { plane } of three) {
+        let previous = Infinity;
+        for (let n = 1; n <= 130; ++n) {
+          const current = largestStripeBytes(
+            sizes,
+            plane,
+            ["full", 142],
+            [1, n],
+          );
+          expect(current).toBeLessThanOrEqual(previous);
+          previous = current;
+        }
+      }
+    }
+  });
   it("reserves a second interval for scanout in sizing and probe budgets", () => {
     const hw = { ...fastDrives, displayIntervals: 2 };
     const xy = compareBlockOptions(blockOptions(size, [panel("xy")], hw));

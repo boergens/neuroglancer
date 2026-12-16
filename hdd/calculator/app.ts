@@ -11,13 +11,13 @@ import type {
 import {
   blockArgument,
   blockLabel,
-  blockOptions,
   capacityDrives,
   compareBlockOptions,
   displayBudgetMs,
   driveTest,
   fastDrives,
   isBand,
+  optimizedLayouts,
   spindlePlan,
   tileLabel,
 } from "../../src/sliceview/spindle_plan.js";
@@ -109,11 +109,17 @@ async function update() {
     }
   }
   const copies = field("mirror").checked ? 2 : 1;
-  const tiles = value("tile") ? [value("tile")] : [256, 128];
+  const tileWidth = value("tile") || undefined;
   const candidates: BlockOption[] = [];
   let tried = 0;
   let start = performance.now();
-  for (const item of blockOptions(size, panels, hardware, copies, tiles)) {
+  for (const item of optimizedLayouts(
+    size,
+    panels,
+    hardware,
+    copies,
+    tileWidth,
+  )) {
     ++tried;
     if (item) candidates.push(item);
     if (performance.now() - start > 15) {

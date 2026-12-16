@@ -694,6 +694,7 @@ export class SpindleWidget extends RefCounted {
           "For the tested panels at " +
           this.budget.toFixed(1) +
           (slowest ? " ms maximum viewer time, " : " ms viewer p95, ") +
+          "using 128 or 256 pixel columns, " +
           (option?.onTime
             ? "the smallest band layout found uses " +
               option.spindles +

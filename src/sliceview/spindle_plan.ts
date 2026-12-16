@@ -337,8 +337,11 @@ export function spindlePlan(
     };
   }
   // For a fixed number of columns, the maximum bytes and number of seeks
-  // per disk are non-increasing in the number of rows. Search the same
-  // common rectangular grids that the packer can actually produce.
+  // per disk are non-increasing in the number of rows. For bands, drive
+  // zero contains the pairs (band j, plane k) where k - j = m * ny.
+  // For each integer m >= 0, increasing ny can only remove pairs. For
+  // m < 0, hold k fixed and j increases, so a band can only shrink or
+  // disappear. This remains true across clipped rows and pyramid levels.
   // With short stroking, even drives beyond the single-round count can
   // improve seek time by shortening the span on each drive.
   const bestTime = evaluate(
@@ -347,26 +350,11 @@ export function spindlePlan(
   let recommended: ReturnType<typeof evaluate> | undefined;
   const capacityFloor =
     copies * Math.ceil(packedBytes / copies / (hw.driveTB * 1e12));
-  if (bands) {
-    const lower = Math.max(
-      1,
-      Math.ceil(capacityFloor / (views.length * copies)),
-    );
-    for (let y = lower; y <= 4096; ++y) {
-      const candidate = evaluate([1, y]);
-      if (
-        candidate.fits &&
-        (bestTime.onTime ? candidate.onTime : candidate.rounds === 1)
-      ) {
-        recommended = candidate;
-        break;
-      }
-    }
-  }
-  for (let x = 1; !bands && x <= 64; ++x) {
+  const maxRows = bands ? 4096 : 64;
+  for (let x = 1; x <= (bands ? 1 : 64); ++x) {
     if (recommended && x * views.length * copies > recommended.spindles) break;
     let lo = 1,
-      hi = 65;
+      hi = maxRows + 1;
     while (lo < hi) {
       const y = Math.floor((lo + hi) / 2);
       const candidate = evaluate([x, y]);
@@ -379,7 +367,7 @@ export function spindlePlan(
         lo = y + 1;
       }
     }
-    if (lo > 64) continue;
+    if (lo > maxRows) continue;
     const candidate = evaluate([x, lo]);
     if (
       !recommended ||
@@ -510,6 +498,32 @@ export function* blockOptions(
       }
     }
   }
+}
+
+/** Include every supported band height and tile width of 64 or more.
+ * Retain the standard 128 and 256 widths for the costlier rectangular
+ * search. A specified width restricts both searches to that width.
+ */
+export function* optimizedLayouts(
+  size: Size,
+  panels: PanelSize[],
+  hardware: Hardware,
+  copies = 1,
+  tile?: number,
+) {
+  yield* blockOptions(
+    size,
+    panels,
+    hardware,
+    copies,
+    tile === undefined ? undefined : [tile],
+  );
+  if (tile !== undefined) return;
+  const extra = [];
+  for (let t = 64; t <= 2048; ++t) {
+    if (t !== 128 && t !== 256) extra.push(t);
+  }
+  yield* blockOptions(size, panels, hardware, copies, extra, true);
 }
 
 /** Fast initial estimate for a volume with no existing pack. The user

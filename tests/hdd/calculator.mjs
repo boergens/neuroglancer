@@ -26,9 +26,9 @@ try {
     assert.equal(await page.locator("#count").textContent(), count);
     assert.equal(await page.locator("#time").textContent(), time);
   };
-  await check("6", "27.80");
+  await check("6", "27.10");
   await input("scanout").check();
-  await check("9", "29.16");
+  await check("9", "28.85");
   assert.match(
     await page.locator("#parts").textContent(),
     /Refresh \+ scanout 8\.33 ms/,
@@ -38,10 +38,10 @@ try {
     /--budget-ms 14\.666 /,
   );
   await input("scanout").uncheck();
-  await check("6", "27.80");
+  await check("6", "27.10");
   assert.match(
     await page.locator("#pack-command").textContent(),
-    /--grid 1x2 --block fullx768 --tile 128/,
+    /--grid 1x2 --block fullx738 --tile 82/,
   );
   const load = async (name, data, expected) => {
     await page.locator("#metadata").setInputFiles({
@@ -150,7 +150,7 @@ try {
   );
   await page.getByRole("button", { name: "Reset example" }).click();
   await page.locator("#source").waitFor({ state: "hidden" });
-  await check("6", "27.80");
+  await check("6", "27.10");
   if (capture)
     await page.screenshot({ path: capture + ".png", fullPage: true });
   await page.locator("#timings summary").click();
@@ -175,12 +175,12 @@ try {
     service_ms: i ? 11 : 1,
   }));
   await timings({ summary, results }, "OpenGL");
-  await check("6", "27.80");
+  await check("6", "27.10");
   await page.getByRole("button", { name: "Use max 20.1 ms" }).click();
   await result.waitFor();
   assert.equal(await page.locator("#count").textContent(), "Out of reach");
   await page.getByRole("button", { name: "Use p95 7.0 ms" }).click();
-  await check("6", "27.80");
+  await check("6", "27.10");
   await timings({ summary: { ...summary, count: 30 }, results }, "Incomplete");
   assert(await page.locator("#budgets").isHidden());
   const browserTrial = {
@@ -212,41 +212,51 @@ try {
     { summary, results: results.map((r) => ({ ...r, service_ms: -1 })) },
     "Invalid GPU",
   );
-  await check("6", "27.80");
+  await check("6", "27.10");
   await page.getByRole("button", { name: "Reset example" }).click();
   assert(await page.locator("#trial-status").isHidden());
-  await check("6", "27.80");
+  await check("6", "27.10");
   await page.locator("#probe summary").click();
   assert.match(
     await page.locator("#probe-command").textContent(),
-    /--read-bytes 1183744 --span-bytes \d+ --budget-ms 18\.833 --require-hdd --require-target/,
+    /--read-bytes 1036288 --span-bytes \d+ --budget-ms 18\.833 --require-hdd --require-target/,
   );
   await page.locator("#probe summary").click();
   await page.getByRole("button", { name: "Plan for 9 drives" }).click();
-  await check("9", "24.99");
+  await check("9", "24.68");
   await input("mirror").check();
-  await check("12", "27.80");
+  await check("12", "27.10");
   assert.match(
     await page.locator("#pack-command").textContent(),
     /--mirror-drives .*07\.\.12/,
   );
   await input("mirror").uncheck();
   await input("layout").selectOption("xy");
-  await check("4", "29.05");
+  await check("4", "28.54");
   await input("profile").selectOption("capacity");
   await result.waitFor();
   assert.equal(await page.locator("#count").textContent(), "Out of reach");
   assert.match(await page.locator("#assumptions").textContent(), /7,200 RPM/);
   await input("shortStroke").check();
-  await check("7", "28.83");
-  assert.match(await page.locator("#budget").textContent(), /2\.62 ms/);
+  await check("6", "29.80");
+  assert.match(await page.locator("#budget").textContent(), /2\.952 ms/);
+  await input("scanout").check();
+  await check("11", "29.75");
+  assert.match(
+    await page.locator("#pack-command").textContent(),
+    /--grid 1x11 --block fullx148 --tile 74/,
+  );
+  await input("layout").selectOption("three");
+  await check("15", "29.09");
+  await input("layout").selectOption("xy");
+  await input("scanout").uncheck();
   await input("nearSeekMs").fill("20");
   assert.match(await page.locator("#status").textContent(), /Minimum seek/);
   await input("profile").selectOption("fast");
-  await check("4", "29.05");
+  await check("4", "28.54");
   assert(await input("nearSeekMs").isHidden());
   await input("scanout").check();
-  await check("7", "29.79");
+  await check("7", "29.53");
   await input("scanout").uncheck();
   await input("refreshHz").fill("60");
   await result.waitFor();
@@ -258,7 +268,7 @@ try {
   await input("z").fill("");
   assert(await result.isHidden());
   await page.getByRole("button", { name: "Reset example" }).click();
-  await check("6", "27.80");
+  await check("6", "27.10");
   await page.locator("#disk-settings summary").click();
   await input("tile").selectOption("256");
   await check("6", "28.74");

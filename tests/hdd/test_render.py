@@ -196,14 +196,18 @@ class SectionTests(unittest.TestCase):
 
     def test_parallel_bands_and_transfer_bound(self):
         rng = random.Random(122)
-        for count, height, views in [
-            (4, 512, ("xy",)),
-            (7, 256, ("xy",)),
-            (2, 768, tuple(AXES)),
-            (3, 384, tuple(AXES)),
+        for count, height, tile, views in [
+            (4, 512, 128, ("xy",)),
+            (7, 256, 128, ("xy",)),
+            (2, 768, 128, tuple(AXES)),
+            (3, 384, 128, tuple(AXES)),
+            (7, 246, 82, ("xy",)),
+            (11, 148, 74, ("xy",)),
+            (3, 370, 74, tuple(AXES)),
+            (5, 188, 94, tuple(AXES)),
         ]:
             layout = Layout(
-                (10000, 9613, 9827), (1, count), ("full", height), 128, views
+                (10000, 9613, 9827), (1, count), ("full", height), tile, views
             )
             index = Index(layout)
             limit = index.bounds(*((1920, 1080) if len(views) == 1 else (960, 540)))
