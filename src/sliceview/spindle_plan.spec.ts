@@ -149,4 +149,21 @@ describe("independent spindle planning", () => {
     );
     expect(() => pyramid([0, 1, 1], 256)).toThrow(/dimensions/i);
   });
+
+  it("includes both copies in drive count, space and shared controller traffic", () => {
+    const single = spindlePlan(size, three, 768, 256, fastDrives);
+    const double = spindlePlan(size, three, 768, 256, fastDrives, [3, 2], 2);
+    expect(double.recommended?.spindles).toBe(36);
+    expect(double.installed?.spindles).toBe(36);
+    expect(double.readBytes).toBe(2 * single.readBytes);
+    expect(double.packedBytes).toBe(2 * single.packedBytes);
+    expect(double.capacityFloor).toBe(2 * single.capacityFloor);
+    expect(double.controllerMs).toBe(2 * single.controllerMs);
+    expect(double.bestTime.latencyMs).toBeGreaterThanOrEqual(
+      single.bestTime.latencyMs,
+    );
+    expect(() =>
+      spindlePlan(size, three, 768, 256, fastDrives, undefined, 3),
+    ).toThrow(/copies/);
+  });
 });

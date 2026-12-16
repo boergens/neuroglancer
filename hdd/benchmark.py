@@ -120,11 +120,20 @@ async def benchmark(args):
         raise ValueError("Use a positive count and target")
     if args.reads_only and args.verify:
         raise ValueError("Pixel verification requires GPU rendering")
+    if args.refresh_hz is not None and (
+        args.reads_only or not 0 < args.refresh_hz < math.inf
+    ):
+        raise ValueError("Use a positive --refresh-hz with GPU rendering")
     if args.output and args.output.exists():
         raise FileExistsError(args.output)
     started = time.perf_counter()
     with ExitStack() as stack:
-        reader = Reader(args.folder, direct=args.direct, simulation=args.simulate)
+        reader = Reader(
+            args.folder,
+            direct=args.direct,
+            simulation=args.simulate,
+            read_from=args.read_from,
+        )
         stack.callback(reader.close)
         reader.enable_batches(args.engine)
         index = reader.index
@@ -202,6 +211,10 @@ async def benchmark(args):
             "tile": layout.tile_size,
             "grid": layout.grid,
             "stripes": layout.disks,
+            "copies": reader.copies,
+            "physical_files": len(reader.physical),
+            "read_errors": reader.stats()["read_errors"],
+            "mirror_wins_including_first": reader.stats()["mirror_wins"],
             "topology": reader.topology,
             "independent_hdds_reported": reader.independent_hdds,
             "simulation": reader.simulation,
@@ -224,13 +237,21 @@ async def benchmark(args):
         for key in ("max_backing_ms", "max_modeled_ms", "last_read_ms", "submit_ms"):
             if key in first:
                 report[key] = distribution(r[key] for r in rows)
+        if args.refresh_hz is not None:
+            interval = 1000 / args.refresh_hz
+            report["refresh_hz"] = args.refresh_hz
+            report["modeled_misses_with_refresh"] = sum(
+                t + interval >= args.target_ms for t in elapsed
+            )
         print(json.dumps(report, indent=2))
         if args.output:
             with args.output.open("x") as stream:
                 json.dump(dict(summary=report, results=rows), stream, indent=2)
         if args.require_hdd and not reader.independent_hdds:
             raise SystemExit(
-                "The OS did not report an independent rotating device per stripe with direct, unsimulated I/O."
+                "The OS did not report an independent rotating device per file with direct, unsimulated I/O."
             )
-        if args.require_target and report["misses"]:
+        if args.require_target and report.get(
+            "modeled_misses_with_refresh", report["misses"]
+        ):
             raise SystemExit(1)

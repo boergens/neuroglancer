@@ -803,6 +803,7 @@ async function getVolumeDataSource(
       simulation: verifyString(disk.simulation),
       io: verifyString(disk.io),
       devices: verifyPositiveInt(disk.devices),
+      copies: disk.copies === 2 ? 2 : 1,
       topology: verifyOptionalObjectProperty(disk, "topology", (raw) => {
         const t = verifyObject(raw);
         return {

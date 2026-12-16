@@ -110,9 +110,27 @@ The default layout is `--views xy,xz,yz --grid 4x3`. Omitting `--drives` puts al
 
 All inputs must have one uint8 channel. Specify the isotropic spacing with `--voxel-nm`. The packer does not infer physical spacing or resample anisotropic inputs. The format supports up to 2²⁴ voxels per dimension. File descriptors, memory and per-drive space impose additional practical limits.
 
-Use independent drives behind an HBA in JBOD mode. Grid columns vary fastest, then rows, then planes in `--views` order. Fine-grained RAID striping can make multiple logical stripes compete for every physical head. This layout provides **no redundancy**. Keep a separate source or backup. On Linux, the viewer checks the filesystem devices and follows partitions and software RAID or device-mapper dependencies in sysfs. Shared drives and SSDs trigger warnings. A controller, virtual machine or remote filesystem can hide the real topology. Check the drive mapping physically.
+Use independent drives behind an HBA in JBOD mode. Grid columns vary fastest, then rows, then planes in `--views` order. Fine-grained RAID striping can make multiple logical stripes compete for every physical head. The default layout provides **no redundancy**. Keep a separate source or backup. On Linux, the viewer checks the filesystem devices and follows partitions and software RAID or device-mapper dependencies in sysfs. Shared drives and SSDs trigger warnings. A controller, virtual machine or remote filesystem can hide the real topology. Check the drive mapping physically.
 
 Each drive has one preallocated pack file. A small manifest maps stripes to paths. Address calculation uses volume geometry and scales, with no per-tile index read. Working memory during conversion scales with block volume, typically a few GiB at a side of 1024. The packer writes the first two levels together so it can downsample full-resolution data while it is still in memory. Later levels read the preceding scale from the packed files. Coarser levels average each 2 × 2 × 2 group, replicate odd edges and round to nearest. Interruptions can be resumed by repeating the pack command with `--resume`. Checkpoints flush all drives before recording progress. Paths and file stamps catch some changes to the source. They cannot detect every modification inside a directory tree.
+
+### Optional mirrored reads
+
+For protection against an occasional slow drive, put a second copy of each stripe on a different physical drive. The reader requests the same block from both and uses the first successful response. A slow read can finish in the background while the other drive handles the next jump. This costs **twice the spindles and space** and can double controller traffic. The estimate budgets for both reads and keeps the same seek allowance. Both copies could be slow.
+
+Choose **Copies per stripe** in the display comparison or add `--mirrored` to the Node planner. For three 960 × 540 panels on the 10,000³ volume with 768-side blocks, the mirrored plan uses 36 drives and 6.86 TB. Each position in the second list corresponds to the same position in the first.
+
+```bash
+node hdd/plan.mjs --size 10000x10000x10000 --views xy,xz,yz --panel 960x540 --block 768 --mirrored
+python -m hdd pack /data/volume.npy /data/mirrored \
+  --views xy,xz,yz --block 768 --tile 256 --grid 3x2 \
+  --drives /mnt/disk{01..18} --mirror-drives /mnt/disk{19..36}
+python -m hdd serve /data/mirrored --direct --native
+```
+
+Both sets are checked at startup. If a file is offline, pass `--read-from primary` or `--read-from mirror` to `serve` or `benchmark` to use the intact set. Racing both sets uses per-drive threads. A read error is logged and the surviving response can still be displayed. The timing dialog counts reads served by the second copy and errors observed during the test. An error on an unfinished read may arrive later. If both reads fail, the operation fails. This is an immutable copy made at pack time, with no automatic rebuild or protection against silent data corruption.
+
+In a 500-jump XY test (3072 × 2304 × 128, 5 × 3 grid, 768-side blocks, one NVMe device and simulated 7,200 RPM delays), GPU completion missed 30 ms on 79 jumps with one copy and 34 with two. With simulated 15,000 RPM delays the counts were zero and one. The single-copy runs used Linux AIO. The mirrored runs used threads. These results do not establish a reliable timing advantage. I would start with a single copy and measure the actual drives.
 
 ## Measurements
 
@@ -140,11 +158,12 @@ Use `--max-reads` to stress the peak number of visible blocks at each zoom. The 
 
 On 64-bit Linux with `libaio` installed and `--direct`, the renderer can submit all independent reads together. It falls back to per-drive threads if the library is unavailable or one drive needs multiple reads. Choose `--engine aio` to require the library or `--engine threads` to test the portable path. `--verify` samples the rendered image against the bytes read after each timed frame.
 
-On an actual array, omit `--simulate`. Both the native and browser benchmarks accept `--require-hdd` to fail unless the OS reports one independent rotating device per stripe with direct reads and no simulation. Add `--require-target --target-ms 30` to fail on any measured miss. For example, on a three-plane pack use
+On an actual array, omit `--simulate`. Both the native and browser benchmarks accept `--require-hdd` to fail unless the OS reports one independent rotating device per pack file with direct reads and no simulation. Add `--require-target --target-ms 30` to fail on any measured miss. With `--refresh-hz 240`, the test also reports and checks misses after adding one modeled 4.17 ms display interval. Replace 240 with the actual refresh rate. For example, on a three-plane pack use
 
 ```sh
 python -m hdd benchmark /data/volume-hdd --direct --require-hdd --require-target \
-  --views xy,xz,yz --screen 1920x1080 --count 1000 --verify --output build/hardware.json
+  --views xy,xz,yz --screen 1920x1080 --count 1000 --verify --refresh-hz 240 \
+  --output build/hardware.json
 ```
 
 These tests used one **NVMe** device with Linux direct I/O, a simulated service floor per logical drive, an NVIDIA L4, seed 518 and a 1920 × 1080 offscreen target. Each three-view run used the same synthetic 2304³ volume. The 18-drive layout used 768-side blocks with 256-side tiles. The 12-drive layout used 1408-side blocks with 128-side tiles. Both layouts read the same positions in the mixed test. At peak load each layout used its own worst-aligned positions.

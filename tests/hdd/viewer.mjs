@@ -42,7 +42,7 @@ try {
   await widget.click();
   assert(await plan.isVisible());
   console.log(await plan.locator("article").textContent());
-  const profile = plan.locator("select");
+  const profile = plan.locator("select").first();
   const inputs = plan.locator("input");
   await plan.getByRole("button", { name: "Measure browser Hz" }).click();
   await page.waitForFunction(
@@ -70,6 +70,17 @@ try {
   );
   await comparison.getByRole("button", { name: "768²" }).click();
   assert.match(await comparison.locator("code").textContent(), /--block 768 /);
+  const copies = comparison.getByLabel("Copies per stripe");
+  await copies.selectOption("1");
+  const drives = () => comparison.locator("tr.chosen td").nth(3).textContent();
+  const single = Number(await drives());
+  await copies.selectOption("2");
+  assert.equal(Number(await drives()), single * 2);
+  assert.match(
+    await comparison.locator("code").textContent(),
+    /--mirror-drives/,
+  );
+  await copies.selectOption("0");
   await comparison.locator("input").nth(1).fill("-1");
   assert.match(await comparison.locator("small").textContent(), /dimensions/);
   await comparison.getByRole("button", { name: "Use this screen" }).click();
@@ -108,6 +119,11 @@ try {
   console.log(report);
   assert.match(report, /jumps with reads/);
   assert.match(report, /0 partial first frames/);
+  assert.match(report, /240 Hz interval/);
+  if (
+    (await plan.locator("article").textContent()).includes("mirrored stripes")
+  )
+    assert.match(report, /The second copy served \d+ of \d+ reads/);
   assert.deepEqual(await camera(), original);
   if (screenshot) await page.screenshot({ path: screenshot });
   const use = plan.locator(".measure button").nth(1);

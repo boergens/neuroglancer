@@ -97,6 +97,8 @@ export function pyramid(size: Size, tile: number) {
   return levels;
 }
 
+export class BatchLimitError extends Error {}
+
 export function spindlePlan(
   size: Size,
   panels: PanelSize[],
@@ -104,7 +106,10 @@ export function spindlePlan(
   tile: number,
   hardware: Hardware,
   installed?: Grid,
+  copies = 1,
 ) {
+  if (copies !== 1 && copies !== 2)
+    throw new Error("Use one or two copies per stripe.");
   if (
     !panels.length ||
     !Object.values(hardware).every((x) => Number.isFinite(x) && x > 0)
@@ -172,7 +177,7 @@ export function spindlePlan(
   const tileCount = loads.reduce((s, p) => s + p.tiles, 0);
   const batchLimit = Math.min(2048, Math.floor((128 << 20) / tile ** 2));
   if (tileCount > batchLimit) {
-    throw new Error(
+    throw new BatchLimitError(
       "This viewport can exceed the local batch limit of " +
         batchLimit +
         " tiles. Reduce the panel size or use larger tiles.",
@@ -180,19 +185,23 @@ export function spindlePlan(
   }
   const blockCount = loads.reduce((s, p) => s + p.x * p.y, 0);
   const maxReadBytes = Math.max(...loads.map((p) => p.bytes));
-  const readBytes = loads.reduce((s, p) => s + p.x * p.y * p.bytes, 0);
+  // Budget the full transfer from each copy. The earlier completion can
+  // shorten a wait but cannot improve the worst-case seek bound.
+  const readBytes = copies * loads.reduce((s, p) => s + p.x * p.y * p.bytes, 0);
   const controllerMs = readBytes / (hw.controllerGB * 1e6);
-  const packedBytes = views.reduce(
-    (s, p) => s + largestStripeBytes(sizes, p, side, [1, 1]) - 4096,
-    0,
-  );
+  const packedBytes =
+    copies *
+    views.reduce(
+      (s, p) => s + largestStripeBytes(sizes, p, side, [1, 1]) - 4096,
+      0,
+    );
   const oneRound: Grid = [
     Math.max(...loads.map((p) => p.x)),
     Math.max(...loads.map((p) => p.y)),
   ];
   function evaluate(grid: Grid) {
     const [nx, ny] = grid;
-    const spindles = nx * ny * views.length;
+    const spindles = nx * ny * views.length * copies;
     const maxBytes = Math.max(
       ...views.map((p) => largestStripeBytes(sizes, p, side, grid)),
     );
@@ -221,7 +230,7 @@ export function spindlePlan(
   const bestTime = evaluate(oneRound);
   let recommended: ReturnType<typeof evaluate> | undefined;
   for (let x = 1; x <= 64; ++x) {
-    if (recommended && x * views.length > recommended.spindles) break;
+    if (recommended && x * views.length * copies > recommended.spindles) break;
     let lo = 1,
       hi = 65;
     while (lo < hi) {
@@ -254,8 +263,10 @@ export function spindlePlan(
     bestTime,
     installed: installed && evaluate(installed),
     levels: sizes.length,
-    capacityFloor: Math.ceil(packedBytes / (hw.driveTB * 1e12)),
+    capacityFloor:
+      copies * Math.ceil(packedBytes / copies / (hw.driveTB * 1e12)),
     views,
+    copies,
     blockCount,
     maxReadBytes,
     readBytes,

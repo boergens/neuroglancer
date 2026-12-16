@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { Hardware, PanelSize, Size } from "#src/sliceview/spindle_plan.js";
-import { spindlePlan } from "#src/sliceview/spindle_plan.js";
+import { BatchLimitError, spindlePlan } from "#src/sliceview/spindle_plan.js";
 
 interface Scenario {
   size: Size;
   panels: PanelSize[];
   tile: number;
+  copies: number;
   side: number;
   hardware: Hardware;
 }
@@ -28,6 +29,13 @@ export class SpindleComparison {
         <label>Height (px)<input type="number" min="1" step="1"></label>
         <button type="button">Use this screen</button>
       </div>
+      <label>Copies per stripe
+        <select>
+          <option value="0">Same as current plan</option>
+          <option value="1">Single drive</option>
+          <option value="2">Two drives, read both</option>
+        </select>
+      </label>
       <small></small>
       <table>
         <thead><tr><th>Block</th><th>Tile</th><th>Grid/view</th><th>Spindles</th><th>Modeled time</th></tr></thead>
@@ -55,6 +63,8 @@ export class SpindleComparison {
     const { scenario, element } = this;
     if (!element.open || !scenario) return;
     const { size, panels, tile, side, hardware } = scenario;
+    const copies =
+      Number(element.querySelector("select")!.value) || scenario.copies;
     const message = element.querySelector("small")!;
     const table = element.querySelector("table")!;
     const body = element.querySelector("tbody")!;
@@ -83,7 +93,9 @@ export class SpindleComparison {
       w +
       " × " +
       h +
-      " px per panel, default resolution. Select a block for its packer options.";
+      " px per panel, default resolution. " +
+      (copies === 2 ? "Each grid slot has two drives. " : "") +
+      "Select a block for its packer options.";
     try {
       // Taller blocks with smaller tiles can serve a short viewport in a
       // single band of rows. Each option is an independent repacking plan.
@@ -101,6 +113,7 @@ export class SpindleComparison {
         ([a], [b]) => b - a,
       )) {
         let grid;
+        let reason = "No supported grid fits";
         try {
           grid = spindlePlan(
             size,
@@ -108,11 +121,13 @@ export class SpindleComparison {
             block,
             browserTile,
             hardware,
+            undefined,
+            copies,
           ).recommended;
         } catch (error) {
           // A small tile may exceed the batch limit on a high-DPI screen.
-          if (browserTile < tile) continue;
-          throw error;
+          if (!(error instanceof BatchLimitError)) throw error;
+          reason = "Too many tiles per jump";
         }
         const tr = body.insertRow();
         if (!grid) {
@@ -120,7 +135,7 @@ export class SpindleComparison {
           tr.insertCell().textContent = browserTile + "²";
           const msg = tr.insertCell();
           msg.colSpan = 3;
-          msg.textContent = "No supported grid fits";
+          msg.textContent = reason;
           continue;
         }
         const button = document.createElement("button");
@@ -137,7 +152,8 @@ export class SpindleComparison {
             " --block " +
             block +
             " --tile " +
-            browserTile;
+            browserTile +
+            (copies === 2 ? "  (add --drives and --mirror-drives)" : "");
         };
         button.onclick = choose;
         tr.insertCell().append(button);

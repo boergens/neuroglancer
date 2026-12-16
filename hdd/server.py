@@ -83,6 +83,7 @@ class Info(LocalOnly, tornado.web.RequestHandler):
                 "io": "direct" if self.reader.direct else "buffered",
                 "simulation": self.reader.simulation,
                 "devices": self.reader.devices,
+                "copies": self.reader.copies,
                 "topology": self.reader.topology,
                 "native": self.settings["native"],
                 "diskBytes": self.reader.index.lengths,
@@ -133,6 +134,7 @@ class NativeWindow(LocalOnly, tornado.web.RequestHandler):
             target_ms=target_ms,
             folder=self.settings["pack_folder"],
             direct=self.reader.direct,
+            read_from=self.reader.read_from,
             simulation=self.reader.simulation,
             fullscreen=self.settings["native"] == "fullscreen",
         )
@@ -325,7 +327,9 @@ def listen(reader: Reader, viewer_dir: Path, port=0, *, native=None):
     return server, f"http://{host}/"
 
 
-async def serve(folder, viewer_dir, port, direct, simulation, native=None):
+async def serve(
+    folder, viewer_dir, port, direct, simulation, native=None, read_from=None
+):
     if native:
         from importlib.util import find_spec
 
@@ -333,12 +337,12 @@ async def serve(folder, viewer_dir, port, direct, simulation, native=None):
             raise RuntimeError(
                 "Install hdd/requirements-native.txt to enable the local section window."
             )
-    reader = Reader(folder, direct=direct, simulation=simulation)
+    reader = Reader(folder, direct=direct, simulation=simulation, read_from=read_from)
     try:
         print("Reported storage", json.dumps(reader.topology), file=sys.stderr)
-        if reader.devices < len(reader.disks):
+        if reader.devices < len(reader.physical):
             print(
-                f"Only {reader.devices} filesystem device(s) for {len(reader.disks)} stripes. "
+                f"Only {reader.devices} filesystem device(s) for {len(reader.physical)} pack files. "
                 "Use independent drives to get parallel seeks.",
                 file=sys.stderr,
             )

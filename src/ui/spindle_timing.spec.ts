@@ -4,15 +4,24 @@ import { compareCounters, percentile } from "#src/ui/spindle_timing.js";
 
 it("distinguishes concurrent drive service from serial requests", () => {
   const before = { reads: [1, 2, 3], service_ms: [5, 7, 6] };
-  const after = { reads: [2, 4, 3], service_ms: [10, 19, 6] };
+  const after = {
+    reads: [2, 4, 3],
+    service_ms: [10, 19, 6],
+    mirror_wins: 2,
+    read_errors: 1,
+  };
   expect(compareCounters(before, after)).toEqual({
     reads: 3,
     serial: 2,
+    mirrorWins: 2,
+    readErrors: 1,
     service: 12,
   });
   expect(compareCounters(after, after)).toEqual({
     reads: 0,
     serial: 0,
+    mirrorWins: 0,
+    readErrors: 0,
     service: 0,
   });
   expect(() => compareCounters(before, { reads: [], service_ms: [] })).toThrow(

@@ -17,6 +17,7 @@ const help = `Estimate independent spindles for an 8-bit isotropic volume.
   --views xy,xz,yz         simultaneous orthogonal panels (default xy)
   --block 1024 --tile 256  physical block and browser tile sides
   --grid 4x3               also evaluate this grid per view
+  --mirrored               race two copies on separate drives
   --profile 15k|7200       select a starting profile (default 15k)
   --target-ms 30           strict latency target
   --refresh-hz 240         display refresh
@@ -59,6 +60,7 @@ function main() {
       panel: { type: "string", default: "1920x1080" },
       views: { type: "string", default: "xy" },
       grid: { type: "string" },
+      mirrored: { type: "boolean" },
       block: { type: "string", default: "1024" },
       tile: { type: "string", default: "256" },
       profile: { type: "string", default: "15k" },
@@ -90,6 +92,7 @@ function main() {
     tile,
     hardware,
     a.grid === undefined ? undefined : dimensions(a.grid, 2),
+    a.mirrored ? 2 : 1,
   );
   const { recommended: rec, installed } = plan;
   const parameters = rec && [
@@ -125,7 +128,7 @@ function main() {
       rec.spindles +
         " spindles (" +
         rec.grid.join(" × ") +
-        " per view), " +
+        (a.mirrored ? " pairs per view), " : " per view), ") +
         rec.rounds +
         " read(s) per drive at peak",
     );
@@ -137,8 +140,8 @@ function main() {
     );
     console.log(
       "Up to " +
-        plan.blockCount +
-        " reads per jump, " +
+        plan.blockCount * plan.copies +
+        " physical reads per jump, " +
         (plan.maxReadBytes / 1e6).toFixed(3) +
         " MB per read. Capacity alone needs at least " +
         plan.capacityFloor +
@@ -155,6 +158,12 @@ function main() {
         " TB on the fullest drive",
     );
     console.log("Packer options  " + parameters.join(" "));
+    if (a.mirrored)
+      console.log(
+        "Use --drives and --mirror-drives with " +
+          rec.spindles / 2 +
+          " independent directories each.",
+      );
   } else {
     console.log(
       "No supported grid meets the capacity and parallelism constraints.",

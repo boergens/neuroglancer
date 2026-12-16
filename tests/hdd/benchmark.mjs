@@ -30,6 +30,7 @@ const { values: args } = parseArgs({
     strict: { type: "boolean" },
     "mixed-edges": { type: "boolean" },
     "target-ms": { type: "string", default: "30" },
+    "refresh-hz": { type: "string" },
     "require-target": { type: "boolean" },
     "require-hdd": { type: "boolean" },
     burst: { type: "string", default: "0" },
@@ -43,10 +44,14 @@ if (!args.url || new URL(args.url).hostname !== "127.0.0.1") {
 }
 const viewport = { width: +args.width, height: +args.height };
 const targetMs = Number(args["target-ms"]);
+const refreshHz =
+  args["refresh-hz"] === undefined ? undefined : Number(args["refresh-hz"]);
 const burst = Number(args.burst);
 if (
   !Number.isFinite(targetMs) ||
   targetMs <= 0 ||
+  (refreshHz !== undefined &&
+    (!Number.isFinite(refreshHz) || refreshHz <= 0)) ||
   !Number.isSafeInteger(burst) ||
   burst < 0 ||
   burst > 1000 ||
@@ -55,7 +60,7 @@ if (
   (args.zoom !== "mixed" && (!Number.isFinite(+args.zoom) || +args.zoom <= 0))
 ) {
   throw new Error(
-    "Enter positive count, zoom and target values and a burst length from 0 to 1000.",
+    "Enter positive count, zoom, refresh and target values and a burst length from 0 to 1000.",
   );
 }
 const launchArgs = args.vulkan
@@ -295,6 +300,12 @@ function summarize(rows) {
   return {
     count: rows.length,
     misses: rows.filter((r) => r.fence >= targetMs).length,
+    modeledMissesWithRefresh:
+      refreshHz === undefined
+        ? undefined
+        : rows.filter((r) => r.fence + 1000 / refreshHz >= targetMs).length,
+    mirrorWins: rows.reduce((n, r) => n + r.mirrorWins, 0),
+    readErrors: rows.reduce((n, r) => n + r.readErrors, 0),
     blitted: rows.filter((r) => r.blitted).length,
     partialFirstFrames: rows.filter((r) => r.first.available !== r.first.needed)
       .length,
@@ -492,6 +503,8 @@ try {
       reads: delta("reads").reduce(add, 0),
       bytes: delta("bytes").reduce(add, 0),
       serial: Math.max(...delta("reads")),
+      mirrorWins: (after.mirror_wins ?? 0) - (before.mirror_wins ?? 0),
+      readErrors: (after.read_errors ?? 0) - (before.read_errors ?? 0),
       service: Math.max(...delta("service_ms")),
       modeled: after.modeled_ms && Math.max(...delta("modeled_ms")),
       backing: after.backing_ms && Math.max(...delta("backing_ms")),
@@ -534,11 +547,12 @@ try {
     !io.topology.multiDevice &&
     !io.topology.shared &&
     !io.topology.nonRotating &&
-    io.topology.rotating === io.reads.length
+    io.topology.rotating === io.reads.length * (io.copies ?? 1)
   );
   const summary = {
     viewport,
     targetMs,
+    refreshHz,
     burst,
     seed: +args.seed,
     zoom: args.zoom,
@@ -549,6 +563,8 @@ try {
       simulation: io.simulation,
       direct: io.direct,
       devices: io.devices,
+      copies: io.copies ?? 1,
+      readErrors: io.read_errors,
       topology: io.topology,
       independentHddsReported: physical,
     },
@@ -562,7 +578,10 @@ try {
   if (
     errors.length ||
     (args["require-target"] &&
-      (!summary.disk || summary.disk.misses || summary.cached?.misses)) ||
+      (!summary.disk ||
+        [summary.disk, summary.cached].some(
+          (r) => r?.modeledMissesWithRefresh ?? r?.misses,
+        ))) ||
     (args["require-hdd"] && !physical) ||
     (args.strict &&
       (!summary.disk ||

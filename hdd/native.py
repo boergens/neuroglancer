@@ -276,6 +276,7 @@ async def time_jumps(nav, renderer, overlay, size, target_ms):
             else:
                 camera = target_camera(reader.index, views, rng, i, "mixed")
             before = [d.service_ms for d in reader.disks]
+            prev = reader.stats()
             task = asyncio.create_task(
                 timed_frame(renderer, camera, target, output, overlay)
             )
@@ -284,12 +285,15 @@ async def time_jumps(nav, renderer, overlay, size, target_ms):
                 if not task.done():
                     glfw.poll_events()
             row = task.result()
+            current = reader.stats()
             samples.append(
                 dict(
                     elapsed=row["ms"],
                     service=max(d.service_ms - t for d, t in zip(reader.disks, before)),
                     serial=row["serial"],
                     reads=row["reads"],
+                    mirrorWins=current["mirror_wins"] - prev["mirror_wins"],
+                    readErrors=current["read_errors"] - prev["read_errors"],
                     partial=False,
                 )
             )
@@ -317,6 +321,13 @@ async def time_jumps(nav, renderer, overlay, size, target_ms):
         "GPU completion before display refresh and scanout",
         "Esc  Dismiss    Esc again  Return results to browser",
     ]
+    if reader.copies == 2:
+        second = sum(s["mirrorWins"] for s in samples)
+        reads = sum(s["reads"] for s in samples)
+        errors = sum(s["readErrors"] for s in samples)
+        nav.message.insert(
+            4, f"Second copy served {second}/{reads} reads. {errors} I/O errors."
+        )
     glfw.set_window_title(
         nav.window, f"{TITLE} | 48 jumps, p95 {elapsed_stats['p95']:.1f} ms"
     )
@@ -424,7 +435,10 @@ def main():
     # command-line arguments are accepted from the browser.
     config = json.load(sys.stdin)
     reader = Reader(
-        Path(config["folder"]), direct=config["direct"], simulation=config["simulation"]
+        Path(config["folder"]),
+        direct=config["direct"],
+        simulation=config["simulation"],
+        read_from=config.get("read_from"),
     )
     try:
         reader.enable_batches()

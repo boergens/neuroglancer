@@ -178,6 +178,13 @@
   font-size: 12px;
   border-collapse: collapse;
 }
+.neuroglancer-spindle-plan .comparison select {
+  display: inline-block;
+  margin: 0 6px 8px;
+}
+.neuroglancer-spindle-plan .comparison small {
+  display: block;
+}
 .neuroglancer-spindle-plan .comparison th,
 .neuroglancer-spindle-plan .comparison td {
   padding: 4px 6px;

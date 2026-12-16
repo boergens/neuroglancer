@@ -9,11 +9,15 @@ export interface Sample {
   reads: number;
   serial: number;
   partial: boolean;
+  mirrorWins?: number;
+  readErrors?: number;
 }
 
 interface Counters {
   reads: number[];
   service_ms: number[];
+  mirror_wins?: number;
+  read_errors?: number;
 }
 
 export function percentile(samples: number[], fraction: number) {
@@ -29,6 +33,8 @@ export function compareCounters(before: Counters, after: Counters) {
   return {
     reads: counts.reduce((a, b) => a + b, 0),
     serial: Math.max(...counts),
+    mirrorWins: (after.mirror_wins ?? 0) - (before.mirror_wins ?? 0),
+    readErrors: (after.read_errors ?? 0) - (before.read_errors ?? 0),
     service: Math.max(
       ...after.service_ms.map((n, i) => n - before.service_ms[i]),
     ),

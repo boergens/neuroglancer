@@ -115,6 +115,12 @@ def main():
                 help="One directory per spindle, in grid order",
             )
             p.add_argument(
+                "--mirror-drives",
+                nargs="+",
+                type=Path,
+                help="Optional second set of independent directories for racing reads",
+            )
+            p.add_argument(
                 "--resume",
                 action="store_true",
                 help="Resume an interrupted pack of the same data",
@@ -147,6 +153,11 @@ def main():
     for p in (server, bench):
         p.add_argument("folder", type=Path)
         p.add_argument(
+            "--read-from",
+            choices=("primary", "mirror"),
+            help="Read just one copy of a mirrored pack (default races both)",
+        )
+        p.add_argument(
             "--direct",
             action="store_true",
             help="Bypass the OS file cache with Linux O_DIRECT",
@@ -177,9 +188,14 @@ def main():
     )
     bench.add_argument("--target-ms", type=float, default=30)
     bench.add_argument(
+        "--refresh-hz",
+        type=float,
+        help="Include one modeled display interval in the --require-target check",
+    )
+    bench.add_argument(
         "--require-hdd",
         action="store_true",
-        help="Require unsimulated direct reads and one reported rotating device per stripe",
+        help="Require direct reads and a distinct reported HDD per file, without simulation",
     )
     bench.add_argument(
         "--output", type=Path, help="Write raw per-jump JSON to a new file"
@@ -230,6 +246,7 @@ def main():
                     args.direct,
                     args.simulate,
                     args.native,
+                    args.read_from,
                 )
             )
         except KeyboardInterrupt:
@@ -250,13 +267,15 @@ def main():
             args.voxel_nm,
         )
         index = Index(layout)
+        copies = 2 if getattr(args, "mirror_drives", None) else 1
         print(
             json.dumps(
                 {
                     "size": layout.size,
-                    "spindles": layout.disks,
+                    "spindles": layout.disks * copies,
+                    "copies": copies,
                     "levels": len(index.sizes),
-                    "total_bytes": sum(index.lengths),
+                    "total_bytes": sum(index.lengths) * copies,
                     "largest_spindle_bytes": max(index.lengths),
                     **(index.bounds(*args.panel) if args.command == "plan" else {}),
                 },
@@ -280,6 +299,7 @@ def main():
                 args.folder,
                 layout,
                 drives=args.drives,
+                mirror_drives=args.mirror_drives,
                 resume=args.resume,
                 source_id=source_id,
             )

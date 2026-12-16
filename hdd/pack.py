@@ -37,7 +37,9 @@ def load_manifest(folder: Path, name="manifest.json"):
     if not re.fullmatch("[a-f0-9]{24}", manifest["id"]):
         raise ValueError("Invalid dataset ID")
     layout = Layout(**manifest["layout"])
-    if len(manifest["files"]) != layout.disks:
+    if len(manifest["files"]) != layout.disks or (
+        "mirrors" in manifest and len(manifest["mirrors"]) != layout.disks
+    ):
         raise ValueError("Incorrect spindle count")
     return manifest, Index(layout)
 
@@ -83,6 +85,11 @@ def transfer_cube(
     assert (width, height) == (block.width, block.height)
     f = files[block.disk]
     f.seek(block.offset)
+    outputs = [f]
+    if write and len(files) == 2 * layout.disks:
+        other = files[block.disk + layout.disks]
+        other.seek(block.offset)
+        outputs.append(other)
     rows = max(1, SLAB_BYTES // block.stride)
     for start in range(0, depth, rows):
         slab = planes[start : start + rows]
@@ -106,8 +113,10 @@ def transfer_cube(
                     tile[:] = voxels
                 else:
                     voxels[:] = tile
-        if write and f.write(data) != data.nbytes:
-            raise OSError(f"Short write to {f.name}")
+        if write:
+            for output in outputs:
+                if output.write(data) != data.nbytes:
+                    raise OSError(f"Short write to {output.name}")
 
 
 def cube_shape(size, origin, s):
@@ -269,6 +278,7 @@ def pack(
     layout: Layout,
     *,
     drives: list[Path] | None = None,
+    mirror_drives: list[Path] | None = None,
     resume=False,
     source_id=None,
     checkpoint_bytes=8 << 30,
@@ -278,11 +288,20 @@ def pack(
         raise ValueError("Expected a uint8 array with the specified ZYX shape")
     with writer_lock(folder):
         return _pack(
-            source, folder, layout, drives, resume, source_id, checkpoint_bytes
+            source,
+            folder,
+            layout,
+            drives,
+            mirror_drives,
+            resume,
+            source_id,
+            checkpoint_bytes,
         )
 
 
-def _pack(source, folder, layout, drives, resume, source_id, checkpoint_bytes):
+def _pack(
+    source, folder, layout, drives, mirror_drives, resume, source_id, checkpoint_bytes
+):
     index = Index(layout)
     partial = folder / "partial.json"
     complete = folder / "manifest.json"
@@ -292,15 +311,19 @@ def _pack(source, folder, layout, drives, resume, source_id, checkpoint_bytes):
         manifest, _ = load_manifest(folder, partial.name)
         if manifest.get("source_id") != source_id:
             raise ValueError("Cannot resume with a different or modified source")
-        if drives is not None and [p.resolve(strict=True) for p in drives] != [
-            (folder / name).resolve().parent for name in manifest["files"]
-        ]:
-            raise ValueError("Cannot change drive order when resuming")
+        for key, directories in (("files", drives), ("mirrors", mirror_drives)):
+            if directories is not None and [
+                p.resolve(strict=True) for p in directories
+            ] != [(folder / name).resolve().parent for name in manifest.get(key, [])]:
+                raise ValueError("Cannot change drive order when resuming")
         if manifest["layout"] != json.loads(json.dumps(asdict(layout))):
             raise ValueError("Cannot change the layout of an interrupted run")
     else:
-        if drives is not None and len(drives) != layout.disks:
-            raise ValueError(f"Expected {layout.disks} independent mount directories")
+        for directories in (drives, mirror_drives):
+            if directories is not None and len(directories) != layout.disks:
+                raise ValueError(
+                    f"Expected {layout.disks} independent mount directories per copy"
+                )
         if partial.exists():
             raise FileExistsError(
                 f"Interrupted pack. Use --resume with the same source: {folder}"
@@ -324,12 +347,22 @@ def _pack(source, folder, layout, drives, resume, source_id, checkpoint_bytes):
             "allocated": False,
             "source_id": source_id,
         }
-        check_space([folder / name for name in paths], index.lengths)
+        if mirror_drives is not None:
+            manifest["mirrors"] = [
+                str(p.resolve(strict=True) / f"ng-{dataset_id}-{i:03d}-mirror.pack")
+                for i, p in enumerate(mirror_drives)
+            ]
+        check_space(
+            [folder / name for name in paths + manifest.get("mirrors", [])],
+            index.lengths * (2 if mirror_drives else 1),
+        )
         save_manifest(partial, manifest)
 
     with ExitStack() as stack:
         files = []
-        for disk, path in enumerate(manifest["files"]):
+        paths = manifest["files"] + manifest.get("mirrors", [])
+        for i, path in enumerate(paths):
+            disk = i % layout.disks
             target = folder / path
             allocating = not manifest.get("allocated", True)
             create = allocating and not (resume and target.exists())
@@ -366,7 +399,7 @@ def _pack(source, folder, layout, drives, resume, source_id, checkpoint_bytes):
         ):
             for view in range(len(layout.views)):
                 transfer_cube(files, index, level, view, origin, cube, write=True)
-            pending += cube.nbytes * len(layout.views)
+            pending += cube.nbytes * len(layout.views) * (len(files) // layout.disks)
             del cube
             count += 1
             manifest["completed_cubes"] = count

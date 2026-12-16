@@ -451,7 +451,31 @@ export class SpindleWidget extends RefCounted {
       " per stripe. " +
       partial +
       " partial first frames. Excludes display refresh and scanout.";
-    report.textContent = prefix + summary;
+    const hz = this.inputs.get("refreshHz")!.valueAsNumber;
+    const errors = samples.reduce((n, s) => n + (s.readErrors ?? 0), 0);
+    const second = samples.reduce((n, s) => n + (s.mirrorWins ?? 0), 0);
+    const reads = samples.reduce((n, s) => n + s.reads, 0);
+    const late = cold.filter((s) => s.elapsed + 1000 / hz >= target).length;
+    report.textContent =
+      prefix +
+      summary +
+      (hz > 0
+        ? " Adding one " +
+          hz +
+          " Hz interval gives " +
+          late +
+          " modeled misses."
+        : "") +
+      (this.data[0]?.disk?.copies === 2
+        ? " The second copy served " + second + " of " + reads + " reads."
+        : "");
+    if (errors) {
+      const warning = document.createElement("strong");
+      warning.className = "warning";
+      warning.textContent =
+        " " + errors + " failed disk reads. Check the server log.";
+      report.append(warning);
+    }
     const overhead = cold.map((s) => s.elapsed - s.service);
     if (cold.length >= 10 && overhead.every((x) => x >= 0)) {
       this.budget = Math.ceil(percentile(overhead, 0.95) * 10) / 10;
@@ -503,9 +527,10 @@ export class SpindleWidget extends RefCounted {
         continue;
       }
       const side = disk?.blockSize ?? 1024;
+      const copies = disk?.copies ?? 1;
       let plan: ReturnType<typeof spindlePlan>;
       try {
-        plan = spindlePlan(size, panels, side, tile, hw, disk?.grid);
+        plan = spindlePlan(size, panels, side, tile, hw, disk?.grid, copies);
       } catch (e) {
         line("p", (e as Error).message);
         warning = true;
@@ -513,7 +538,14 @@ export class SpindleWidget extends RefCounted {
       }
       const { recommended: rec, bestTime } = plan;
       if (data.length === 1)
-        this.comparison.update({ size, panels, tile, side, hardware: hw });
+        this.comparison.update({
+          size,
+          panels,
+          tile,
+          side,
+          hardware: hw,
+          copies,
+        });
       if (
         disk &&
         data.length === 1 &&
@@ -553,7 +585,15 @@ export class SpindleWidget extends RefCounted {
         );
         for (const smaller of [1024, 768, 512, 256]) {
           if (smaller >= side || smaller % tile !== 0) continue;
-          const alt = spindlePlan(size, panels, smaller, tile, hw).recommended;
+          const alt = spindlePlan(
+            size,
+            panels,
+            smaller,
+            tile,
+            hw,
+            undefined,
+            copies,
+          ).recommended;
           if (!alt?.onTime) continue;
           line(
             "p",
@@ -581,7 +621,9 @@ export class SpindleWidget extends RefCounted {
       line(
         "p",
         rec.grid.join(" × ") +
-          " drives per view, up to " +
+          (copies === 2
+            ? " drive pairs per view, up to "
+            : " drives per view, up to ") +
           rec.rounds +
           " read" +
           (rec.rounds === 1 ? "" : "s") +
@@ -594,8 +636,8 @@ export class SpindleWidget extends RefCounted {
       line(
         "small",
         "Up to " +
-          plan.blockCount +
-          " reads per jump, " +
+          plan.blockCount * copies +
+          " physical reads per jump, " +
           bytes(plan.maxReadBytes) +
           " per read. Space alone requires at least " +
           plan.capacityFloor +
@@ -627,12 +669,14 @@ export class SpindleWidget extends RefCounted {
           " --tile " +
           tile +
           " --views " +
-          plan.views.join(","),
+          plan.views.join(",") +
+          (copies === 2 ? "  (add --drives and --mirror-drives)" : ""),
       );
       if (disk) {
         const missing = panels.some((p) => !disk.views.includes(p.plane));
         const topology = disk.topology;
-        const shared = disk.devices < disk.diskBytes.length || topology?.shared;
+        const shared =
+          disk.devices < disk.diskBytes.length * copies || topology?.shared;
         const backing = topology
           ? " The OS reports " +
             topology.rotating +
@@ -651,13 +695,16 @@ export class SpindleWidget extends RefCounted {
           disk.grid.join(" × ") +
           " per view, " +
           disk.diskBytes.length +
-          " stripes on " +
+          (copies === 2 ? " mirrored stripes on " : " stripes on ") +
           disk.devices +
           " filesystem device" +
           (disk.devices === 1 ? "" : "s") +
           " with " +
           disk.io +
           " I/O." +
+          (copies === 2
+            ? " Both copies are read. The first successful read wins."
+            : "") +
           backing +
           (disk.simulation !== "none"
             ? " Simulating " + disk.simulation + " drives."

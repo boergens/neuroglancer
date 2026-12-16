@@ -18,6 +18,7 @@ export interface DiskLayout {
   simulation: string;
   io: string;
   devices: number;
+  copies: number;
   topology?: {
     rotating: number;
     nonRotating: number;

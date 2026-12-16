@@ -2,6 +2,7 @@
 """One queue per independent drive. Combine tiles in the same physical block."""
 
 import asyncio
+import logging
 import math
 import mmap
 import os
@@ -38,6 +39,8 @@ PROFILES = {
     "7200": Profile(7200, 1, 18, 108, 270),
 }
 
+LOG = logging.getLogger(__name__)
+
 
 class Spindle:
     def __init__(self, path, size, disk, resources, direct, simulation, max_read):
@@ -66,6 +69,7 @@ class Spindle:
         self.worst = simulation.endswith("-worst")
         self.profile = PROFILES.get(simulation.removesuffix("-worst"))
         self.reads = self.bytes = 0
+        self.failures = 0
         self.service_ms = self.modeled_ms = self.backing_ms = 0.0
         if direct:
             # Fail at startup for filesystems without aligned direct reads.
@@ -110,7 +114,12 @@ class Spindle:
 
     def read(self, offset: int, count: int):
         start = time.perf_counter()
-        data = self.read_at(offset, count)
+        try:
+            data = self.read_at(offset, count)
+        except OSError:
+            self.failures += 1
+            LOG.exception("Read failed on physical drive %d", self.disk)
+            raise
         self.backing_ms += (time.perf_counter() - start) * 1000
         # Never deliver before both the modeled service and backing read finish.
         remaining = self.modeled_time(offset, count) - (time.perf_counter() - start)
@@ -118,6 +127,77 @@ class Spindle:
             time.sleep(remaining)
         self.record(start, count)
         return data
+
+    def submit(self, loop, offset, count):
+        return loop.run_in_executor(self.pool, self.read, offset, count)
+
+    def timed_read(self, offset, count):
+        before = self.backing_ms, self.modeled_ms, self.service_ms
+        data = self.read(offset, count)
+        return (
+            time.perf_counter(),
+            data,
+            self.backing_ms - before[0],
+            self.modeled_ms - before[1],
+            self.service_ms - before[2],
+        )
+
+
+class MirroredStripe:
+    """Use the first successful completion from two independently queued drives."""
+
+    def __init__(self, primary, mirror):
+        self.drives = (primary, mirror)
+        self.reads = self.bytes = 0
+        self.backing_ms = self.modeled_ms = self.service_ms = 0.0
+        self.wins = [0, 0]
+
+    def submit(self, loop, offset, count):
+        # Return an ordinary future so the same caller can wait for completions
+        # from every stripe, including reads with a slow or failing copy.
+        result = loop.create_future()
+        copies = [
+            loop.run_in_executor(d.pool, d.timed_read, offset, count)
+            for d in self.drives
+        ]
+
+        def complete(_):
+            good = []
+            errors = []
+            for i, f in enumerate(copies):
+                if not f.done() or f.cancelled():
+                    continue
+                error = f.exception()
+                if error is not None:
+                    errors.append(error)
+                else:
+                    good.append((f.result()[0], i))
+            if result.done():
+                return
+            if good:
+                _, i = min(good)
+                _, data, backing, modeled, service = copies[i].result()
+                self.wins[i] += 1
+                self.reads += 1
+                self.bytes += count
+                self.backing_ms += backing
+                self.modeled_ms += modeled
+                self.service_ms += service
+                result.set_result(data)
+            elif len(errors) == 2:
+                result.set_exception(errors[0])
+
+        def discard(_):
+            # Cancel queued work. A seek already in progress can finish safely
+            # because each physical drive owns its own buffer and serial queue.
+            for f in copies:
+                if not f.done():
+                    f.cancel()
+
+        result.add_done_callback(discard)
+        for f in copies:
+            f.add_done_callback(complete)
+        return result
 
 
 def byte_span(tiles: list[Tile]) -> tuple[int, int]:
@@ -128,7 +208,7 @@ def byte_span(tiles: list[Tile]) -> tuple[int, int]:
 
 
 class Reader:
-    def __init__(self, folder: Path, direct=False, simulation="none"):
+    def __init__(self, folder: Path, direct=False, simulation="none", read_from=None):
         manifest, self.index = load_manifest(folder)
         self.folder = folder.resolve()
         self.batch = None
@@ -138,19 +218,28 @@ class Reader:
             raise ValueError("Unknown drive profile")
         self.simulation = simulation
         self.direct = direct
-        self.disks = []
+        self.read_from = read_from
+        if read_from not in (None, "primary", "mirror"):
+            raise ValueError("Expected primary or mirror")
+        if read_from == "mirror" and not manifest.get("mirrors"):
+            raise ValueError("This pack has no mirror files")
+        paths = [] if read_from == "mirror" else manifest["files"]
+        if read_from != "primary":
+            paths = paths + manifest.get("mirrors", [])
+        physical = []
         devices = []
         with ExitStack() as stack:
-            for disk, name in enumerate(manifest["files"]):
+            for i, name in enumerate(paths):
+                disk = i % self.index.layout.disks
                 path = folder / name
                 with path.open("rb") as f:
                     check_file(f, manifest, self.index, disk)
                     devices.append(os.fstat(f.fileno()).st_dev)
-                self.disks.append(
+                physical.append(
                     Spindle(
                         path,
                         self.index.lengths[disk],
-                        disk,
+                        i,
                         stack,
                         direct,
                         simulation,
@@ -158,6 +247,14 @@ class Reader:
                     )
                 )
             self.resources = stack.pop_all()
+        self.physical = physical
+        n = self.index.layout.disks
+        self.copies = len(physical) // n
+        self.disks = (
+            [MirroredStripe(p, m) for p, m in zip(physical[:n], physical[n:])]
+            if self.copies == 2
+            else physical
+        )
         self.devices = len(set(devices))
         self.topology = topology(devices)
 
@@ -171,12 +268,16 @@ class Reader:
             and not t["multiDevice"]
             and not t["shared"]
             and t["nonRotating"] == 0
-            and t["rotating"] == len(self.disks)
+            and t["rotating"] == len(self.physical)
         )
 
     def enable_batches(self, engine="auto"):
         """The native renderer exclusively owns this reader for one frame at a time."""
         if engine == "threads":
+            return
+        if self.copies == 2:
+            if engine == "aio":
+                raise ValueError("Racing mirrors require per-drive threads")
             return
         if not self.direct:
             if engine == "aio":
@@ -209,9 +310,7 @@ class Reader:
         for region in regions:
             b = region.block
             drive = self.disks[b.disk]
-            f = loop.run_in_executor(
-                drive.pool, drive.read, b.offset + region.start, region.count
-            )
+            f = drive.submit(loop, b.offset + region.start, region.count)
             futures[f] = region
         try:
             while futures:
@@ -222,7 +321,12 @@ class Reader:
                     yield futures.pop(future), future.result()
         finally:
             for future in futures:
-                future.cancel()
+                # Several drives can fail in the same event-loop iteration.
+                # Propagate the first error and retrieve the rest as well.
+                if future.done() and not future.cancelled():
+                    future.exception()
+                else:
+                    future.cancel()
 
     def close(self):
         self.resources.close()
@@ -230,8 +334,8 @@ class Reader:
     async def read(self, block: Block, tiles: list[Tile]):
         start, count = byte_span(tiles)
         disk = self.disks[block.disk]
-        data = await asyncio.get_running_loop().run_in_executor(
-            disk.pool, disk.read, block.offset + start, count
+        data = await disk.submit(
+            asyncio.get_running_loop(), block.offset + start, count
         )
         view = memoryview(data)
         return [view[t.start - start : t.start - start + t.length] for t in tiles]
@@ -242,6 +346,11 @@ class Reader:
             "direct": self.direct,
             "devices": self.devices,
             "topology": self.topology,
+            "copies": self.copies,
+            "mirror_wins": sum(d.wins[1] for d in self.disks)
+            if self.copies == 2
+            else 0,
+            "read_errors": sum(d.failures for d in self.physical),
             "reads": [d.reads for d in self.disks],
             "bytes": [d.bytes for d in self.disks],
             "service_ms": [d.service_ms for d in self.disks],
