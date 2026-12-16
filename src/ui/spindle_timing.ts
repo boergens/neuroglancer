@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import type {
-  Hardware,
-  PanelSize,
-  Plane,
-  Size,
-} from "#src/sliceview/spindle_plan.js";
-import {
-  blockOptions,
-  compareBlockOptions,
-} from "#src/sliceview/spindle_plan.js";
+import type { PanelSize, Plane, Size } from "#src/sliceview/spindle_plan.js";
 import type { Viewer } from "#src/viewer.js";
 
 export interface Sample {
@@ -59,26 +50,6 @@ export function nativePanels(
     return [panel(views[0], x, h), panel(views[1], w - x, h)];
   const y = Math.floor(h / 2);
   return [panel("xy", x, y), panel("xz", w - x, y), panel("yz", w - x, h - y)];
-}
-
-/** Hold the observed viewer cost fixed while varying the disk layout. */
-export function measuredBandPlan(
-  size: Size,
-  panels: PanelSize[],
-  hardware: Hardware,
-  copies: number,
-  softwareMs: number,
-) {
-  return compareBlockOptions(
-    blockOptions(
-      size,
-      panels,
-      { ...hardware, softwareMs },
-      copies,
-      [256, 128],
-      true,
-    ),
-  )[0];
 }
 
 export function compareCounters(before: Counters, after: Counters) {

@@ -239,11 +239,21 @@ while True:
       /[1-9]\d?\/48 jumps read directly into OpenGL buffers/,
     );
   assert.match(report, /0 partial first frames/);
+  const waitForSearch = () =>
+    plan
+      .locator('.calibration [aria-busy="true"]')
+      .waitFor({ state: "detached" });
   await plan.getByLabel("Target (ms)").fill("1");
+  await waitForSearch();
   const tightened = await plan.locator("[role=status]").textContent();
   assert.match(tightened, /48 missed 1 ms/);
-  assert.match(tightened, /none of the tested band layouts meets the target/);
+  assert.match(tightened, /none of the tested layouts meets the target/);
   await plan.getByLabel("Target (ms)").fill("1000");
+  await waitForSearch();
+  assert.match(
+    await plan.locator(".calibration").textContent(),
+    /4690 layouts/,
+  );
   assert.match(await plan.locator("[role=status]").textContent(), /--grid/);
   const apply = plan.getByRole("button", { name: /Use .* viewer budget/ });
   const budget = plan.getByLabel("Viewer budget (ms)");

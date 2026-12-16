@@ -37,11 +37,11 @@ The **T** tests show GPU completion and a separate estimate including the refres
 
 If you have spare RAM, try `python -m hdd serve demo --native --overview-mib 512`. The local window preloads whole coarse levels up to that budget. The **HDD** dialog shows which levels fit. The **T** tests always read from storage. Use **L** to include interactive jumps served from RAM.
 
-On Linux with `libaio` and a compatible OpenGL 4.4 driver, also try `python -m hdd serve demo --native --direct --mapped`. This sends direct reads into OpenGL buffers. Compare both modes using **Shift+T**. After returning to the browser, **HDD** shows the measured drive estimate for the screen and panels you tested. Use **Slowest measured** to include every observed viewer delay in the estimate or select **95th percentile**. Change the target and refresh rate to recount misses.
+On Linux with `libaio` and a compatible OpenGL 4.4 driver, also try `python -m hdd serve demo --native --direct --mapped`. This sends direct reads into OpenGL buffers. Compare both modes using **Shift+T**. After returning to the browser, **HDD** shows the measured drive estimate for the screen and panels you tested. Use **Slowest measured** to include every observed viewer delay in the estimate or select **95th percentile**. Change the target and refresh rate to recount misses. The viewer searches 4,690 layouts for the exact panels you timed. Set **Limit reads per jump** or **Available drives** in **Compare block sizes** to constrain the result.
 
 ## Plan your installation
 
-For a 10,000³ volume (1 TB raw), one 1920 × 1080 display and a 240 Hz refresh rate, start testing seven independent 15,000 RPM drives for XY or nine for three orthogonal panels. The demo stores all nine files on one filesystem so you can try it before assigning drives.
+For a 10,000³ volume (1 TB raw), one 1920 × 1080 display and a 240 Hz refresh rate, start testing seven independent 15,000 RPM drives for XY or nine for three orthogonal panels. That estimate reserves 7 ms for the viewer. With 12 ms and dedicated short seeks, try nine or fifteen respectively. See [array examples](hdd/array-examples.md) for measurements and assumptions. The demo stores all nine files on one filesystem so you can try it before assigning drives.
 
 The calculator, **HDD** dialog and terminal planner reserve 8.33 ms at 240 Hz. Half covers the wait for refresh and half allows the scan to reach the bottom of the screen. To count only the wait, uncheck **Add one interval for scanout** or pass `--refresh-only` to the planner. In **latency.html** select **Wait + scanout** and enter your display rate to check saved measurements against the larger allowance.
 

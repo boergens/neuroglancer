@@ -313,6 +313,9 @@ try {
     null,
     { timeout: 60000 },
   );
+  const searching = plan.locator('.calibration [aria-busy="true"]');
+  const waitForSearch = () => searching.waitFor({ state: "detached" });
+  await waitForSearch();
   const report = await plan.locator('[role="status"]').textContent();
   console.log(report);
   assert.match(report, /jumps with reads/);
@@ -324,6 +327,7 @@ try {
     /two 240 Hz intervals for refresh and scanout/,
   );
   await scanout.uncheck();
+  await waitForSearch();
   assert.equal(await plan.locator('[role="status"]').textContent(), report);
   if (
     (await plan.locator("article").textContent()).includes("mirrored stripes")
@@ -354,6 +358,39 @@ try {
     await metric.selectOption("max");
     await use.click();
     assert.equal(Number(await inputs.nth(6).inputValue()), max);
+    // Replacing the search while it is running must leave only the result for
+    // the latest inputs. Constraints also apply to the tested panel geometry.
+    const target = plan.getByLabel("Target (ms)");
+    const saved = await target.inputValue();
+    await target.fill("1000");
+    await summary.click();
+    await bays.fill("1");
+    await waitForSearch();
+    const estimate = plan.locator(".calibration");
+    assert.match(await estimate.textContent(), /no tested layout fits/);
+    await bays.fill("24");
+    await limit.fill("1");
+    await waitForSearch();
+    assert.match(await estimate.textContent(), /no tested layout fits/);
+    await limit.fill("");
+    await target.fill("1");
+    await target.fill("1000");
+    await waitForSearch();
+    assert.match(
+      await estimate.textContent(),
+      /fastest layout found among 4690 layouts/,
+    );
+    assert.match(await estimate.textContent(), /--grid/);
+    await bays.fill("");
+    await waitForSearch();
+    assert.match(
+      await estimate.textContent(),
+      /smallest array found among 4690 layouts/,
+    );
+    await summary.click();
+    await target.fill(saved);
+    await waitForSearch();
+    assert.equal(await plan.locator('[role="status"]').textContent(), report);
   }
   await page.keyboard.press("Escape");
   assert.equal(await plan.isVisible(), false);

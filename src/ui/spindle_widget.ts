@@ -29,13 +29,9 @@ import { SliceViewVolumeRenderLayer } from "#src/sliceview/volume/renderlayer.js
 import { SpindleComparison } from "#src/ui/spindle_comparison.js";
 import { SectionJump } from "#src/ui/spindle_jump.js";
 import { DriveProbeInput } from "#src/ui/spindle_probe_input.js";
+import { SpindleSearch } from "#src/ui/spindle_search.js";
 import type { Sample } from "#src/ui/spindle_timing.js";
-import {
-  measuredBandPlan,
-  nativePanels,
-  percentile,
-  runJumps,
-} from "#src/ui/spindle_timing.js";
+import { nativePanels, percentile, runJumps } from "#src/ui/spindle_timing.js";
 import { DataType } from "#src/util/data_type.js";
 import { RefCounted } from "#src/util/disposable.js";
 import { mat4 } from "#src/util/geom.js";
@@ -258,6 +254,7 @@ export class SpindleWidget extends RefCounted {
   };
   private levels = 0;
   private comparison = new SpindleComparison();
+  private measuredSearch = new SpindleSearch();
   private userProfile = false;
 
   constructor(private viewer: Viewer) {
@@ -282,6 +279,14 @@ export class SpindleWidget extends RefCounted {
       <footer>Estimates cover all zooms for isotropic 8-bit images in the current orthogonal panels. Each drive starts idle. The default allows one interval to wait for refresh and one to scan to the bottom of the screen. Input delay, queueing, retries and pixel response can add time.</footer>`;
     dialog.querySelector("section")!.append(output);
     dialog.querySelector("footer")!.before(this.comparison.element);
+    this.registerEventListener(this.comparison.element, "input", (e) => {
+      if (
+        e.target instanceof HTMLInputElement &&
+        e.target.closest(".read-limit")
+      ) {
+        this.refreshMeasurement();
+      }
+    });
     output.setAttribute("aria-live", "polite");
     const { benchmark, test, report, apply, present, calibration, statistic } =
       this;
@@ -426,6 +431,8 @@ export class SpindleWidget extends RefCounted {
     });
     this.registerDisposer(() => {
       this.controller?.abort();
+      this.measuredSearch.cancel();
+      this.comparison.update();
       dialog.remove();
     });
     this.registerDisposer(
@@ -441,6 +448,7 @@ export class SpindleWidget extends RefCounted {
         if (signature === this.signature) return;
         this.signature = signature;
         this.controller?.abort();
+        this.measuredSearch.cancel();
         this.measurement = undefined;
         this.calibration.hidden = true;
         this.report.textContent = "";
@@ -482,6 +490,7 @@ export class SpindleWidget extends RefCounted {
     const volume = this.data[0];
     if (!volume?.disk?.native || this.controller) return;
     const { disk } = volume;
+    this.measuredSearch.cancel();
     this.measurement = undefined;
     this.calibration.hidden = true;
     const position = Array.from(viewer.position.value);
@@ -577,6 +586,7 @@ export class SpindleWidget extends RefCounted {
     const progress = (n: number) =>
       (test.textContent = "Stop · " + n + " / 48");
     progress(0);
+    this.measuredSearch.cancel();
     this.measurement = undefined;
     this.calibration.hidden = true;
     report.textContent =
@@ -609,6 +619,7 @@ export class SpindleWidget extends RefCounted {
     prefix = "Browser. ",
     panels = this.data[0].panels,
   ) {
+    this.measuredSearch.cancel();
     this.measurement = { samples, prefix, panels };
     const { report, apply, calibration, statistic } = this;
     calibration.hidden = true;
@@ -721,57 +732,106 @@ export class SpindleWidget extends RefCounted {
         "Use the measured " +
         (slowest ? "maximum" : "95th percentile") +
         " of GPU completion time minus the busiest drive's service time";
-      const { size, disk } = this.data[0];
       const note = document.createElement("p");
       note.className = "calibration";
-      report.append(note);
-      try {
-        const option = measuredBandPlan(
-          size,
-          panels,
-          this.hardware(),
-          disk?.copies ?? 1,
-          this.budget,
-        );
-        note.textContent =
-          "For the tested panels at " +
-          this.budget.toFixed(1) +
-          (slowest ? " ms maximum viewer time, " : " ms viewer p95, ") +
-          "using 128 or 256 pixel columns, " +
-          (option?.onTime
-            ? "the smallest band layout found uses " +
-              option.spindles +
-              (option.spindles === 1 ? " spindle" : " spindles") +
-              " (" +
-              option.latencyMs.toFixed(1) +
-              " ms modeled)."
-            : "none of the tested band layouts meets the target.");
-        if (option?.onTime) {
-          const code = document.createElement("code");
-          code.textContent =
-            "--grid " +
-            option.grid.join("x") +
-            " --block " +
-            blockArgument(option.block) +
-            " --tile " +
-            option.tile +
-            " --views " +
-            panels.map((p) => p.plane).join(",") +
-            (disk?.copies === 2 ? "  (add --drives and --mirror-drives)" : "");
-          note.append(code);
-        } else {
-          note.classList.add("warning");
-        }
-        if (late > 0) {
-          const warning = document.createElement("strong");
-          warning.className = "warning";
-          warning.textContent =
-            " At least one jump missed the target with a modeled refresh. Recheck after any hardware or layout change.";
-          note.append(warning);
-        }
-      } catch (e) {
-        note.textContent = (e as Error).message;
+      const result = document.createElement("span");
+      note.append(result);
+      if (late > 0) {
+        const warning = document.createElement("strong");
+        warning.className = "warning";
+        warning.textContent =
+          " At least one jump missed the target with a modeled refresh. Recheck after any hardware or layout change.";
+        note.append(warning);
       }
+      report.append(note);
+      void this.sizeTestedPanels(result, panels, slowest);
+    }
+  }
+
+  private refreshMeasurement() {
+    if (this.measurement) {
+      const { samples, prefix, panels } = this.measurement;
+      this.reportSamples(samples, prefix, panels);
+    }
+  }
+
+  private async sizeTestedPanels(
+    result: HTMLElement,
+    panels: PanelSize[],
+    slowest: boolean,
+  ) {
+    const { size, disk } = this.data[0];
+    const { readLimit, driveLimit, error } = this.comparison.limits;
+    const prefix =
+      "For the tested panels at " +
+      this.budget.toFixed(1) +
+      (slowest ? " ms maximum viewer time, " : " ms viewer p95, ") +
+      (readLimit
+        ? "up to " +
+          readLimit +
+          (readLimit === 1 ? " read per jump, " : " reads per jump, ")
+        : "") +
+      (driveLimit
+        ? "up to " + driveLimit + (driveLimit === 1 ? " drive, " : " drives, ")
+        : "");
+    result.setAttribute("aria-busy", "true");
+    result.textContent = prefix + "checking layouts…";
+    try {
+      if (error) throw new Error(error);
+      const answer = await this.measuredSearch.run({
+        size,
+        panels,
+        copies: disk?.copies ?? 1,
+        readLimit,
+        hardware: { ...this.hardware(), softwareMs: this.budget, driveLimit },
+      });
+      if (!answer) return;
+      const option = answer.options[0];
+      if (!option) {
+        result.className = "warning";
+        result.textContent =
+          prefix + "no tested layout fits the current limits.";
+        return;
+      }
+      if (!option.onTime) {
+        result.className = "warning";
+        result.textContent =
+          prefix +
+          "none of the tested layouts meets the target. Fastest estimate " +
+          option.latencyMs.toFixed(1) +
+          " ms.";
+        return;
+      }
+      result.textContent =
+        prefix +
+        (driveLimit ? "the fastest layout" : "the smallest array") +
+        " found among " +
+        answer.tried +
+        " layouts uses " +
+        option.spindles +
+        (option.spindles === 1 ? " spindle" : " spindles") +
+        " (" +
+        option.latencyMs.toFixed(1) +
+        " ms modeled, up to " +
+        option.readCount +
+        (option.readCount === 1 ? " read)." : " reads).");
+      const code = document.createElement("code");
+      code.textContent =
+        "--grid " +
+        option.grid.join("x") +
+        " --block " +
+        blockArgument(option.block) +
+        " --tile " +
+        option.tile +
+        " --views " +
+        panels.map((p) => p.plane).join(",") +
+        (disk?.copies === 2 ? "  (add --drives and --mirror-drives)" : "");
+      result.append(code);
+    } catch (e) {
+      result.className = "warning";
+      result.textContent = (e as Error).message;
+    } finally {
+      result.removeAttribute("aria-busy");
     }
   }
 
@@ -803,10 +863,7 @@ export class SpindleWidget extends RefCounted {
       return;
     }
     const hw = this.hardware();
-    if (this.measurement) {
-      const { samples, prefix, panels } = this.measurement;
-      this.reportSamples(samples, prefix, panels);
-    }
+    this.refreshMeasurement();
     output.replaceChildren();
     let count = 0;
     let warning = false;

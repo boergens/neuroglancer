@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type {
-  BlockOption,
   BlockSize,
   Hardware,
   PanelSize,
@@ -12,11 +11,10 @@ import {
   ProbeLimitError,
   blockArgument,
   blockLabel,
-  compareBlockOptions,
-  optimizedLayouts,
   spindlePlan,
   tileLabel,
 } from "#src/sliceview/spindle_plan.js";
+import { SpindleSearch } from "#src/ui/spindle_search.js";
 import { configureTrial } from "#src/ui/spindle_trial.js";
 
 interface Scenario {
@@ -36,7 +34,7 @@ export class SpindleComparison {
   private readLimit: HTMLInputElement;
   private driveLimit: HTMLInputElement;
   private scenario?: Scenario;
-  private revision = 0;
+  private search = new SpindleSearch();
 
   constructor() {
     const el = this.element;
@@ -95,15 +93,37 @@ export class SpindleComparison {
     void this.draw();
   }
 
+  get limits() {
+    const readLimit = this.readLimit.value
+      ? this.readLimit.valueAsNumber
+      : undefined;
+    const driveLimit = this.driveLimit.value
+      ? this.driveLimit.valueAsNumber
+      : undefined;
+    let error: string | undefined;
+    if (
+      !this.readLimit.validity.valid ||
+      (readLimit !== undefined && !Number.isSafeInteger(readLimit))
+    ) {
+      error =
+        "Enter a whole number of reads above zero or leave the limit blank.";
+    } else if (
+      !this.driveLimit.validity.valid ||
+      (driveLimit !== undefined && !Number.isSafeInteger(driveLimit))
+    ) {
+      error =
+        "Enter a whole number of drives above zero or leave the limit blank.";
+    }
+    return { readLimit, driveLimit, error };
+  }
+
   private async draw(optimize = false) {
-    const revision = ++this.revision;
+    this.search.cancel();
     const { scenario, element } = this;
     if (!element.open || !scenario) return;
     const { size, panels, tile, block: current } = scenario;
     const hardware = { ...scenario.hardware };
-    const driveLimit = this.driveLimit.value
-      ? this.driveLimit.valueAsNumber
-      : undefined;
+    const { readLimit: limit, driveLimit, error } = this.limits;
     if (driveLimit !== undefined) hardware.driveLimit = driveLimit;
     const copies =
       Number(element.querySelector("select")!.value) || scenario.copies;
@@ -131,25 +151,9 @@ export class SpindleComparison {
       message.textContent = "Enter the display dimensions in pixels.";
       return;
     }
-    const limit = this.readLimit.value
-      ? this.readLimit.valueAsNumber
-      : undefined;
-    if (
-      !this.readLimit.validity.valid ||
-      (limit !== undefined && !Number.isSafeInteger(limit))
-    ) {
+    if (error) {
       search.disabled = true;
-      message.textContent =
-        "Enter a whole number of reads above zero or leave the limit blank.";
-      return;
-    }
-    if (
-      !this.driveLimit.validity.valid ||
-      (driveLimit !== undefined && !Number.isSafeInteger(driveLimit))
-    ) {
-      search.disabled = true;
-      message.textContent =
-        "Enter a whole number of drives above zero or leave the limit blank.";
+      message.textContent = error;
       return;
     }
     const w = panels.length > 1 ? Math.ceil(width / 2) : width;
@@ -197,31 +201,20 @@ export class SpindleComparison {
       ];
       const active = optimize ? "" : blockArgument(current);
       if (optimize) {
-        const candidates: BlockOption[] = [];
         const description = message.textContent;
         message.textContent = "Checking bands, blocks and tile sizes…";
-        let tried = 0;
-        let start = performance.now();
-        for (const candidate of optimizedLayouts(
+        const result = await this.search.run({
           size,
-          targets,
+          panels: targets,
           hardware,
           copies,
-        )) {
-          ++tried;
-          if (candidate) candidates.push(candidate);
-          if (performance.now() - start > 5) {
-            await new Promise<number>((resolve) =>
-              requestAnimationFrame(resolve),
-            );
-            if (this.revision !== revision) return;
-            start = performance.now();
-          }
-        }
-        const options = compareBlockOptions(candidates, limit, driveLimit);
+          readLimit: limit,
+        });
+        if (!result) return;
+        const { tried, available, options } = result;
         if (!options.length) {
           message.textContent =
-            candidates.length && limit
+            available && limit
               ? "No supported layout fits the read limit. Raise or clear the limit and try again."
               : driveLimit
                 ? "No layout fits the available drives. Raise or clear the drive limit."

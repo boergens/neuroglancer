@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 import { expect, it } from "vitest";
-import { fastDrives } from "#src/sliceview/spindle_plan.js";
+import { fastDrives, findLayouts } from "#src/sliceview/spindle_plan.js";
 import {
   compareCounters,
-  measuredBandPlan,
   nativePanels,
   percentile,
 } from "#src/ui/spindle_timing.js";
@@ -21,11 +20,31 @@ it("sizes the measured OpenGL screen independently of the browser", () => {
     ["xz", 961, 1081],
   ]);
   const xy = nativePanels([3840, 2160], ["xy"]);
-  const plan = (ms: number) =>
-    measuredBandPlan([10000, 10000, 10000], xy, fastDrives, 1, ms);
-  expect(plan(7)).toMatchObject({ spindles: 13, onTime: true });
-  expect(plan(10)).toMatchObject({ spindles: 25, onTime: true });
-  expect(plan(16)?.onTime).toBe(false);
+  const plan = (softwareMs: number, driveLimit?: number, readLimit?: number) =>
+    findLayouts({
+      size: [10000, 10000, 10000],
+      panels: xy,
+      copies: 1,
+      readLimit,
+      hardware: { ...fastDrives, softwareMs, driveLimit },
+    });
+  const initial = plan(7);
+  expect(initial.tried).toBe(4690);
+  expect(initial.options[0]).toMatchObject({
+    spindles: 11,
+    tile: 74,
+    onTime: true,
+  });
+  expect(plan(10).options[0]).toMatchObject({
+    spindles: 17,
+    tile: 93,
+    onTime: true,
+  });
+  expect(plan(16).options[0]?.onTime).toBe(false);
+  const limited = plan(7, 14, 12);
+  expect(limited.options[0]?.spindles).toBeLessThanOrEqual(14);
+  expect(limited.options[0]?.readCount).toBeLessThanOrEqual(12);
+  expect(limited.options[0]?.onTime).toBe(true);
 });
 
 it("distinguishes concurrent drive service from serial requests", () => {

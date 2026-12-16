@@ -676,6 +676,35 @@ export function* optimizedLayouts(
   yield* blockOptions(size, panels, hardware, copies, extra, true);
 }
 
+/** Full layout comparison for the browser, with and without a measured
+ * viewer budget. Distinguish a read limit from a capacity or probe limit.
+ */
+export function findLayouts({
+  size,
+  panels,
+  hardware,
+  copies,
+  readLimit,
+}: {
+  size: Size;
+  panels: PanelSize[];
+  hardware: Hardware;
+  copies: number;
+  readLimit?: number;
+}) {
+  let tried = 0;
+  const candidates: BlockOption[] = [];
+  for (const option of optimizedLayouts(size, panels, hardware, copies)) {
+    ++tried;
+    if (option) candidates.push(option);
+  }
+  return {
+    tried,
+    available: candidates.length,
+    options: compareBlockOptions(candidates, readLimit, hardware.driveLimit),
+  };
+}
+
 /** Fast initial estimate for a volume with no existing pack. The user
  * can run the wider search separately without slowing ordinary navigation.
  */
