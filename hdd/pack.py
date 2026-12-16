@@ -11,6 +11,7 @@ import secrets
 import shutil
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from dataclasses import asdict
 from itertools import product
@@ -120,12 +121,17 @@ def transfer_band(files, layout, block, planes, local_y, x_fastest, write):
     full = height == block.height
     length = block.stride if full else width * height
     rows = max(1, SLAB_BYTES // length) if full else 1
+    if not x_fastest:
+        # Keep a short run of neighboring X coordinates together for YZ.
+        rows = min(rows, 16)
     for start in range(0, depth, rows):
         if not full or start == 0:
             for output in outputs:
                 output.seek(block.offset + start * block.stride + local_y * width)
         slab = planes[start : start + rows]
-        data = np.zeros((len(slab), length), dtype=np.uint8)
+        data = np.empty((len(slab), length), dtype=np.uint8)
+        if write and length > width * height:
+            data[:, width * height :] = 0
         if not write and f.readinto(data) != data.nbytes:
             raise OSError(f"Short read from {f.name}")
         for y in range(0, height, t):
@@ -142,6 +148,12 @@ def transfer_band(files, layout, block, planes, local_y, x_fastest, write):
                 )
                 voxels = slab[:, y : y + h, x : x + w]
                 if write:
+                    if not x_fastest:
+                        # Gather adjacent X samples before transposing the tile.
+                        # Walking a full cube in YZ order has very poor locality.
+                        voxels = np.ascontiguousarray(
+                            voxels.transpose(2, 1, 0)
+                        ).transpose(2, 1, 0)
                     tile[:] = voxels
                 else:
                     voxels[:] = tile
@@ -427,11 +439,32 @@ def _pack(
             checkpoint()
         count = manifest["completed_cubes"]
         pending = 0
+        views = range(len(layout.views))
+        writers = stack.enter_context(ThreadPoolExecutor(max_workers=len(views)))
         for level, origin, cube in cubes(
             source, files, index, count, manifest.get("paired", False)
         ):
-            for view in range(len(layout.views)):
-                transfer_cube(files, index, level, view, origin, cube, write=True)
+            # Each orientation owns different files. Finish all writes before
+            # advancing the checkpoint or reading back a lower-resolution level.
+            if len(views) > 1 and cube.nbytes >= 8 << 20:
+                writes = [
+                    writers.submit(
+                        transfer_cube,
+                        files,
+                        index,
+                        level,
+                        view,
+                        origin,
+                        cube,
+                        write=True,
+                    )
+                    for view in views
+                ]
+                for work in writes:
+                    work.result()
+            else:
+                for view in views:
+                    transfer_cube(files, index, level, view, origin, cube, write=True)
             pending += cube.nbytes * len(layout.views) * (len(files) // layout.disks)
             del cube
             count += 1

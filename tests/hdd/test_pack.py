@@ -21,6 +21,29 @@ def reference_half(a):
 
 
 class PackTests(unittest.TestCase):
+    def test_parallel_transpose_and_recovery(self):
+        # The first cube is over 8 MiB. Other cubes clip X, Y and the
+        # final batch of X samples gathered for the YZ transpose.
+        data = np.random.default_rng(313).integers(
+            256, size=(139, 271, 265), dtype=np.uint8
+        )
+        layout = Layout(data.shape[::-1], (1, 1), 256, 128)
+
+        def fail_one(files, index, level, view, *args, **kwargs):
+            if view == 1:
+                raise OSError("Failed XZ write")
+            return transfer_cube(files, index, level, view, *args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with patch("hdd.pack.transfer_cube", fail_one):
+                with self.assertRaisesRegex(OSError, "Failed XZ"):
+                    pack(data, root, layout, checkpoint_bytes=1)
+            checkpoint, _ = load_manifest(root, "partial.json")
+            self.assertEqual(checkpoint["completed_cubes"], 0)
+            pack(data, root, layout, resume=True)
+            self.verify(root, data)
+
     def test_edges_and_levels(self):
         # Include complete and partial blocks, odd sizes, three normal axes,
         # several blocks on the same spindle, and 4 KiB padding.
