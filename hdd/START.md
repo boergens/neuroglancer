@@ -20,6 +20,8 @@ Open the printed loopback URL. Press **J**, enter `120 200 55 1.25` and press **
 
 For a browser-only visit, install `hdd/requirements.txt` instead and omit `--native`. On Linux, add `--direct` to bypass the OS file cache on supported filesystems. The demo uses one filesystem, so it cannot test parallel head movement.
 
+To compare with RAM, press **B** at the zoom you want to test. Mask drive sounds and lights. Use **Space** to make the first jump, return to the starting image and make the second jump. Pick **1** or **2** for the slower jump, guessing if unsure. After 20 pairs you will see how often you picked storage, plus software timings for both sources. One destination per pair is staged in CPU RAM. The other uses the pack reader. For a real disk test use `--direct` on the target hardware. Press **Esc** to cancel or dismiss the results.
+
 To check real display latency, press **L** in the local window. Record the input and the two squares in the right corners with a high-speed camera. The squares change in the same frame as each completed jump. Press **L** again to see software timing through the buffer swap call. The screen may update later.
 
 Press **Ctrl+T** in the local window to test peak reads on both sides of each change in image resolution. The terminal equivalent is `python -m hdd benchmark demo --direct --zoom sweep --max-reads --count 120 --verify` on Linux with EGL.

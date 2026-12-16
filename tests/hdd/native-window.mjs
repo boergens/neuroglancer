@@ -162,6 +162,28 @@ while True:
   x("key", "ctrl+c");
   x("key", "alt+j");
   x("key", "ctrl+v");
+  // Exercise cancellation, both visible intervals, and score disclosure.
+  // Simulated key presses test the interaction only, never perception.
+  x("key", "b");
+  x("search", "--sync", "--name", "Pair 1/20 - Jump 1 ready");
+  x("key", "Escape");
+  x("search", "--sync", "--name", "^Neuroglancer.*Local sections$");
+  x("key", "b");
+  for (let i = 1; i <= 20; ++i) {
+    const waitFor = (state) =>
+      x("search", "--sync", "--name", `Pair ${i}/20 - ${state}$`);
+    waitFor("Jump 1 ready");
+    x("key", "space");
+    waitFor("Jump 1 shown");
+    x("key", "space");
+    waitFor("Jump 2 ready");
+    x("key", "space");
+    waitFor("Choose slower");
+    x("key", i % 2 ? "1" : "2");
+  }
+  x("search", "--sync", "--name", "Blind score [0-9]+/20$");
+  x("key", "Escape");
+  x("search", "--sync", "--name", "^Neuroglancer.*Local sections$");
   x("key", sweep ? "ctrl+t" : mode === "window" ? "t" : "shift+t");
   x("search", "--sync", "--name", "48 jumps, p95");
   x("key", "Escape");

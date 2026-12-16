@@ -50,6 +50,7 @@ The local OpenGL renderer sends each completed block directly to the GPU, skippi
 | **T** or **Shift+T**                         | Time 48 jumps with mixed zooms or peak block counts and report to the HDD dialog                                            |
 | **Ctrl+T** (or **Cmd+T** on macOS)           | Time 48 jumps on both sides of every scale change, maximizing the number of reads at each zoom.                             |
 | **L**                                        | Start or stop timing your own jumps. Two squares in the right corners change with each completed jump.                      |
+| **B**                                        | Compare storage with RAM in a blind test of 20 pairs of visible jumps at your current zoom.                                 |
 | **Tab**, **H**, **Esc**                      | Toggle readout, toggle help, close the current prompt or return to the browser                                              |
 
 For the microscopy example, install `tensorstore` in the same environment, run `python tests/hdd/flyem.py build/flyem.npy` with internet access, then `python -m hdd pack build/flyem.npy build/flyem --grid 1x2 --block fullx384 --tile 128` and `python -m hdd serve build/flyem --native`. Serving and navigating a pack work offline.
@@ -328,6 +329,14 @@ In the local OpenGL window, press **L**. Use **J** then **Enter**, **R**, **Alt+
 Record the input device and screen together, or synchronize a light sensor with the input. Measure to each corner's first luminance change and include the slower one when checking the entire screen. For a 1,000 fps recording, each frame between the input and a marker change corresponds to about 1 ms. This measures the apparatus as well as the program. Repeat on the intended storage, GPU and display with the normal refresh settings.
 
 Press **L** again for software timings from the triggering input callback to the return from [buffer swap](https://www.glfw.org/docs/latest/window_guide.html#buffer_swap). The window requests a swap interval of one. The driver can queue a frame before it is visible, and callback timing excludes any earlier delay delivering the input. This mode adds no GPU wait. Its statistics cover the last 10,000 completed jumps and separate those with reads from those served entirely by the texture pool or overview cache. The skipped count covers requests superseded before a new image was submitted. These timings are separate from the offscreen GPU benchmark.
+
+### Can you tell disk from RAM?
+
+Open the local window, choose your views and zoom, and press **B**. The test keeps the original image as a starting point. Mask drive sounds and hide activity lights. Use **Space** to make the first jump, return to the starting image and make the second jump. Press **1** or **2** to say which jump felt slower. Guess if unsure. **Esc** cancels and restores the original image. Resizing also cancels.
+
+Before each pair, the program flips a fair coin to assign one destination to storage. It loads the other destination's exact aligned byte ranges into CPU RAM. Both jumps compute their visible regions, upload or map fresh data and render after your key press. The storage jump uses the pack reader, bypassing the optional overview and previous frame caches. Test with `--direct` and no `--simulate` on your array. There is no artificial delay on the RAM jump. The images differ so that seeing one does not prime the other. The program samples 40 distinct planes per active section, excluding the starting planes, where the volume depth at this resolution permits. It warns about repeats. Drive caches, nearby reads and drive sounds can influence the result.
+
+After 20 pairs the viewer shows how often you picked the disk jump as slower, the chance of that many or more by independent guessing, and software times from the input callback through buffer swap. For example, **15 or more out of 20** happens about **2.07%** of the time by chance in one prespecified test. Repeating until you obtain a particular score changes those odds. A low score cannot establish identical performance. The software timer excludes the physical display change. Use **L** and a camera to measure that separately. Use **T** if you want to compare the very same destinations from storage and RAM.
 
 ### Fullscreen renderer benchmark
 

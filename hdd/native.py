@@ -14,6 +14,7 @@ import glfw
 import moderngl
 
 from .benchmark import RamReplay, distribution, target_camera, timed_frame
+from .blind import PAIRS, Comparison, stage
 from .layout import AXES
 from .live import LiveJumps
 from .overlay import Overlay
@@ -38,6 +39,7 @@ HELP = [
     "Home / 0       Center volume / 1 voxel per pixel",
     "T / Shift+T    Time 48 mixed jumps / peak reads near a scale change",
     "Ctrl+T         Peak reads on both sides of every scale change",
+    "B              Blind comparison with RAM at the current zoom",
     "L              Start or stop timing live jumps with screen markers",
     "Tab / H        Toggle readout / hide help",
     "Esc            Return position and zoom to browser",
@@ -71,6 +73,8 @@ class Navigation:
         self.camera = camera
         self.target_ms = target_ms
         self.live = None
+        self.blind = False
+        self.choice = None
         self.drag = None
         self.input = None
         self.error = ""
@@ -139,7 +143,7 @@ class Navigation:
         self.move(pos, zoom)
 
     def button(self, window, button, action, mods):
-        if self.testing or self.input is not None:
+        if self.testing or self.blind or self.input is not None:
             return
         if button == glfw.MOUSE_BUTTON_RIGHT and action == glfw.PRESS:
             start = time.perf_counter()
@@ -170,7 +174,7 @@ class Navigation:
             self.pan(origin, p, ox - x, oy - y)
 
     def scroll(self, window, x, y):
-        if self.testing or self.input is not None or self.drag:
+        if self.testing or self.blind or self.input is not None or self.drag:
             return
         if any(
             glfw.get_key(window, key) == glfw.PRESS
@@ -206,6 +210,11 @@ class Navigation:
                 self.error = "Check X Y Z and optional zoom against the volume bounds."
 
     def key(self, window, key, scancode, action, mods):
+        if self.blind:
+            if action == glfw.PRESS and (key == glfw.KEY_ESCAPE or self.choice is None):
+                if key in (glfw.KEY_ESCAPE, glfw.KEY_SPACE, glfw.KEY_1, glfw.KEY_2):
+                    self.choice = key, time.perf_counter()
+            return
         before = self.camera
         timed = (
             self.live
@@ -265,6 +274,14 @@ class Navigation:
                     "The squares switch on each displayed jump.",
                 ]
             glfw.set_window_title(window, f"{TITLE} | {caption}")
+        elif key == glfw.KEY_B and action == glfw.PRESS:
+            self.drag = None
+            self.help = False
+            if self.live:
+                self.message = ["Press L to finish live timing first."]
+            else:
+                self.blind = True
+                self.choice = None
         elif key == glfw.KEY_T and action == glfw.PRESS:
             self.drag = None
             self.help = False
@@ -312,7 +329,9 @@ class Navigation:
             self.pan(self.camera, self.cursor()[2], dx * 64, dy * 64)
 
     def caption(self, overlay, screen):
-        if self.testing:
+        if self.blind:
+            overlay.draw(screen, ["Preparing blind comparison", "Esc  Cancel"], 14, 14)
+        elif self.testing:
             overlay.draw(screen, ["Timing 48 offscreen jumps", "Esc  Stop"], 14, 14)
         elif self.message:
             overlay.draw(screen, self.message, 14, 14)
@@ -325,6 +344,127 @@ class Navigation:
             overlay.draw(screen, lines, 14, 14)
         elif self.readout:
             overlay.readout(screen, self.camera, self.layout.voxel_nm)
+
+
+async def blind_jumps(nav, renderer, overlay, anchor, screen, target_ms):
+    """Compare two user-triggered jumps. Keep the source and timing hidden."""
+    window, size = nav.window, anchor.size
+    ctx, reader = renderer.ctx, renderer.reader
+    test = Comparison(reader.index, nav.camera)
+
+    class Cancelled(Exception):
+        pass
+
+    def check():
+        if (
+            glfw.window_should_close(window)
+            or glfw.get_framebuffer_size(window) != size
+            or (nav.choice and nav.choice[0] == glfw.KEY_ESCAPE)
+        ):
+            raise Cancelled
+
+    async def complete(operation):
+        # Do not abandon in-flight reads when the user cancels the test.
+        task = asyncio.create_task(operation)
+        while not task.done():
+            await asyncio.wait([task], timeout=0.03)
+            if not task.done():
+                glfw.poll_events()
+        result = task.result()
+        check()
+        return result
+
+    def prompt(surface, lines, caption, keys):
+        def show():
+            screen.use()
+            ctx.viewport = 0, 0, *size
+            ctx.copy_framebuffer(screen, surface)
+            overlay.draw(size, lines, 14, 14)
+            glfw.swap_buffers(window)
+            return time.perf_counter()
+
+        end = show()
+        # A key pressed during preparation or drawing must never start or
+        # answer the next trial. Always honor Escape, including here.
+        glfw.poll_events()
+        check()
+        nav.choice = None
+        nav.dirty = False
+        glfw.set_window_title(window, f"{TITLE} | {caption}")
+        while True:
+            glfw.wait_events()
+            check()
+            if nav.choice:
+                key, start = nav.choice
+                nav.choice = None
+                if key in keys:
+                    return key, start, end
+            if nav.dirty:
+                nav.dirty = False
+                show()
+
+    try:
+        with ExitStack() as stack:
+            target = color_target(ctx, size)
+            stack.callback(target.release)
+            replay = RamReplay(reader.index)
+            ram = SectionRenderer(ctx, replay)
+            stack.callback(ram.release)
+            # Finish setup on the original image only. Never render a test
+            # destination in advance or read the storage interval to stage it.
+            captured = {}
+            await complete(renderer.frame(nav.camera, target, capture=captured))
+            replay.stage(captured)
+            captured.clear()
+            await complete(ram.frame(nav.camera, target))
+            await complete(reader.finish_io())
+            errors = reader.stats()["read_errors"]
+            for i, pair in enumerate(test.pairs, 1):
+                await complete(stage(reader, replay, pair.ram, size))
+                times = []
+                label = f"Pair {i}/{PAIRS}"
+                for j, camera in enumerate(pair.cameras):
+                    interval = f"{label} - Jump {j + 1}"
+                    _, start, _ = prompt(
+                        anchor,
+                        [
+                            interval,
+                            "Space  Jump now    Esc  Cancel",
+                            "Which jump feels slower? Guess if unsure.",
+                            "Mask drive sounds and hide activity lights.",
+                        ],
+                        interval + " ready",
+                        (glfw.KEY_SPACE,),
+                    )
+                    source = renderer if j == pair.disk else ram
+                    row = await complete(
+                        source.frame(camera, target, finish=False, reuse=False)
+                    )
+                    if row["reused"] or not row["reads"]:
+                        raise RuntimeError("Blind jumps must read new regions")
+                    question = (
+                        "1 / 2  Which jump felt slower?"
+                        if j
+                        else "Space  Return to start"
+                    )
+                    key, _, end = prompt(
+                        target,
+                        [interval, question, "Esc  Cancel"],
+                        label + " - Choose slower" if j else interval + " shown",
+                        (glfw.KEY_1, glfw.KEY_2) if j else (glfw.KEY_SPACE,),
+                    )
+                    times.append((end - start) * 1000)
+                test.answer(0 if key == glfw.KEY_1 else 1, times)
+            await complete(reader.finish_io())
+            nav.message = test.report(reader, target_ms)
+            failures = reader.stats()["read_errors"] - errors
+            if failures:
+                nav.message.insert(3, f"Warning! {failures} storage read errors.")
+            glfw.set_window_title(
+                window, f"{TITLE} | Blind score {test.correct}/{PAIRS}"
+            )
+    except Cancelled:
+        return
 
 
 async def time_jumps(nav, renderer, overlay, size, target_ms):
@@ -554,7 +694,12 @@ async def present(
                 if update_title and not nav.message:
                     glfw.set_window_title(window, TITLE)
                     update_title = False
-                if nav.testing:
+                if nav.blind:
+                    await blind_jumps(nav, section, overlay, image, screen, target_ms)
+                    nav.blind = False
+                    nav.dirty = True
+                    update_title = True
+                elif nav.testing:
                     await time_jumps(nav, section, overlay, size, target_ms)
                     update_title = True
                     nav.testing = False

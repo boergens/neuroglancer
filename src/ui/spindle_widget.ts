@@ -289,7 +289,7 @@ export class SpindleWidget extends RefCounted {
     test.type = apply.type = present.type = "button";
     present.hidden = true;
     present.title =
-      "Open raw grayscale sections with default axes. Press T to time jumps or Esc to return the position and zoom.";
+      "Open raw grayscale sections with default axes. Press B for a blind comparison with RAM, T to time jumps or Esc to return the position and zoom.";
     test.textContent = "Time 48 jumps";
     test.title =
       "Temporarily visit random positions and zooms, then restore this view";
@@ -494,7 +494,7 @@ export class SpindleWidget extends RefCounted {
     const controller = (this.controller = new AbortController());
     present.disabled = test.disabled = true;
     report.textContent =
-      "Opening raw grayscale sections. Use J to jump, T to test 48 jumps, L to time your own jumps, H for help and Esc to return.";
+      "Opening raw grayscale sections. Use J to jump, B for a blind comparison with RAM, T to test 48 jumps, L to time your own jumps, H for help and Esc to return.";
     try {
       const response = await fetch(new URL("present", disk.statsUrl), {
         method: "POST",
