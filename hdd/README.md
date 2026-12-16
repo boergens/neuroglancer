@@ -10,7 +10,7 @@ Image from [Janelia FlyEM FIB-25](https://www.janelia.org/project-team/flyem/dat
 
 ## Try it
 
-Run from the repository root. Use Node 24 to build, Python 3.11+ for packing and serving, and a current WebGL 2 browser. Use a hardware-accelerated GPU. The examples use a POSIX shell.
+Run from the repository root. To make a portable zip after the build, run `python3 hdd/bundle.py build/neuroglancer-hdd.zip`. A recipient can start with `START.md` and skip the Node build. Use Node 24 to build, Python 3.11+ for packing and serving, and a current WebGL 2 browser. Use a hardware-accelerated GPU. The examples use a POSIX shell.
 
 ```sh
 git clone --branch instant-access https://github.com/boergens/neuroglancer.git
@@ -147,16 +147,31 @@ python -m hdd benchmark /data/volume-hdd --direct --require-hdd --require-target
   --views xy,xz,yz --screen 1920x1080 --count 1000 --verify --output build/hardware.json
 ```
 
-These runs used one **NVMe** device with Linux direct I/O, a simulated delay per logical drive, an NVIDIA L4 and a 1920 × 1080 offscreen target. All used seed 518. Mixed zoom includes high magnification, full resolution, just below the first scale switch, coarser levels and edges. The XY runs used the pack above. Three views used a 3072 × 2048 × 1536 pack with 1024-side blocks and a 4 × 3 grid per view.
+These tests used one **NVMe** device with Linux direct I/O, a simulated service floor per logical drive, an NVIDIA L4, seed 518 and a 1920 × 1080 offscreen target. Each three-view run used the same synthetic 2304³ volume. The 18-drive layout used 768-side blocks with 256-side tiles. The 12-drive layout used 1408-side blocks with 128-side tiles. Both layouts read the same positions in the mixed test. At peak load each layout used its own worst-aligned positions.
 
-| Simulated service                     | Views and zoom |   Median |      p95 |  Maximum |  ≥30 ms |
-| ------------------------------------- | -------------- | -------: | -------: | -------: | ------: |
-| 15,000 RPM                            | XY mixed       | 13.88 ms | 18.45 ms | 43.94 ms |  6/1000 |
-| 15,000 RPM                            | Three mixed    | 13.78 ms | 18.89 ms | 53.14 ms |  5/1000 |
-| 15,000 RPM full seeks and revolutions | XY at 1.3635   | 18.71 ms | 24.05 ms | 46.46 ms | 11/1000 |
-| 7,200 RPM                             | XY mixed       | 24.94 ms | 32.31 ms | 67.79 ms |  57/500 |
+```sh
+python -m hdd demo build/triple --size 2304x2304x2304 --grid 3x2 --block 768
+python -m hdd demo build/dozen --size 2304x2304x2304 --grid 2x2 --block 1408 --tile 128
+for pack in build/triple build/dozen; do
+  python -m hdd benchmark "$pack" --direct --seed 518 --verify --simulate 15k --count 1000
+  python -m hdd benchmark "$pack" --direct --seed 518 --verify --simulate 15k-worst \
+    --max-reads --zoom 1.3635 --count 1000
+  python -m hdd benchmark "$pack" --direct --seed 518 --verify --simulate 7200 --count 500
+done
+```
 
-A subsequent run using exact per-axis pixel addresses and `--max-reads --zoom 1.3635 --simulate 15k-worst` on the 768-side XY pack used all 15 logical drives on every jump, one read per drive. Across 1,000 jumps, the median was 18.87 ms, p95 24.07 ms and maximum 46.66 ms. Five jumps missed 30 ms. The test compared 135,000 pixels with the requested voxel values.
+| Logical drives | Simulation and test | Median |   p95 |   p99 | Maximum |  ≥30 ms | ≥30 ms with one 240 Hz interval |
+| -------------: | ------------------- | -----: | ----: | ----: | ------: | ------: | ------------------------------: |
+|             18 | 15,000 RPM mixed    |  13.80 | 18.20 | 23.21 |   37.09 |  3/1000 |                          6/1000 |
+|             12 | 15,000 RPM mixed    |  14.25 | 20.28 | 22.85 |   36.66 |  2/1000 |                          7/1000 |
+|             18 | 15,000 RPM peak     |  18.05 | 22.08 | 24.76 |   38.67 |  1/1000 |                          6/1000 |
+|             12 | 15,000 RPM peak     |  20.05 | 24.28 | 27.20 |   36.60 |  3/1000 |                         23/1000 |
+|             18 | 7,200 RPM mixed     |  25.69 | 31.40 | 33.90 |   38.26 |  52/500 |                         245/500 |
+|             12 | 7,200 RPM mixed     |  26.91 | 34.01 | 40.16 |   53.04 | 141/500 |                         291/500 |
+
+Times are milliseconds to GPU completion. The final column adds a hypothetical 4.17 ms to each jump. No monitor latency was measured. Mixed zoom includes high magnification, full resolution, just below the first scale switch, coarser levels and edges. The peak test used every logical drive on every jump, with full modeled seeks and revolutions. The 18-drive configuration leaves more time for variation at peak load. All 2,025,000 pixel checks in these six trials passed.
+
+A separate full-screen XY test using exact per-axis pixel addresses and `--max-reads --zoom 1.3635 --simulate 15k-worst` on the 768-side XY pack used all 15 logical drives on every jump, one read per drive. Across 1,000 jumps, the median was 18.87 ms, p95 24.07 ms and maximum 46.66 ms. Five jumps missed 30 ms. The test compared 135,000 pixels with the requested voxel values.
 
 These figures stop **before** window presentation, compositor, refresh and scanout. The model above includes one refresh interval. At 240 Hz that consumes another 4.17 ms. A low p95 can coexist with perceptible outliers.
 

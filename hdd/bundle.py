@@ -1,0 +1,57 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Build a portable zip after running npm ci and npm run build in the checkout."""
+
+import argparse
+import json
+import subprocess
+from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
+
+ROOT = Path(__file__).resolve().parents[1]
+PREFIX = "neuroglancer-hdd/"
+
+
+def bundle(output):
+    client = ROOT / "dist" / "client"
+    if not (client / "index.html").is_file():
+        raise FileNotFoundError("Build the viewer first with npm run build.")
+    files = [ROOT / "LICENSE", ROOT / "src/sliceview/spindle_plan.ts"]
+    for folder in (ROOT / "hdd", ROOT / "tests/hdd"):
+        files.extend(
+            p
+            for p in folder.iterdir()
+            if p.suffix in {".py", ".md", ".mjs", ".txt", ".png"}
+            and p.name not in {"bundle.py", "START.md"}
+        )
+    files.extend(
+        p
+        for p in client.rglob("*")
+        if p.suffix
+        in {".html", ".js", ".css", ".wasm", ".map", ".ico", ".svg", ".woff2"}
+    )
+    lock = json.loads((ROOT / "package-lock.json").read_text())
+    playback = lock["packages"]["node_modules/playwright"]["version"]
+    package = dict(
+        private=True, type="module", devDependencies={"playwright": playback}
+    )
+    revision = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
+    ).strip()
+    with ZipFile(output, "x") as archive:
+
+        def add(name, data):
+            info = ZipInfo(PREFIX + name)
+            info.external_attr = 0o100644 << 16
+            archive.writestr(info, data, compress_type=ZIP_DEFLATED, compresslevel=7)
+
+        add("START.md", (ROOT / "hdd/START.md").read_bytes())
+        add("REVISION", revision + "\n")
+        add("package.json", json.dumps(package, indent=2) + "\n")
+        for path in sorted(files):
+            add(path.relative_to(ROOT).as_posix(), path.read_bytes())
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("output", type=Path)
+    bundle(parser.parse_args().output)

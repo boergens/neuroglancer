@@ -1,0 +1,25 @@
+# Neuroglancer with local hard-drive support
+
+This archive contains the built web viewer, Python packer and server, and optional OpenGL renderer. Unzip it first. Work in the folder containing this file. You need Python 3.11 or newer, a browser with WebGL 2 and about 1 GB of free space for the demo. The browser only contacts the local server for packed image data.
+
+## Try it on a desktop
+
+Use a POSIX shell. Package installation needs internet access. Viewing a local pack works offline.
+
+```sh
+python3 -m venv env
+. env/bin/activate
+python -m pip install -r hdd/requirements-native.txt
+python -m hdd demo demo --grid 1x1
+python -m hdd serve demo --native
+```
+
+Open the printed loopback URL. **HDD** in the Neuroglancer toolbar shows the estimated drive count. For a local OpenGL 3.3 window choose **Open fullscreen**, then **J** to enter X Y Z and an optional zoom in voxels per pixel. **Shift+R** jumps randomly, **T** times 48 jumps and **Esc** returns to the browser. The server terminal stays open until you press Ctrl+C.
+
+For a browser-only visit, install `hdd/requirements.txt` instead and omit `--native`. On Linux, add `--direct` to bypass the OS file cache on supported filesystems. The demo uses one filesystem, so it cannot test parallel head movement.
+
+## Plan your installation
+
+Open [the local guide](hdd/README.md) at **Size the array**. The earlier source-build steps are already done. Use the **HDD** dialog to compare layouts at your display resolution and drive speeds. A 30 ms result is a hardware target. The built-in tests stop at GPU completion and exclude display refresh and scanout.
+
+The optional terminal planner uses Node 24. The browser benchmarks also need `npm install` and `npx playwright install chromium` in this folder. For the TypeScript source, build instructions and full unit tests, see [the fork](https://github.com/boergens/neuroglancer/tree/instant-access). The archive's source revision is recorded in `REVISION`.
