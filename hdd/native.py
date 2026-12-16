@@ -17,14 +17,16 @@ from .layout import AXES
 from .overlay import Overlay
 from .reader import Reader
 from .render import SectionRenderer, color_target
-from .sections import Camera, panels
+from .sections import Camera, panels, pick_position
 from .stress import peak_camera
 
 TITLE = "Neuroglancer | Local sections"
 HELP = [
     "Neuroglancer   /   Local sections",
     "J              Jump to X Y Z [voxels per pixel]",
+    "Ctrl+C / V     Copy or jump to coordinates and zoom",
     "R / Alt+J      Random position / random zoom too",
+    "Right click    Center all views on this voxel",
     "Drag           Pan the section",
     "Wheel / +/-    Zoom around pointer / view center",
     "Shift+wheel    Move along the section normal",
@@ -49,6 +51,12 @@ def parse_jump(text, camera, layout):
     position = [float(v) + (0.5 if v.isdecimal() else 0.0) for v in values[:3]]
     zoom = float(values[3]) if len(values) == 4 else camera.zoom
     return Camera.parse(dict(position=position, zoom=zoom, views=camera.views), layout)
+
+
+def format_jump(camera):
+    # Preserve exact integer-valued positions (e.g. 4.0) on paste. A bare
+    # integer in the jump prompt would otherwise select a voxel center.
+    return json.dumps([*map(float, camera.position), float(camera.zoom)])
 
 
 class Navigation:
@@ -124,7 +132,19 @@ class Navigation:
         self.move(pos, zoom)
 
     def button(self, window, button, action, mods):
-        if self.testing or button != glfw.MOUSE_BUTTON_LEFT or self.input is not None:
+        if self.testing or self.input is not None:
+            return
+        if button == glfw.MOUSE_BUTTON_RIGHT and action == glfw.PRESS:
+            self.drag = None
+            x, y, p = self.cursor()
+            position = pick_position(self.camera, p, x, y, self.layout.size)
+            if position is not None:
+                self.camera = replace(self.camera, position=position)
+                self.message = None
+                self.help = False
+                self.dirty = True
+            return
+        if button != glfw.MOUSE_BUTTON_LEFT:
             return
         self.drag = None
         if action == glfw.PRESS:
@@ -162,9 +182,11 @@ class Navigation:
         elif key == glfw.KEY_BACKSPACE:
             self.input = self.input[:-1]
         elif key == glfw.KEY_V and mods & (glfw.MOD_CONTROL | glfw.MOD_SUPER):
-            value = glfw.get_clipboard_string(self.window)
-            if value:
-                self.input = value.decode("ascii", "ignore").strip()[:120]
+            value = (glfw.get_clipboard_string(None) or b"").strip()
+            if value.isascii() and 0 < len(value) <= 120:
+                self.input = value.decode("ascii")
+            else:
+                self.error = "Paste X Y Z and optional zoom."
         elif key in (glfw.KEY_ENTER, glfw.KEY_KP_ENTER):
             try:
                 self.camera = parse_jump(self.input, self.camera, self.layout)
@@ -192,7 +214,16 @@ class Navigation:
                 glfw.set_window_should_close(window, True)
             return
         self.message = None
-        if key == glfw.KEY_T and action == glfw.PRESS:
+        if key == glfw.KEY_C and mods & (glfw.MOD_CONTROL | glfw.MOD_SUPER):
+            glfw.set_clipboard_string(None, format_jump(self.camera))
+        elif key == glfw.KEY_V and mods & (glfw.MOD_CONTROL | glfw.MOD_SUPER):
+            self.drag = None
+            self.input = ""
+            self.help = False
+            self.edit(key, mods)
+            if not self.error:
+                self.edit(glfw.KEY_ENTER, 0)
+        elif key == glfw.KEY_T and action == glfw.PRESS:
             self.drag = None
             self.help = False
             self.max_reads = bool(mods & glfw.MOD_SHIFT)

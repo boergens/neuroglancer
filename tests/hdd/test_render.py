@@ -16,7 +16,7 @@ from hdd.layout import AXES, Index, Layout
 from hdd.pack import pack
 from hdd.reader import Reader
 from hdd.render import SectionRenderer
-from hdd.sections import Camera, panels, visible_regions
+from hdd.sections import Camera, panels, pick_position, visible_regions
 from hdd.stress import peak_camera
 
 try:
@@ -54,6 +54,24 @@ def reference(size, levels, camera, width, height):
 
 
 class SectionTests(unittest.TestCase):
+    def test_pick_orthogonal_voxel(self):
+        size = (100, 100, 100)
+        camera = Camera((50.25, 35.5, 48.75), 0.5, ("xy", "xz", "yz"))
+        xy, xz, yz = panels(camera.views, 200, 200)
+        # Pixel centers in the XY view are at offsets +1.5 and +3.5.
+        self.assertEqual(
+            pick_position(camera, xy, 51.7, 53.9, size), (51.5, 37.5, 48.75)
+        )
+        self.assertEqual(
+            pick_position(camera, xz, 151.7, 53.9, size), (51.5, 35.5, 50.5)
+        )
+        # The YZ panel has Z increasing to the left.
+        self.assertEqual(
+            pick_position(camera, yz, 151.7, 153.9, size), (50.25, 37.5, 48.5)
+        )
+        self.assertIsNone(pick_position(camera, yz, 50, 150, size))
+        self.assertIsNone(pick_position(camera, xy, 99, 49, (60, 100, 100)))
+
     def test_camera_validation_and_level_selection(self):
         layout = Layout((8001, 4096, 1), views=("xy",))
         index = Index(layout)

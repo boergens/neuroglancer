@@ -34,17 +34,19 @@ For a single local pack, click **Jump** in the browser toolbar or press **J**. P
 
 The local OpenGL renderer sends each completed block directly to the GPU, skipping browser message handling. It starts disk requests before GPU setup and swaps a completed frame as a unit. If the last view fits in 32 texture slots, a pan or zoom reuses any block ranges that are still on the GPU. Use this mode for grayscale sections in the pack's original coordinate frame. The browser retains annotations, custom shaders, transformations and other layers. **Esc** returns your position and zoom to the browser, preserving its layout.
 
-| Input                                    | Action                                                                                                                      |
-| ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| **J**, type `120 200 55 1.25`, **Enter** | Jump to X, Y, Z with optional zoom in voxels per screen pixel. Integers select voxel centers. Decimals are exact positions. |
-| **R** or **Alt+J**                       | Random position at the current zoom or with a random zoom. **Shift+R** also changes zoom.                                   |
-| Drag, arrows                             | Pan the section                                                                                                             |
-| Wheel, **+** or **−**                    | Zoom around the pointer or the view center                                                                                  |
-| **Shift+wheel**, **[** or **]**          | Step along the normal to the section under the pointer                                                                      |
-| **1**, **2**, **3**, **4**               | XY, XZ, YZ or all packed views                                                                                              |
-| **0** or **Home**                        | One voxel per pixel or center the volume                                                                                    |
-| **T** or **Shift+T**                     | Time 48 jumps with mixed zooms or peak block counts and report to the HDD dialog                                            |
-| **Tab**, **H**, **Esc**                  | Toggle readout, toggle help, close the current prompt or return to the browser                                              |
+| Input                                        | Action                                                                                                                      |
+| -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| **J**, type `120 200 55 1.25`, **Enter**     | Jump to X, Y, Z with optional zoom in voxels per screen pixel. Integers select voxel centers. Decimals are exact positions. |
+| **Ctrl+C**, **Ctrl+V** (or **Cmd** on macOS) | Copy the current XYZ and zoom or jump directly to pasted coordinates. In the **J** prompt, paste to edit before submitting. |
+| Right click                                  | Center every section on the clicked voxel. Clicks outside the image leave the camera unchanged.                             |
+| **R** or **Alt+J**                           | Random position at the current zoom or with a random zoom. **Shift+R** also changes zoom.                                   |
+| Drag, arrows                                 | Pan the section                                                                                                             |
+| Wheel, **+** or **−**                        | Zoom around the pointer or the view center                                                                                  |
+| **Shift+wheel**, **[** or **]**              | Step along the normal to the section under the pointer                                                                      |
+| **1**, **2**, **3**, **4**                   | XY, XZ, YZ or all packed views                                                                                              |
+| **0** or **Home**                            | One voxel per pixel or center the volume                                                                                    |
+| **T** or **Shift+T**                         | Time 48 jumps with mixed zooms or peak block counts and report to the HDD dialog                                            |
+| **Tab**, **H**, **Esc**                      | Toggle readout, toggle help, close the current prompt or return to the browser                                              |
 
 For the microscopy example, install `tensorstore` in the same environment, run `python tests/hdd/flyem.py build/flyem.npy` with internet access, then `python -m hdd pack build/flyem.npy build/flyem --grid 1x2 --block fullx384 --tile 128` and `python -m hdd serve build/flyem --native`. Serving and navigating a pack work offline.
 

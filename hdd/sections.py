@@ -86,6 +86,22 @@ def panels(views, width, height):
     ]
 
 
+def pick_position(camera: Camera, panel: Panel, x, y, size):
+    """Center the voxel sampled by a top-left-origin framebuffer pixel."""
+    if not panel.contains(x, y):
+        return None
+    position = list(camera.position)
+    u, v, _ = AXES[panel.view]
+    dx = (math.floor(x) - panel.left - (panel.width - 1) / 2) * panel.direction
+    dy = math.floor(y) - panel.top - (panel.height - 1) / 2
+    for axis, delta in ((u, dx), (v, dy)):
+        sampled = position[axis] + delta * camera.zoom
+        if not 0 <= sampled < size[axis]:
+            return None
+        position[axis] = math.floor(sampled) + 0.5
+    return tuple(position)
+
+
 class Region(NamedTuple):
     panel: Panel
     block: Block

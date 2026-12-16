@@ -106,6 +106,13 @@ try {
   x("key", "j");
   x("type", mode === "window" ? "231 188 50 0.456" : "[231, 188, 50, 0.456]");
   x("key", "Return");
+  if (mode === "fullscreen") {
+    x("mousemove", "--window", windowId, "323", "209");
+    x("click", "3");
+  }
+  x("key", "ctrl+c");
+  x("key", "alt+j");
+  x("key", "ctrl+v");
   x("key", mode === "window" ? "t" : "shift+t");
   x("search", "--sync", "--name", "48 jumps, p95");
   x("key", "Escape");
@@ -120,7 +127,10 @@ try {
     ...viewer.position.value,
     viewer.crossSectionScale.value,
   ]);
-  assert.deepEqual(camera.slice(0, 3), [231.5, 188.5, 50.5]);
+  assert.deepEqual(
+    camera.slice(0, 3),
+    mode === "window" ? [231.5, 188.5, 50.5] : [214.5, 181.5, 50.5],
+  );
   assert(Math.abs(camera[3] - 0.456) < 1e-5);
   const report = await plan.locator("[role=status]").textContent();
   console.log(report);
