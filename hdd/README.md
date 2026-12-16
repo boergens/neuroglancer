@@ -296,6 +296,12 @@ python -m hdd benchmark /data/volume-hdd --direct --require-hdd --require-target
   --output build/hardware.json
 ```
 
+### Inspect recorded jumps
+
+Open **latency.html** from the portable zip. Choose **Add measurements** and select one or more JSON files from the native GPU or browser benchmarks. Change the deadline or display allowance to recompute percentiles and misses for the recorded jumps. A browser cache hit is distinct from a paired CPU RAM replay. **Save report** creates an offline copy containing filenames, setup descriptions and timings. It omits image data, paths and jump coordinates. Review filenames and hardware descriptions before sharing.
+
+To build the tool separately, run `python3 hdd/bundle.py --latency-only latency.html` after `npm ci`. Run `node tests/hdd/latency.mjs latency.html` with Playwright Chromium installed to exercise import, comparison, saving and reopening.
+
 ### How much margin do extra drives give?
 
 I tested the four band layouts above on a shared Linux host with one **NVMe** device, direct reads, simulated 15,000 RPM drive timings and an NVIDIA L4. XY used a 6144 × 4096 × 384 image, the three-view tests used 2304³ and both used a 1920 × 1080 offscreen target. Each row has 1,000 jumps. The mixed runs include edges and all scales. Peak runs force full seeks, full revolutions and inner-track speeds on **every** logical drive for each jump just below a scale change. Each drive issued at most one read per jump.
@@ -334,6 +340,36 @@ PYTHONPATH=. python tests/hdd/verify_demo.py --direct build/band4 build/band7 bu
 The last command independently computes the expected demo pattern and box averages, including clipped edges. It reads sample tiles from every orientation, scale and copy. Across these layouts and a fifth with 256-wide columns, all 7,168 sampled tiles (283,628,800 bytes) matched.
 
 I also tried narrower bands with the same benchmark and contiguous copies around allocation breaks. For XY, 13 drives (`--grid 1x13 --block fullx128 --tile 128`) gave p95 of 16.85 ms mixed and 22.79 ms peak. The worst jump took 78.90 ms. For three sections, 12 drives (`--grid 1x4 --block fullx256 --tile 128`) gave 17.06 ms mixed and 23.45 ms peak, with a worst jump of 51.28 ms. At peak load the two configurations missed 30 ms on 6 and 4 of 1,000 jumps respectively, rising to 12 and 17 with one refresh. All 3,200 independently sampled tiles matched. More spindles shorten transfers but cannot eliminate other sources of variation.
+
+### What changes at 4K?
+
+I ran 500 jumps per cell at 3840 × 2160 on the same shared NVIDIA L4. The drives below are logical files on one NVMe per test, with direct reads and 15,000 RPM delays. Each XY image was 6144 × 4096 × 384. Three sections used 2816³ and panels of 1920 × 1080. Both paths used the same jumps. Peak tests force maximum modeled head travel and rotation just below the first scale change.
+
+| View  | Drives | Band height | Mixed p95, standard / mapped | Peak p95, standard / mapped | Peak misses, standard / mapped | Peak misses with 240 Hz, standard / mapped |
+| ----- | -----: | ----------: | ---------------------------: | --------------------------: | -----------------------------: | -----------------------------------------: |
+| XY    |     13 |         256 |             24.72 / 24.52 ms |            41.33 / 33.68 ms |                      316 / 102 |                                  438 / 393 |
+| XY    |     25 |         128 |             22.39 / 23.48 ms |            39.23 / 29.88 ms |                       230 / 25 |                                  369 / 182 |
+| Three |     12 |         512 |             23.82 / 24.58 ms |            40.37 / 34.11 ms |                      305 / 106 |                                  441 / 345 |
+| Three |     21 |         256 |             19.43 / 22.84 ms |            33.96 / 29.28 ms |                        87 / 18 |                                  333 / 106 |
+
+**None of the tested 4K layouts met 30 ms on every peak jump.** Mapped reads reduced the peak p95 on this GPU. At 25 drives for XY and 21 drives for three sections, all 500 mapped mixed jumps per configuration finished before 30 ms. Adding one modeled 240 Hz interval produced 5 and 4 mixed misses. At peak load the measured viewer p95 alone was 15.6 and 14.8 ms respectively, well above the 7 ms sizing assumption. The CPU RAM replays had peak p95 of 20.1 and 16.8 ms. Measure both paths on the intended system. A faster display and more spindles cannot make up for an arbitrarily slow renderer.
+
+The native peak test touched 24 of 25 stripes in the smallest XY bands. The planner includes the full pixel footprint at arbitrary origins while the renderer looks up pixel centers. Each stripe handled at most one read in every test. The 8,000 jumps requested 84,672,348,160 bytes, covered by kernel counters. Guard copies served 212 reads and none crossed a known allocation break. All 4,320,000 sampled pixels across disk and RAM draws matched. An independent check covered 6,400 tiles (174,577,408 bytes).
+
+To reproduce one configuration, run the commands below. For 13 XY drives, use `--grid 1x13 --block fullx256` and 1,380,352 guard bytes per read. For three views, omit `--views xy`, use `--size 2816x2816x2816` and select `--grid 1x4 --block fullx512` with 1,441,792 bytes or `--grid 1x7 --block fullx256` with 720,896 bytes.
+
+```sh
+python -m hdd demo build/screen25 --size 6144x4096x384 --views xy --grid 1x25 --block fullx128 --tile 128
+python -m hdd guard build/screen25 --read-bytes 692224 --verify
+test_display() {
+  python -m hdd benchmark build/screen25 --screen 3840x2160 --count 500 --direct --engine aio \
+    --seed 518 --compare-ram --verify --refresh-hz 240 "$@"
+}
+test_display --simulate 15k
+test_display --simulate 15k --mapped
+test_display --simulate 15k-worst --max-reads --zoom 1.3635
+test_display --simulate 15k-worst --max-reads --zoom 1.3635 --mapped
+```
 
 ### How sensitive is 7,200 RPM performance to seek distance?
 
@@ -415,8 +451,13 @@ These 1920 × 1080 GPU-completion tests used an NVIDIA L4, direct I/O and 1,000 
 | Mixed with guards                        |  12.84 | 16.77 |   28.20 |        6.41 |      0 |                  2 |          58 |
 | Alternating ends with guards             |  15.57 | 18.64 |   28.79 |        6.69 |      0 |                  3 |           7 |
 | Peak with guards, full seek and rotation |  19.83 | 23.02 |   31.02 |        6.62 |      1 |                 10 |         129 |
+| Mapped, mixed with guards                |  13.84 | 17.56 |   25.24 |        4.89 |      0 |                  0 |          58 |
+| Mapped, alternating ends with guards     |  16.70 | 20.68 |   27.02 |        6.52 |      0 |                  1 |           7 |
+| Mapped, peak with guards                 |  19.37 | 22.27 |   26.41 |        6.50 |      0 |                  3 |         129 |
 
-In the first simulated mixed run, the median paired difference over CPU RAM was **9.85 ms**. The three guarded runs used the extra copies 194 times, had zero reads crossing known breaks, and matched the 12,018,839,552 requested bytes in kernel storage counters. All 1,215,000 sample comparisons across disk, RAM and GPU-resident draws matched in those runs.
+In the first simulated mixed run, the median paired difference over CPU RAM was **9.85 ms**. The three guarded tests with standard uploads used the extra copies 194 times, had zero reads crossing known breaks, and matched the 12,018,839,552 requested bytes in kernel storage counters. The mapped tests issued the same reads. All 2,430,000 sample comparisons across primary draws, RAM replays and redraws from the texture pool matched in the six guarded runs.
+
+**All 3,000 mapped jumps finished below 30 ms before refresh.** Four missed after adding a modeled 240 Hz interval. This is a sample on simulated drives. The median paired cost over ordinary CPU RAM was 11.20 ms mixed, 13.10 ms alternating ends and 15.69 ms peak. A zero-miss test does not imply perceptual equivalence to RAM or a bound on future delays.
 
 ```sh
 python -m hdd demo build/wide --size 12288x9216x1280 --views xy --grid 1x7 --block fullx256 --tile 128
@@ -432,6 +473,9 @@ run_wide --simulate 15k --alternate-ends --zoom 1.3635
 run_wide --simulate 15k-worst --max-reads --zoom 1.3635
 # If the audit reports breaks, create the optional copies and repeat the tests.
 python -m hdd guard build/wide --read-bytes 724992 --verify
+run_wide --mapped --simulate 15k
+run_wide --mapped --simulate 15k --alternate-ends --zoom 1.3635
+run_wide --mapped --simulate 15k-worst --max-reads --zoom 1.3635
 ```
 
 The browser test on the guarded seven-file pack covered 120 mixed jumps and 120 revisits. Of 92 jumps requiring reads, GPU completion took 22.1 ms median, 44.2 ms p95 and 49.8 ms maximum. **25 of 92** missed 30 ms before refresh. The other 148 frames used cached data and took 6.3 ms median and 13.2 ms p95. There were no partial first frames. The test checked 946,094 pixels. It used `--layout xy --mixed-edges --warm --count 120 --verify --strict --refresh-hz 240`.

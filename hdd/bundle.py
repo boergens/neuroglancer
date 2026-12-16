@@ -11,15 +11,16 @@ ROOT = Path(__file__).resolve().parents[1]
 PREFIX = "neuroglancer-hdd/"
 
 
-def calculator():
-    """One file, with the same TypeScript estimator as the toolbar and CLI."""
-    source = ROOT / "hdd" / "calculator"
+def standalone(name):
+    """Inline resources so either utility can run completely offline."""
+    source = ROOT / "hdd" / name
     script = subprocess.check_output(
         [
             "node",
             "-e",
-            'require("esbuild").buildSync({entryPoints:["hdd/calculator/app.ts"],'
+            'require("esbuild").buildSync({entryPoints:[process.argv[1]],'
             'bundle:true,target:"es2022",minify:true,legalComments:"none"});',
+            f"hdd/{name}/app.ts",
         ],
         cwd=ROOT,
     ).decode()
@@ -32,7 +33,7 @@ def calculator():
         "<script>" + script + "</script>",
     )
     if 'src="./app.ts"' in html or 'href="style.css"' in html:
-        raise ValueError("Failed to inline the calculator resources")
+        raise ValueError(f"Failed to inline the {name} resources")
     return html
 
 
@@ -62,7 +63,8 @@ def bundle(output):
     revision = subprocess.check_output(
         ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
     ).strip()
-    page = calculator()
+    page = standalone("calculator")
+    latency = standalone("latency")
     with ZipFile(output, "x") as archive:
 
         def add(name, data):
@@ -72,6 +74,7 @@ def bundle(output):
 
         add("START.md", (ROOT / "hdd/START.md").read_bytes())
         add("spindles.html", page)
+        add("latency.html", latency)
         add("REVISION", revision + "\n")
         add("package.json", json.dumps(package, indent=2) + "\n")
         for path in sorted(files):
@@ -81,14 +84,20 @@ def bundle(output):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
-    parser.add_argument(
+    utilities = parser.add_mutually_exclusive_group()
+    utilities.add_argument(
         "--calculator-only",
         action="store_true",
         help="Create a standalone HTML drive calculator",
     )
+    utilities.add_argument(
+        "--latency-only",
+        action="store_true",
+        help="Create a standalone HTML viewer for benchmark JSON files",
+    )
     args = parser.parse_args()
-    if args.calculator_only:
-        page = calculator()
+    if args.calculator_only or args.latency_only:
+        page = standalone("calculator" if args.calculator_only else "latency")
         with args.output.open("x", encoding="utf-8") as f:
             f.write(page)
     else:

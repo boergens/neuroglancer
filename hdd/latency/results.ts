@@ -1,0 +1,210 @@
+// SPDX-License-Identifier: Apache-2.0
+
+export interface Run {
+  name: string;
+  disk: number[];
+  reference: number[];
+  comparison: string;
+  storage: string;
+  setup: string;
+  method: string;
+  simulation: boolean;
+  difference?: number;
+}
+
+interface Summary {
+  gpu?: string;
+  size: number[];
+  screen?: number[];
+  viewport?: { width: number; height: number };
+  simulation?: string;
+  stroke_percent?: number;
+  direct?: boolean;
+  copies?: number;
+  physical_files?: number;
+  stripes?: number;
+  views?: string[];
+  block?: number | (number | string)[];
+  grid?: number[];
+  tile?: number;
+  count?: number;
+  read_errors?: number;
+  mapped_requested?: boolean;
+  mapped_frames?: number;
+  independent_hdds_reported?: boolean;
+  storage_io_accounted?: boolean;
+  topology?: Topology;
+  disk?: { partialFirstFrames?: number };
+  io?: {
+    simulation?: string;
+    readErrors?: number;
+    direct?: boolean;
+    independentHddsReported?: boolean;
+    storageIoAccounted?: boolean;
+    topology?: Topology;
+    placement?: { files?: number };
+  };
+  zoom?: string;
+  stock?: boolean;
+  max_reads?: boolean;
+  alternate_ends?: boolean;
+  viewer_ms?: { p95: number };
+}
+
+interface Topology {
+  rotating: number;
+  nonRotating: number;
+  unknownStripes: number;
+  shared: boolean;
+}
+
+interface Row {
+  reads: number;
+  fence?: number;
+  ms?: number;
+  ram_ms?: number;
+}
+
+function valid(time: unknown): time is number {
+  return (
+    typeof time === "number" && time >= 0 && time <= Number.MAX_SAFE_INTEGER
+  );
+}
+
+export function percentile(sorted: number[], p: number) {
+  return sorted[Math.ceil(sorted.length * p) - 1];
+}
+
+function sort(array: number[]) {
+  return array.sort((a, b) => a - b);
+}
+
+function hardware(s: Summary) {
+  const sim = s.io?.simulation ?? s.simulation;
+  const physical = s.io?.independentHddsReported ?? s.independent_hdds_reported;
+  const direct = s.io?.direct ?? s.direct;
+  const accounted = s.io?.storageIoAccounted ?? s.storage_io_accounted;
+  const files = s.io?.placement?.files ?? s.physical_files ?? s.stripes;
+  const t = s.io?.topology ?? s.topology;
+  const stored = [
+    direct ? "Direct I/O" : "Buffered or unknown I/O",
+    files ? files + " pack files" : "",
+    t
+      ? t.rotating +
+        " rotating and " +
+        t.nonRotating +
+        " non-rotating devices reported"
+      : "Device type unavailable",
+    t?.shared ? "Shared storage" : "",
+  ];
+  if (t?.unknownStripes)
+    stored.push("Unknown placement for " + t.unknownStripes + " stripes");
+  if (accounted === false)
+    stored.push("Storage counters below requested bytes");
+  if (s.io?.readErrors || s.read_errors) stored.push("Read errors reported");
+  if (s.disk?.partialFirstFrames)
+    stored.push(s.disk.partialFirstFrames + " partial first frames");
+  const simulated = !!sim && sim !== "none";
+  let status =
+    physical && direct && accounted && !simulated
+      ? "Independent HDDs reported by the OS"
+      : "Physical HDD timing unverified";
+  if (simulated) {
+    const rpm = sim.startsWith("15k")
+      ? "15,000"
+      : sim.startsWith("7200")
+        ? "7,200"
+        : "";
+    status = "Simulated " + (rpm ? rpm + " RPM" : sim);
+    if (sim.includes("-worst"))
+      status += " at maximum modeled seek and rotation";
+    if (s.stroke_percent) status += " over " + s.stroke_percent + "% travel";
+  }
+  return {
+    simulation: simulated,
+    storage: [status, ...stored.filter(Boolean)].join(" · "),
+  };
+}
+
+/** Keep only the timing arrays and a description. Never export jump
+ * coordinates, raw file paths, error stacks, or image data.
+ */
+export function readRun(name: string, input: unknown): Run {
+  const { summary: s, results } = input as { summary: Summary; results: Row[] };
+  if (
+    !s ||
+    !Array.isArray(results) ||
+    !Array.isArray(s.size) ||
+    s.size.length !== 3 ||
+    !s.size.every((k) => Number.isInteger(k) && k > 0)
+  )
+    throw new Error(
+      "Expected a Neuroglancer benchmark with individual results.",
+    );
+  const browser = !!s.viewport;
+  const screen = s.screen ?? [s.viewport?.width, s.viewport?.height];
+  if (screen.length !== 2 || !screen.every(valid) || (!browser && !s.gpu))
+    throw new Error("Choose a GPU benchmark including screen size.");
+  if (!browser && s.count !== results.length)
+    throw new Error("Incomplete benchmark.");
+  const disk: number[] = [],
+    reference: number[] = [],
+    deltas: number[] = [];
+  for (const row of results) {
+    const ms = browser ? row.fence : row.ms;
+    if (!valid(ms) || !Number.isSafeInteger(row.reads) || row.reads < 0)
+      throw new Error("Invalid GPU completion or read count.");
+    if (row.reads === 0) {
+      if (browser) reference.push(ms);
+      continue;
+    }
+    disk.push(ms);
+    if (!browser && valid(row.ram_ms)) {
+      reference.push(row.ram_ms);
+      deltas.push(ms - row.ram_ms);
+    }
+  }
+  if (!disk.length) throw new Error("No jumps requiring reads in this file.");
+  if (!browser && reference.length && reference.length !== disk.length)
+    throw new Error("Incomplete CPU RAM comparison.");
+  const block = Array.isArray(s.block) ? s.block.join(" × ") : s.block;
+  const setup = [
+    browser ? (s.stock ? "Upstream browser" : "Browser") : "OpenGL",
+    screen.join(" × ") + " px",
+    s.views?.join(" / ").toUpperCase(),
+    s.size.join(" × ") + " voxels",
+    s.grid ? s.grid.join(" × ") + " grid per view" : "",
+    block ? block + " blocks" : "",
+    s.tile ? s.tile + "-wide tiles" : "",
+    s.alternate_ends ? "Alternating ends" : s.max_reads ? "Peak reads" : "",
+    s.zoom === "mixed" ? "Mixed zooms" : s.zoom ? s.zoom + " voxels/px" : "",
+    s.mapped_requested
+      ? s.mapped_frames + "/" + s.count + " mapped frames"
+      : "",
+    valid(s.viewer_ms?.p95)
+      ? "Viewer p95 " + s.viewer_ms.p95.toFixed(2) + " ms"
+      : "",
+    s.gpu,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const method = browser
+    ? "Browser times include the WebGL readback. Cached frames needed no disk reads and can include revisits."
+    : "OpenGL times include the readout and GPU synchronization." +
+      (reference.length
+        ? " A CPU RAM replay uses the same bytes, staged before timing, and includes texture upload."
+        : "") +
+      (s.mapped_requested
+        ? " Mapped frames sample the read buffers directly."
+        : "");
+  return {
+    name: name.replace(/\.json$/i, ""),
+    disk: sort(disk),
+    reference: sort(reference),
+    comparison: browser ? "Browser cache" : "CPU RAM",
+    difference: deltas.length ? percentile(sort(deltas), 0.5) : undefined,
+    setup,
+    method,
+    ...hardware(s),
+  };
+}

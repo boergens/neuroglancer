@@ -28,6 +28,8 @@ For a 10,000³ volume (1 TB raw), one 1920 × 1080 display and a 240 Hz refresh 
 
 Open `spindles.html` directly in a browser. It needs no installation or running server. Set the volume dimensions, layout, refresh rate and drive assumptions. Select a drive count to see its timing estimate, required space and packer command. On Linux, expand **Test a candidate drive before packing** to check the read budget on existing data. On the actual machine, replace the example mount paths with independent disks.
 
+Open `latency.html` to inspect saved jump times. For example, record `python -m hdd benchmark demo --direct --verify --compare-ram --output jumps.json` on Linux with an EGL GPU, then choose **Add measurements** and select `jumps.json`. You can change the deadline and refresh rate without repeating the test.
+
 Open [the local guide](hdd/README.md) at **Size the array**. The earlier source-build steps are already done. Use the **HDD** dialog to compare layouts at your display resolution and drive speeds. A 30 ms result is a hardware target. The built-in tests stop at GPU completion and exclude display refresh and scanout.
 
 The optional terminal planner uses Node 24. The browser benchmarks also need `npm install` and `npx playwright install chromium` in this folder. For the TypeScript source, build instructions and full unit tests, see [the fork](https://github.com/boergens/neuroglancer/tree/instant-access). The archive's source revision is recorded in `REVISION`.

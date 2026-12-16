@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: Apache-2.0
+/* global document */
+// Exercise local JSON import and a saved self-contained report, including
+// inputs with markup and private fields that must not reach the output.
+import assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import process from "node:process";
+import { pathToFileURL } from "node:url";
+import { chromium } from "playwright";
+
+const [file] = process.argv.slice(2);
+const temp = await mkdtemp(join(tmpdir(), "latency-"));
+const browser = await chromium.launch({ args: ["--disable-gpu"] });
+try {
+  const page = await browser.newPage();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", (m) => {
+    if (m.type() === "error") errors.push(m.text());
+  });
+  page.on("request", (req) => {
+    if (req.url().startsWith("http")) errors.push(req.url());
+  });
+  const input = (name, summary, results) => ({
+    name: name + ".json",
+    mimeType: "application/json",
+    buffer: Buffer.from(
+      JSON.stringify({
+        summary: { size: [128, 512, 11], ...summary },
+        results,
+      }),
+    ),
+  });
+  await page.goto(pathToFileURL(file).href);
+  assert(await page.locator("#empty").isVisible());
+  await page.locator("#files").setInputFiles([
+    input(
+      "Trial <b>1",
+      {
+        screen: [1920, 1080],
+        simulation: "15k",
+        direct: true,
+        count: 4,
+        gpu: "Test GPU",
+        stripes: 7,
+        views: ["xy"],
+        block: ["full", 256],
+        grid: [1, 7],
+        tile: 128,
+      },
+      [16, 25, 26, 30].map((ms, i) => ({
+        reads: 7,
+        ms,
+        ram_ms: i + 2,
+        position: [987654321, 1, 0],
+      })),
+    ),
+    input(
+      "Browser",
+      {
+        viewport: { width: 1152, height: 720 },
+        io: { simulation: "none", direct: true },
+      },
+      [
+        { reads: 2, fence: 21 },
+        { reads: 0, fence: 6 },
+        { reads: 1, fence: 44 },
+      ],
+    ),
+  ]);
+  await page.locator("#results").waitFor();
+  assert.match(
+    await page.locator("#conditions").textContent(),
+    /Simulated 15,000 RPM/,
+  );
+  assert.match(await page.locator("#on-time").textContent(), /3 of 4/);
+  assert.match(await page.locator("#difference").textContent(), /\+22.00 ms/);
+  assert.equal(await page.locator("#plot path").count(), 2);
+  await page.locator("#display").selectOption("240");
+  assert.match(await page.locator("#on-time").textContent(), /2 of 4/);
+  await page.locator("#target").fill("40");
+  assert.match(await page.locator("#on-time").textContent(), /4 of 4/);
+  await page.getByRole("button", { name: "Browser", exact: true }).click();
+  assert.match(await page.locator("#on-time").textContent(), /1 of 2/);
+  assert.match(await page.locator("#legend").textContent(), /Browser cache/);
+  assert.match(await page.locator("#conditions").textContent(), /unverified/);
+  assert(await page.locator("#difference").isHidden());
+  const downloading = page.waitForEvent("download");
+  await page.locator("#save").click();
+  const saved = join(temp, "timings.html");
+  await (await downloading).saveAs(saved);
+  const text = await readFile(saved, "utf8");
+  assert(!text.includes("987654321"));
+  assert(!text.includes("Trial <b>1"));
+  await page.goto(pathToFileURL(saved).href);
+  assert.equal(await page.locator("#run").inputValue(), "1");
+  assert.equal(await page.locator("#target").inputValue(), "40");
+  assert.equal(await page.locator("#display").inputValue(), "240");
+  assert.match(await page.locator("#on-time").textContent(), /1 of 2/);
+  await page.locator("#run").selectOption("0");
+  assert.equal(
+    await page.locator("#run option").first().textContent(),
+    "Trial <b>1",
+  );
+  assert.equal(await page.locator("#all b").count(), 0);
+  await page.setViewportSize({ width: 320, height: 800 });
+  assert(
+    await page.evaluate(() => document.documentElement.scrollWidth <= 320),
+  );
+  await page
+    .locator("#files")
+    .setInputFiles(input("bad", { screen: [640, 480] }, []));
+  await page.getByRole("alert").waitFor();
+  assert.match(await page.getByRole("alert").textContent(), /GPU benchmark/);
+  assert.equal(await page.locator("#run option").count(), 2);
+  assert.deepEqual(errors, []);
+} finally {
+  await browser.close();
+  await rm(temp, { recursive: true, force: true });
+}

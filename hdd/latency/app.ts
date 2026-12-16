@@ -1,0 +1,313 @@
+// SPDX-License-Identifier: Apache-2.0
+import type { Run } from "./results.js";
+import { percentile, readRun } from "./results.js";
+
+const id = (name: string) => document.getElementById(name)!;
+const pick = id("run") as HTMLSelectElement;
+const display = id("display") as HTMLSelectElement;
+const target = id("target") as HTMLInputElement;
+const files = id("files") as HTMLInputElement;
+const save = id("save") as HTMLButtonElement;
+const template = document.documentElement.cloneNode(true) as HTMLElement;
+type State = { runs: Run[]; selected: number; target: number; display: string };
+const stored: State | [] = JSON.parse(id("measurements").textContent!);
+const runs: Run[] = Array.isArray(stored) ? [] : stored.runs;
+if (!Array.isArray(stored)) {
+  display.value = stored.display;
+  target.value = String(stored.target);
+}
+
+const n = (value: number) => value.toLocaleString("en-US");
+const ms = (value: number) => value.toFixed(2);
+const late = (values: number[], cost: number, goal: number) => {
+  let lo = 0,
+    hi = values.length;
+  while (lo < hi) {
+    const mid = lo + Math.floor((hi - lo) / 2);
+    if (values[mid] + cost < goal) lo = mid + 1;
+    else hi = mid;
+  }
+  return values.length - lo;
+};
+
+function showError(message = "") {
+  id("error").textContent = message;
+  id("error").hidden = !message;
+}
+
+function series(run: Run) {
+  return [
+    { values: run.disk, label: "With reads", color: "var(--accent)" },
+    { values: run.reference, label: run.comparison, color: "var(--ram)" },
+  ].filter((row) => row.values.length);
+}
+
+function plot(run: Run, goal: number, cost: number) {
+  const host = id("plot");
+  const width = Math.max(200, host.clientWidth);
+  const h = 239,
+    left = 45,
+    right = 12,
+    bottom = 203,
+    top = 30;
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 " + width + " " + h);
+  svg.setAttribute("height", String(h));
+  svg.setAttribute("role", "img");
+  svg.setAttribute(
+    "aria-label",
+    "Fraction of jumps complete by elapsed time. Exact percentiles and all misses are in the table.",
+  );
+  const mark = (
+    tag: string,
+    attrs: Record<string, string | number>,
+    label = "",
+  ) => {
+    const item = document.createElementNS(svg.namespaceURI, tag);
+    for (const [key, v] of Object.entries(attrs))
+      item.setAttribute(key, String(v));
+    item.textContent = label;
+    svg.append(item);
+  };
+  const data = series(run);
+  const limit =
+    Math.max(
+      goal * 1.12,
+      ...data.map((r) => percentile(r.values, 0.99) + cost),
+    ) * 1.04;
+  const max = Math.ceil(limit / 5) * 5;
+  const x = (t: number) => left + ((width - left - right) * t) / max;
+  const y = (f: number) => bottom - (bottom - top) * f;
+  const text = { "font-size": 12, fill: "var(--muted)" };
+  for (const p of [0, 0.25, 0.5, 0.75, 1]) {
+    mark("line", {
+      x1: left,
+      y1: y(p),
+      x2: width - right,
+      y2: y(p),
+      stroke: "var(--line)",
+    });
+    mark(
+      "text",
+      { ...text, x: left - 8, y: y(p) + 4, "text-anchor": "end" },
+      100 * p + "%",
+    );
+  }
+  const tick =
+    5 * Math.ceil(max / (5 * Math.max(2, Math.floor((width - left) / 70))));
+  for (let v = 0; v <= max; v += tick) {
+    mark(
+      "text",
+      {
+        ...text,
+        x: x(v),
+        y: bottom + 22,
+        "text-anchor": v === max ? "end" : "middle",
+      },
+      v + " ms",
+    );
+  }
+  const deadline = x(goal);
+  mark("rect", {
+    x: deadline,
+    y: top,
+    width: x(max) - deadline,
+    height: bottom - top,
+    fill: "var(--warn)",
+    opacity: 0.055,
+  });
+  const nearRight = deadline > width - 125;
+  mark(
+    "text",
+    {
+      ...text,
+      x: deadline + (nearRight ? -5 : 5),
+      y: 18,
+      fill: "var(--warn)",
+      "text-anchor": nearRight ? "end" : "start",
+    },
+    goal + " ms deadline",
+  );
+  mark("line", {
+    x1: deadline,
+    x2: deadline,
+    y1: top,
+    y2: bottom,
+    stroke: "var(--warn)",
+    "stroke-dasharray": "3 4",
+  });
+  const legend = id("legend");
+  legend.replaceChildren("Jumps completed over time");
+  for (const [i, { values, label, color }] of data.entries()) {
+    const span = document.createElement("span");
+    span.style.color = color;
+    span.textContent = label;
+    legend.append(span);
+    // Empirical cumulative distribution. Emit only the last jump at a
+    // given horizontal pixel to keep large report paths manageable.
+    let path = "M" + left + " " + bottom;
+    for (let j = 0; j < values.length; ++j) {
+      const t = values[j] + cost;
+      if (t > max) break;
+      if (
+        j + 1 < values.length &&
+        values[j + 1] + cost <= max &&
+        Math.round(x(t)) === Math.round(x(values[j + 1] + cost))
+      )
+        continue;
+      path +=
+        "H" + x(t).toFixed(2) + "V" + y((j + 1) / values.length).toFixed(2);
+    }
+    path += "H" + x(max);
+    mark("path", {
+      d: path,
+      stroke: color,
+      fill: "none",
+      "stroke-width": 2.5,
+      "stroke-dasharray": i ? "6 4" : "none",
+    });
+    const completed = 1 - late(values, cost, goal) / values.length;
+    mark("circle", { cx: deadline, cy: y(completed), r: 4.2, fill: color });
+  }
+  host.replaceChildren(svg);
+}
+
+function row(
+  body: HTMLTableSectionElement,
+  label: string,
+  values: number[],
+  goal: number,
+  cost: number,
+  index?: number,
+) {
+  const tr = body.insertRow();
+  const head = document.createElement("th");
+  head.scope = "row";
+  tr.append(head);
+  if (index === undefined) head.textContent = label;
+  else {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.setAttribute("aria-pressed", String(index === pick.selectedIndex));
+    if (index === pick.selectedIndex) tr.dataset.selected = "";
+    button.textContent = label;
+    button.onclick = () => {
+      pick.selectedIndex = index;
+      render();
+      pick.focus();
+    };
+    head.append(button);
+  }
+  tr.insertCell().textContent = n(values.length);
+  for (const p of [0.5, 0.95, 0.99, 1])
+    tr.insertCell().textContent = ms(percentile(values, p) + cost);
+  const missed = late(values, cost, goal);
+  const cell = tr.insertCell();
+  cell.textContent = n(missed);
+  if (missed) cell.style.color = "var(--warn)";
+  else cell.style.color = "var(--accent)";
+}
+
+function render() {
+  id("empty").hidden = runs.length > 0;
+  id("results").hidden = !runs.length;
+  save.disabled = !runs.length || !target.validity.valid;
+  if (!runs.length) return;
+  const current = runs[pick.selectedIndex];
+  const goal = target.valueAsNumber;
+  if (!target.validity.valid || goal > 1e6) {
+    save.disabled = true;
+    showError("Choose a deadline between 0.01 and 1,000,000 ms.");
+    return;
+  }
+  showError();
+  const cost = Number(display.value) ? 1000 / Number(display.value) : 0;
+  const missed = late(current.disk, cost, goal);
+  const total = current.disk.length;
+  id("on-time").textContent =
+    n(total - missed) + " of " + n(total) + " jumps under " + goal + " ms";
+  id("missed").textContent =
+    n(missed) + " missed · " + ((100 * missed) / total).toFixed(2) + "%";
+  const storage = document.createElement("b");
+  const [type, ...rest] = current.storage.split(" · ");
+  storage.textContent = type;
+  id("conditions").replaceChildren(storage, " · " + rest.join(" · "));
+  id("setup").textContent = current.setup;
+  id("method").textContent =
+    current.method +
+    " " +
+    (cost
+      ? "Every displayed time includes a modeled " + ms(cost) + " ms interval."
+      : "Timings stop at GPU completion.") +
+    " The chart covers at least the 99th percentile. The table includes every outlier.";
+  id("difference").textContent =
+    current.difference === undefined
+      ? ""
+      : "Median paired difference from CPU RAM was " +
+        (current.difference > 0 ? "+" : "") +
+        ms(current.difference) +
+        " ms.";
+  const body = (id("percentiles") as HTMLTableElement).tBodies[0];
+  body.replaceChildren();
+  for (const item of series(current))
+    row(body, item.label, item.values, goal, cost);
+  plot(current, goal, cost);
+  const all = (id("all") as HTMLTableElement).tBodies[0];
+  all.replaceChildren();
+  id("comparison").hidden = runs.length < 2;
+  if (runs.length > 1)
+    runs.forEach((r, i) => row(all, r.name, r.disk, goal, cost, i));
+}
+
+function refresh(index: number) {
+  pick.replaceChildren(...runs.map((r, i) => new Option(r.name, String(i))));
+  pick.selectedIndex = index;
+  render();
+}
+
+id("load").onclick = () => files.click();
+files.onchange = async () => {
+  const errors: string[] = [];
+  const selected = runs.length;
+  for (const f of Array.from(files.files ?? [])) {
+    try {
+      runs.push(readRun(f.name, JSON.parse(await f.text())));
+    } catch (e) {
+      errors.push(f.name + " — " + (e as Error).message);
+    }
+  }
+  files.value = "";
+  if (runs.length > selected) refresh(selected);
+  showError(errors.join(" "));
+};
+
+save.onclick = () => {
+  const state: State = {
+    runs,
+    selected: pick.selectedIndex,
+    display: display.value,
+    target: target.valueAsNumber,
+  };
+  const page = template.cloneNode(true) as HTMLElement;
+  // A filename containing markup must stay inside the inert JSON script.
+  page.querySelector("#measurements")!.textContent = JSON.stringify(
+    state,
+  ).replaceAll("<", "\\u003c");
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(
+    new Blob(["<!doctype html>\n" + page.outerHTML], { type: "text/html" }),
+  );
+  link.download = "neuroglancer-latency.html";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+};
+
+for (const el of [target, display, pick]) el.addEventListener("input", render);
+refresh(Array.isArray(stored) ? 0 : stored.selected);
+let width = 0;
+new ResizeObserver(([entry]) => {
+  if (entry.contentRect.width !== width) {
+    width = entry.contentRect.width;
+    if (width && runs.length) render();
+  }
+}).observe(id("plot"));

@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+    />
+    <title>Jump latency · Neuroglancer</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <header>
+      <svg
+        viewBox="0 0 32 32"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        width="32"
+        height="32"
+        aria-hidden="true"
+      >
+        <circle cx="16" cy="16" r="14" />
+        <circle cx="16" cy="16" r="4" />
+        <path d="M6 16A10 10 0 0 1 16 6M26 16A10 10 0 0 1 16 26M16 16L28 7" />
+      </svg>
+      <b>Neuroglancer</b> <span>Local sections</span>
+      <a
+        href="https://github.com/boergens/neuroglancer/blob/instant-access/hdd/README.md#measurements"
+        target="_blank"
+        rel="noreferrer"
+        >Test guide ↗</a
+      >
+    </header>
+    <main>
+      <div class="heading">
+        <h1>Random jump latency</h1>
+        <button type="button" id="load">Add measurements</button>
+        <input
+          type="file"
+          accept=".json,application/json"
+          multiple
+          hidden
+          id="files"
+          aria-label="Open measurements"
+        />
+        <button type="button" id="save" disabled>Save report</button>
+      </div>
+      <p id="error" role="alert" hidden></p>
+      <section id="empty">
+        <h2>Open a local benchmark</h2>
+        <p>
+          Choose one or more JSON files from the OpenGL or browser tests. The
+          files stay on this computer. To record a test on your drives, use the
+          pack directory in place of <code>PACK</code>.
+        </p>
+        <pre>
+python -m hdd benchmark PACK --direct --compare-ram --verify --count 500 --output jumps.json</pre
+        >
+        <p>
+          Use <b>Save report</b> to keep a copy with timing data and hardware
+          descriptions. It excludes voxel coordinates and image data.
+        </p>
+      </section>
+      <section id="results" hidden>
+        <div class="controls">
+          <label>Measurement<select id="run"></select></label>
+          <label
+            >Deadline (ms)<input
+              type="number"
+              id="target"
+              min="0.01"
+              step="any"
+              value="30"
+              required
+          /></label>
+          <label
+            >Display allowance<select id="display">
+              <option value="0">GPU only</option>
+              <option value="60">+ 1 interval at 60 Hz</option>
+              <option value="90">+ 1 interval at 90 Hz</option>
+              <option value="120">+ 1 interval at 120 Hz</option>
+              <option value="144">+ 1 interval at 144 Hz</option>
+              <option value="165">+ 1 interval at 165 Hz</option>
+              <option value="240">+ 1 interval at 240 Hz</option>
+              <option value="360">+ 1 interval at 360 Hz</option>
+              <option value="480">+ 1 interval at 480 Hz</option>
+            </select></label
+          >
+        </div>
+        <p id="conditions"></p>
+        <div class="panel">
+          <div class="headline" aria-live="polite">
+            <h2 id="on-time"></h2>
+            <span id="missed"></span>
+          </div>
+          <div id="legend"></div>
+          <div id="plot"></div>
+          <div class="scroll">
+            <table id="percentiles">
+              <thead>
+                <tr>
+                  <th>Time in ms</th>
+                  <th>Jumps</th>
+                  <th>Median</th>
+                  <th>p95</th>
+                  <th>p99</th>
+                  <th>Max</th>
+                  <th>Missed</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+          <p id="difference"></p>
+        </div>
+        <div class="notes">
+          <p id="setup"></p>
+          <p id="method"></p>
+        </div>
+        <div id="comparison" hidden>
+          <h2>Compare measurements</h2>
+          <p>
+            Only jumps requiring reads are counted here. Select a measurement to
+            inspect the distribution above.
+          </p>
+          <div class="scroll">
+            <table id="all">
+              <thead>
+                <tr>
+                  <th>Measurement</th>
+                  <th>Jumps</th>
+                  <th>Median</th>
+                  <th>p95</th>
+                  <th>p99</th>
+                  <th>Max</th>
+                  <th>Missed</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+      <footer>
+        All timing calculations run locally. A deadline miss includes a jump
+        finishing exactly at the deadline. A display allowance adds one fixed
+        refresh interval to each observation. Physical scanout, input delay and
+        panel response are unmeasured.
+      </footer>
+    </main>
+    <script type="application/json" id="measurements">
+      []
+    </script>
+    <script type="module" src="./app.ts"></script>
+  </body>
+</html>
