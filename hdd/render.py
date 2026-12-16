@@ -78,7 +78,7 @@ class SectionRenderer:
 
             if not reader.batch:
                 raise ValueError("Mapped reads require --direct and Linux AIO")
-            self.pool = MappedPool(ctx)
+            self.pool = MappedPool(ctx, reader)
         self.programs = {}
         for use_buffer in [False, True] if mapped else [False]:
             prefix = "#version 330\n" + ("#define MAPPED\n" if use_buffer else "")
@@ -154,14 +154,6 @@ class SectionRenderer:
                 # Changing the display geometry can replace the mapped pool.
                 self.resident.clear()
             self.pool.prepare(self.index, camera.views, target.size, MAX_TEXTURES)
-            mapped = (
-                len(regions) <= len(self.pool.slots)
-                and self.reader.can_batch(regions)
-                and all(r.count <= len(self.pool.slots[0].data) for r in regions)
-            )
-            if mapped != self.mapped:
-                self.resident.clear()
-            self.mapped = mapped
         cached, missing = [], []
         next_frame = {}
         for r in regions:
@@ -172,18 +164,39 @@ class SectionRenderer:
             else:
                 missing.append(r)
         self.resident.clear()
+        slots = None
+        if self.pool:
+            available = self.pool.available()
+            # A cached winner needs only its original slot. Its peer may
+            # still be in flight, or may already be free for a new read.
+            if missing and (self.mapped or not cached):
+                self.mapped = (
+                    keep
+                    and len(missing) * self.reader.copies + len(cached)
+                    <= len(available)
+                    and self.reader.can_batch(missing)
+                    and all(r.count <= len(self.pool.slots[0].data) for r in missing)
+                )
+                if not self.mapped and cached:
+                    # A frame uses one shader and one storage type.
+                    cached.clear()
+                    next_frame.clear()
+                    missing = regions
+            if self.mapped:
+                slots = available
+        if slots is None:
+            slots = list(range(MAX_TEXTURES))
         counts = Counter(r.block.disk for r in missing)
-        slots = list(range(len(self.pool.slots) if self.mapped else MAX_TEXTURES))
         for _, (slot, _, _) in cached:
             slots.remove(slot)
         options = {}
         if self.mapped and missing:
             # With AIO, the destination must be chosen before submission.
-            # Completion order can differ for every frame.
-            destinations = dict(zip(missing, slots))
-            options["buffers"] = [
-                self.pool.slots[slot].data for slot in destinations.values()
-            ]
+            # With two copies only the winner's destination is drawn.
+            assigned = slots[: len(missing) * self.reader.copies]
+            buffers = [self.pool.slots[slot].data for slot in assigned]
+            destinations = {id(buf): slot for buf, slot in zip(buffers, assigned)}
+            options["buffers"] = buffers
         dispatched = delivered = start
 
         def prepare():
@@ -234,7 +247,7 @@ class SectionRenderer:
                         raw = data.obj if isinstance(data, memoryview) else data
                         capture[region.block] = region.start, raw, region.count
                     if self.mapped:
-                        slot = destinations[region]
+                        slot = destinations[id(data.obj)]
                     else:
                         slot = slots[i % MAX_TEXTURES]
                         self.textures[slot].write(

@@ -36,6 +36,7 @@ const x = (...args) =>
 const python = process.env.PYTHON || "python3";
 const mode = process.env.NG_HDD_TEST_FULLSCREEN ? "fullscreen" : "window";
 const sweep = !!process.env.NG_HDD_TEST_SWEEP;
+const mirrors = !!process.env.NG_HDD_TEST_MIRRORS;
 const temp = await mkdtemp(join(tmpdir(), "ng-hdd-test-"));
 let server, browser;
 try {
@@ -52,6 +53,9 @@ try {
     "64",
     "--grid",
     mode === "window" ? "2x2" : "1x2",
+    ...(mirrors
+      ? ["--mirror-drives", ...Array(mode === "window" ? 12 : 6).fill(temp)]
+      : []),
   ]);
   server = spawn(
     python,
@@ -181,6 +185,7 @@ while True:
   console.log(report);
   assert.match(report, mode === "window" ? /1042 × 680/ : /1440 × 900/);
   assert.match(report, /48 jumps with reads/);
+  if (mirrors) assert.match(report, /second copy served [1-9]\d* of \d+ reads/);
   assert.match(
     report,
     sweep

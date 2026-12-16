@@ -265,9 +265,26 @@ python -m hdd pack /data/volume.npy /data/mirrored \
 python -m hdd serve /data/mirrored --direct --native
 ```
 
-Both sets are checked at startup. If a file is offline, pass `--read-from primary` or `--read-from mirror` to `serve` or `benchmark` to use the intact set. Racing both sets uses per-drive threads. A read error is logged and the surviving response can still be displayed. The timing dialog counts reads served by the second copy and errors observed during the test. An error on an unfinished read may arrive later. If both reads fail, the operation fails. This is an immutable copy made at pack time, with no automatic rebuild or protection against silent data corruption.
+Both sets are checked at startup. If a file is offline, pass `--read-from primary` or `--read-from mirror` to `serve` or `benchmark` to use the intact set. A read error is logged and the surviving response can still be displayed. The timing dialog counts reads served by the second copy and errors observed during the test. An error on an unfinished read may arrive later. If both reads fail, the operation fails. This is an immutable copy made at pack time, with no automatic rebuild or protection against silent data corruption.
 
-In a 500-jump XY test (3072 × 2304 × 128, 5 × 3 grid, 768-side blocks, one NVMe device and simulated 7,200 RPM delays), GPU completion missed 30 ms on 79 jumps with one copy and 34 with two. With simulated 15,000 RPM delays the counts were zero and one. The single-copy runs used Linux AIO. The mirrored runs used threads. These results do not establish a reliable timing advantage. I would start with a single copy and measure the actual drives.
+The native Linux path can race both copies with `--direct --engine aio`, including with `--mapped`. Each drive reads into a separate buffer. A slow drive and its destination stay reserved until [completion](https://man7.org/linux/man-pages/man2/io_getevents.2.html), even after the winning copy appears on screen. If the next jump needs the same stripe, the free drive can start immediately. The other drive joins if the data is still needed when it becomes free. The benchmark waits for any remaining reads before checking storage counters. Compare logical `requested_bytes` with `physical_bytes` across both copies. The browser, portable renderer and frames needing multiple reads per stripe use per-drive threads.
+
+#### Does a second copy help?
+
+These are **misses of 30 ms** including two 240 Hz display intervals. In each cell compare the primary alone with both copies. The primary and its mirror were on opposite NVMe devices with simulated mechanical delays. The same jumps ran with `--direct --engine aio --mapped --verify --compare-ram` on a 1920 × 1080 target and NVIDIA L4. No physical HDD or display was measured.
+
+| Simulated service                         | Jumps per run | XY, 7 → 14 drives | Three panels, 9 → 18 drives |
+| ----------------------------------------- | ------------: | ----------------: | --------------------------: |
+| 15,000 RPM, whole drive                   |          1000 |             0 → 0 |                       0 → 0 |
+| 15,000 RPM, limited travel                |          1000 |             0 → 0 |                       0 → 0 |
+| 7,200 RPM, whole drive                    |          1000 |         676 → 591 |                   700 → 580 |
+| 7,200 RPM, limited travel                 |          1000 |            16 → 0 |                       0 → 0 |
+| 15,000 RPM, maximum delay, limited travel |           500 |             0 → 0 |                       0 → 0 |
+| 7,200 RPM, maximum delay, limited travel  |           500 |            8 → 22 |                     15 → 23 |
+
+The first four rows used `--suite --count 250 --seed 518`. The last two used `--zoom 1.3635 --max-reads --count 500 --seed 518` and a `-worst` profile, forcing full rotation, the longest assumed seek and the slowest transfer for **both** drives. XY used 6144 × 4096 × 512 with 256-high bands. Three views used 2304³ with 384-high bands. Tile width was 128. Limited travel modeled the 1 TB example (18.2% and 42.4% at 15,000 RPM, 0.91% and 2.12% at 7,200 RPM). The measurements used the smaller test volumes for real bytes and the larger hypothetical drive spans for simulated delays.
+
+Racing doubled physical traffic in these runs. It improved the median with variable delays, but cannot avoid a long wait shared by both copies. Start with one copy and measure your own hardware.
 
 ## Measurements
 
@@ -324,7 +341,7 @@ Add `--compare-resident` to time a separate redraw immediately after each measur
 
 On 64-bit Linux with `libaio` installed and `--direct`, the renderer can submit all independent reads together. It falls back to per-drive threads if the library is unavailable or one drive needs multiple reads. Choose `--engine aio` to require the library or `--engine threads` to test the portable path. `--verify` samples the rendered image against the bytes read after each timed frame.
 
-The optional **`--mapped`** path lets Linux AIO fill page-aligned, persistently mapped OpenGL buffers. The fragment shader looks up the bytes directly. This avoids a CPU-side texture upload but may require GPU reads from system memory. It needs a driver supporting OpenGL 4.4 or `GL_ARB_buffer_storage`, a mapping accepted by direct I/O, and one copy per stripe. To test a mirrored pack, select one side with `--read-from primary`. Try both paths on the target GPU.
+The optional **`--mapped`** path lets Linux AIO fill page-aligned, persistently mapped OpenGL buffers. The fragment shader looks up the bytes directly. This avoids a CPU-side texture upload but may require GPU reads from system memory. It needs a driver supporting OpenGL 4.4 or `GL_ARB_buffer_storage` and a mapping accepted by direct I/O. On a mirrored pack, compare racing both sides with `--read-from primary`. Try both upload paths on the target GPU.
 
 ```sh
 python -m hdd serve /data/volume-hdd --native --direct --mapped
@@ -332,7 +349,7 @@ python -m hdd benchmark /data/volume-hdd --screen 3840x2160 --direct --mapped \
   --count 1000 --verify --compare-ram --refresh-hz 240 --output build/mapped.json
 ```
 
-The mapped pool holds at most 32 regions and 128 MiB, independent of volume size. An [OpenGL fence](https://github.com/KhronosGroup/OpenGL-Refpages/blob/main/gl4/glFenceSync.xml) after the last draw using those bytes lets the next direct write begin as soon as sampling is complete. Frames requiring repeated reads on a drive or exceeding the pool use the usual upload path. Check `mapped_frames` in the benchmark or the count in the **HDD** results. In this mode, `--compare-ram` still stages ordinary CPU bytes and uploads textures, so the paired difference includes the change in upload method. The separate `texture_pool_redraw` result can use mapped buffers. A mapped buffer can reside in host memory.
+The mapped pool covers at most 32 visible regions under a 128 MiB total cap, independent of volume size. A mirrored pool can use up to three destinations per region for two new reads and an unfinished read. An [OpenGL fence](https://github.com/KhronosGroup/OpenGL-Refpages/blob/main/gl4/glFenceSync.xml) after the last draw using those bytes lets the next direct write begin as soon as sampling is complete. Frames requiring repeated reads on a drive or exceeding the pool use the usual upload path. Check `mapped_frames` in the benchmark or the count in the **HDD** results. In this mode, `--compare-ram` still stages ordinary CPU bytes and uploads textures, so the paired difference includes the change in upload method. The separate `texture_pool_redraw` result can use mapped buffers. A mapped buffer can reside in host memory.
 
 `service_ms` measures the busiest stripe in each jump. AIO records the later of the first observed completion and any simulated deadline. `viewer_ms` is the remaining time to GPU completion, including dispatch and scheduling overhead. Its p95 helps replace the default 7 ms viewer budget. Work can overlap and the observed completion can include time spent waiting for the event loop.
 

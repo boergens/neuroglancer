@@ -343,6 +343,9 @@ async def time_jumps(nav, renderer, overlay, size, target_ms):
         ram_renderer = SectionRenderer(ctx, replay)
         stack.callback(ram_renderer.release)
         ctx.finish()
+        if reader.copies == 2:
+            await reader.finish_io()
+            initial_errors = reader.stats()["read_errors"]
         for i in range(48):
             glfw.poll_events()
             if (
@@ -392,6 +395,12 @@ async def time_jumps(nav, renderer, overlay, size, target_ms):
             )
         if not nav.testing:
             return
+        if reader.copies == 2:
+            # A losing copy can fail after the winner has been drawn.
+            # Count late errors without charging the wait to a timed frame.
+            await reader.finish_io()
+            errors = reader.stats()["read_errors"] - initial_errors
+            samples[-1]["readErrors"] += errors - sum(s["readErrors"] for s in samples)
     nav.timing = dict(
         screen=size,
         views=views,

@@ -240,6 +240,7 @@ class Reader:
         self.folder = folder.resolve()
         self.batch = None
         self.batch_count = 0
+        self.threaded_mirrors = set()
         self.dataset_id = manifest["id"]
         if simulation != "none" and simulation.removesuffix("-worst") not in PROFILES:
             raise ValueError("Unknown drive profile")
@@ -324,23 +325,41 @@ class Reader:
         """The native renderer exclusively owns this reader for one frame at a time."""
         if engine == "threads":
             return
-        if self.copies == 2:
-            if engine == "aio":
-                raise ValueError("Racing mirrors require per-drive threads")
-            return
         if not self.direct:
             if engine == "aio":
                 raise ValueError("Linux AIO requires --direct")
             return
         from .direct import DirectBatch
+        from .race import MirrorBatch
 
         try:
-            self.batch = DirectBatch(self.disks)
+            self.batch = (MirrorBatch if self.copies == 2 else DirectBatch)(self.disks)
         except OSError:
             if engine == "aio":
                 raise
         else:
             self.resources.callback(self.batch.close)
+
+    def drain_mirrors(self):
+        if self.copies == 2 and self.batch:
+            self.batch.drain()
+
+    async def finish_io(self):
+        """Fence the slower copies when changing engines or sampling I/O totals."""
+        self.drain_mirrors()
+        if self.threaded_mirrors:
+            # Cancelling a future cannot stop a preadv already running.
+            # Each spindle has its own single-worker FIFO, so a no-op
+            # following those reads also fences the corresponding buffer.
+            loop = asyncio.get_running_loop()
+            await asyncio.gather(
+                *(
+                    loop.run_in_executor(drive.pool, lambda: None)
+                    for stripe in self.threaded_mirrors
+                    for drive in stripe.drives
+                )
+            )
+            self.threaded_mirrors.clear()
 
     def can_batch(self, regions):
         return bool(
@@ -353,6 +372,8 @@ class Reader:
     async def read_regions(self, regions, on_submit=None, *, buffers=None):
         """Run optional GPU preparation while the physical reads are in flight."""
         if self.can_batch(regions):
+            if self.threaded_mirrors:
+                await self.finish_io()
             self.batch_count += 1
             async with aclosing(self.batch.read(regions, on_submit, buffers)) as reads:
                 async for value in reads:
@@ -360,11 +381,16 @@ class Reader:
             return
         if buffers is not None:
             raise ValueError("Mapped destinations require a direct batch")
+        # Threads use the same per-drive buffers as unmapped AIO.
+        if regions:
+            self.drain_mirrors()
         loop = asyncio.get_running_loop()
         futures = {}
         for region in regions:
             b = region.block
             drive = self.disks[b.disk]
+            if self.copies == 2:
+                self.threaded_mirrors.add(drive)
             f = drive.submit(loop, b.offset + region.start, region.count)
             futures[f] = region
         try:
@@ -389,6 +415,7 @@ class Reader:
         self.resources.close()
 
     async def read(self, block: Block, tiles: list[Tile]):
+        self.drain_mirrors()
         start, count = byte_span(tiles)
         if count > self.index.layout.max_block_bytes:
             # A browser can ask for two remote tiles in the same long band,
@@ -403,6 +430,8 @@ class Reader:
                 data.update(zip(half, await self.read(block, half)))
             return [data[t] for t in tiles]
         disk = self.disks[block.disk]
+        if self.batch and self.copies == 2:
+            self.threaded_mirrors.add(disk)
         data = await disk.submit(
             asyncio.get_running_loop(), block.offset + start, count
         )
@@ -423,6 +452,8 @@ class Reader:
             if self.copies == 2
             else 0,
             "read_errors": sum(d.failures for d in self.physical),
+            "physical_reads": sum(d.reads for d in self.physical),
+            "physical_bytes": sum(d.bytes for d in self.physical),
             "reads": [d.reads for d in self.disks],
             "bytes": [d.bytes for d in self.disks],
             "service_ms": [d.service_ms for d in self.disks],

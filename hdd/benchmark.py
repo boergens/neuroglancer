@@ -372,10 +372,12 @@ async def benchmark(args):
                 )
             if i < 0:
                 first = row
+                await reader.finish_io()
                 initial_bytes = io_bytes()
                 initial_io = reader.stats()
             else:
                 rows.append({**row, "position": camera.position, "zoom": camera.zoom})
+        await reader.finish_io()
         final_bytes = io_bytes()
         actual = (
             None
@@ -384,6 +386,7 @@ async def benchmark(args):
         )
         requested = sum(r["bytes"] for r in rows)
         final_io = reader.stats()
+        physical_bytes = final_io["physical_bytes"] - initial_io["physical_bytes"]
         elapsed = [r["ms"] for r in rows]
         report = {
             "measurement": "read completion"
@@ -425,11 +428,15 @@ async def benchmark(args):
             "reads": distribution([row["reads"] for row in rows]),
             "bytes": distribution([row["bytes"] for row in rows]),
             "requested_bytes": requested,
+            "physical_bytes": physical_bytes,
+            "physical_reads": final_io["physical_reads"] - initial_io["physical_reads"],
             "placement": reader.placement,
             "guard_reads": final_io["guard_reads"] - initial_io["guard_reads"],
             "split_reads": final_io["split_reads"] - initial_io["split_reads"],
             "kernel_read_bytes": actual,
-            "storage_io_accounted": None if actual is None else actual >= requested > 0,
+            "storage_io_accounted": None
+            if actual is None
+            else actual >= physical_bytes >= requested > 0,
             "levels": sorted(set(row["level"] for row in rows)),
             "verified_pixels": sum(row.get("verified_pixels", 0) for row in rows),
         }

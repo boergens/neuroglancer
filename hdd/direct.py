@@ -80,13 +80,15 @@ def library():
 
 
 class DirectBatch:
-    def __init__(self, disks):
+    def __init__(self, disks, *, depth=None):
         self.lib = library()
         self.disks = disks
         self.capacity = min(2048, len(disks))
-        self.jobs = (Read * self.capacity)()
-        self.addresses = (c.POINTER(Read) * self.capacity)()
-        self.events = (Completion * self.capacity)()
+        if depth is None:
+            depth = self.capacity
+        self.jobs = (Read * depth)()
+        self.addresses = (c.POINTER(Read) * depth)()
+        self.events = (Completion * depth)()
         for i, job in enumerate(self.jobs):
             self.addresses[i] = c.pointer(job)
             job.data = i
@@ -95,7 +97,7 @@ class DirectBatch:
         self.busy = False
         self.fd = os.eventfd(0, os.EFD_CLOEXEC | os.EFD_NONBLOCK)
         try:
-            check(self.lib.io_setup(self.capacity, c.byref(self.handle)))
+            check(self.lib.io_setup(depth, c.byref(self.handle)))
         except BaseException:
             os.close(self.fd)
             raise

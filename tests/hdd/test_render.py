@@ -272,6 +272,9 @@ class RenderTests(unittest.IsolatedAsyncioTestCase):
     async def test_mapped_reuse(self):
         await self.check_reuse(mapped=True)
 
+    async def test_mapped_mirrors_resize_and_fallback(self):
+        await self.check_render(("full", 64), (1, 2), mapped=True, mirrored=True)
+
     async def test_render(self):
         await self.check_render(96)
 
@@ -394,7 +397,7 @@ class RenderTests(unittest.IsolatedAsyncioTestCase):
                 )
             self.assertEqual(ctx.error, "GL_NO_ERROR")
 
-    async def check_render(self, block, grid=(3, 2), *, mapped=False):
+    async def check_render(self, block, grid=(3, 2), *, mapped=False, mirrored=False):
         try:
             ctx = moderngl.create_standalone_context(backend="egl")
         except Exception as exc:
@@ -408,7 +411,12 @@ class RenderTests(unittest.IsolatedAsyncioTestCase):
         data = np.random.default_rng(7).integers(
             0, 256, size=size[::-1], dtype=np.uint8
         )
-        pack(data, folder, layout)
+        pack(
+            data,
+            folder,
+            layout,
+            mirror_drives=[folder] * layout.disks if mirrored else None,
+        )
         levels = [data]
         while max(levels[-1].shape) > layout.tile_size:
             levels.append(next_level(levels[-1]))

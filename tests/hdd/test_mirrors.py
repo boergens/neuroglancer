@@ -105,7 +105,7 @@ class MirrorTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.reader.topology["shared"])
         self.assertFalse(self.reader.independent_hdds)
         self.assertEqual(self.reader.copies, 2)
-        with self.assertRaisesRegex(ValueError, "threads"):
+        with self.assertRaisesRegex(ValueError, "--direct"):
             self.reader.enable_batches("aio")
         for name in ("primary", "mirror"):
             reader = Reader(self.path, read_from=name)

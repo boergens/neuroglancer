@@ -103,8 +103,9 @@ class Slot:
 class MappedPool:
     """Allocate per visible region, independent of the number of spindles."""
 
-    def __init__(self, ctx):
+    def __init__(self, ctx, reader):
         self.ctx = ctx
+        self.reader = reader
         self.gl = functions(ctx)
         self.slots = []
         self.key = None
@@ -136,10 +137,15 @@ class MappedPool:
         self.release()
         bounds = [index.bounds(p.width, p.height) for p in panels(views, *screen)]
         size = max(b["max_bytes_per_read"] for b in bounds)
-        count = min(
+        regions = min(
             limit,
             index.layout.disks,
             sum(b["max_blocks_per_panel"] for b in bounds),
+        )
+        # Give both copies independent destinations, plus space for one
+        # previous frame of stragglers within the same total memory cap.
+        count = min(
+            regions * (3 if self.reader.copies == 2 else 1),
             POOL_BYTES // (size + ALIGNMENT),
         )
         if size + ALIGNMENT <= self.ctx.info["GL_MAX_TEXTURE_BUFFER_SIZE"]:
@@ -151,7 +157,14 @@ class MappedPool:
                 raise
         self.key = (views, screen)
 
+    def available(self):
+        if self.reader.copies == 1:
+            return list(range(len(self.slots)))
+        reserved = self.reader.batch.reserved()
+        return [i for i, slot in enumerate(self.slots) if id(slot.data) not in reserved]
+
     def release(self):
+        self.reader.drain_mirrors()
         self.wait()
         while self.slots:
             self.slots.pop().release()
