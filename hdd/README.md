@@ -395,6 +395,8 @@ Use `--direct` on Linux where the filesystem supports aligned direct I/O. This b
 2. The timer starts with the camera change. It ends after the viewer is ready and a synchronous one-pixel WebGL readback completes. This includes GPU work and synchronization overhead. It excludes later monitor refresh and scanout. The **Use … ms viewer budget** button takes the maximum or p95 of elapsed time minus the busiest stripe's service duration. Check that the test represents the intended load.
 3. For a physical input-to-display test, use a high-speed camera or a photodiode synchronized with the input event. Include cold distant jumps, scale boundaries, edges and repeated rapid changes. Re-test at the display's actual refresh rate.
 
+Before opening the local viewer, set **Display Hz** and **Add one interval for scanout** in **HDD**. **T**, **Shift+T** and **Ctrl+T** report GPU completion, then add one or two display intervals to each sample to count modeled misses. The **Plan** line uses your settings. A **Mode** line appears in fullscreen if the monitor reports a different nominal refresh rate. Some systems do not report a rate. The timing tests use hidden frames. Use live timing to include buffer swaps and an optical measurement to check when the image becomes visible.
+
 ### Time live jumps on a real screen
 
 In the local OpenGL window, press **L**. Use **J** then **Enter**, **R**, **Alt+J**, direct paste or right click. The upper and lower right corners each contain a 32-pixel square on a normal desktop display. The squares alternate black and white in the same back buffer as the completed image. Ordinary redraws, wheel zoom, dragging and the hidden **T** test do not switch the markers. A jump to the unchanged camera has no effect.

@@ -33,6 +33,8 @@ To check real display latency, press **L** in the local window. Record the input
 
 Press **Ctrl+T** in the local window to test peak reads on both sides of each change in image resolution. The terminal equivalent is `python -m hdd benchmark demo --direct --zoom sweep --max-reads --count 120 --verify` on Linux with EGL.
 
+The **T** tests show GPU completion and a separate estimate including the refresh and scanout settings from **HDD**. In fullscreen, look for a **Mode** line if the reported refresh rate differs from the plan. Use **L** to time actual jumps and check when the image appears on your screen.
+
 If you have spare RAM, try `python -m hdd serve demo --native --overview-mib 512`. The local window preloads whole coarse levels up to that budget. The **HDD** dialog shows which levels fit. The **T** tests always read from storage. Use **L** to include interactive jumps served from RAM.
 
 On Linux with `libaio` and a compatible OpenGL 4.4 driver, also try `python -m hdd serve demo --native --direct --mapped`. This sends direct reads into OpenGL buffers. Compare both modes using **Shift+T**. After returning to the browser, **HDD** shows the measured drive estimate for the screen and panels you tested. Use **Slowest measured** to include every observed viewer delay in the estimate or select **95th percentile**. Change the target and refresh rate to recount misses.

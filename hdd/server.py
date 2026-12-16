@@ -144,11 +144,21 @@ class NativeWindow(LocalOnly, tornado.web.RequestHandler):
             target_ms = state.get("targetMs", 30)
             if type(target_ms) not in (float, int) or not 0 < target_ms <= 1e9:
                 raise ValueError("Invalid timing target")
+            refresh_hz = state.get("refreshHz", 240)
+            display_intervals = state.get("displayIntervals", 2)
+            if type(refresh_hz) not in (float, int) or not 0 < refresh_hz <= 1e9:
+                raise ValueError("Invalid refresh rate")
+            if type(display_intervals) is not int or display_intervals not in (1, 2):
+                raise ValueError("Invalid display allowance")
         except (TypeError, ValueError, RecursionError) as error:
-            raise tornado.web.HTTPError(400, reason="Invalid camera") from error
+            raise tornado.web.HTTPError(
+                400, reason="Invalid camera or timing settings"
+            ) from error
         options = dict(
             camera=asdict(camera),
             target_ms=target_ms,
+            refresh_hz=refresh_hz,
+            display_intervals=display_intervals,
             folder=self.settings["pack_folder"],
             direct=self.reader.direct,
             mapped=self.settings["mapped"],

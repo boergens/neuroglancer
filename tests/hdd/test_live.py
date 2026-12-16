@@ -3,7 +3,7 @@
 
 import unittest
 
-from hdd.live import LiveJumps
+from hdd.live import LiveJumps, display_estimates
 
 
 class Screen:
@@ -15,6 +15,21 @@ class Screen:
 
 
 class LiveJumpTests(unittest.TestCase):
+    def test_hidden_frames_include_planned_and_reported_rates(self):
+        times = [5, 20, 20.01, 30]
+        self.assertEqual(
+            display_estimates(times, 30, 200, 2, 60),
+            [
+                "Plan 200 Hz   +10.00 ms refresh + scanout   3/4 modeled misses",
+                "Mode 60 Hz   +33.33 ms refresh + scanout   4/4 modeled misses",
+            ],
+        )
+        for mode in (None, 0, 200):
+            self.assertEqual(
+                display_estimates(times, 30, 200, 1, mode),
+                ["Plan 200 Hz   +5.00 ms refresh   1/4 modeled misses"],
+            )
+
     def test_ticket_only_for_presented_jump(self):
         test = LiveJumps()
         screen = Screen()

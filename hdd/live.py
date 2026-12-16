@@ -6,6 +6,23 @@ from collections import deque
 from .benchmark import distribution
 
 
+def display_estimates(elapsed, target_ms, refresh_hz, intervals, monitor_hz):
+    """Apply the planner's display budget to hidden frames, never to live swaps."""
+    lines = []
+    rates = [("Plan", refresh_hz)]
+    if monitor_hz and monitor_hz > 0 and monitor_hz != refresh_hz:
+        rates.append(("Mode", monitor_hz))
+    for label, hz in rates:
+        display_ms = 1000 * intervals / hz
+        misses = sum(t + display_ms >= target_ms for t in elapsed)
+        allowance = "refresh + scanout" if intervals == 2 else "refresh"
+        lines.append(
+            f"{label} {hz:g} Hz   +{display_ms:.2f} ms {allowance}   "
+            f"{misses}/{len(elapsed)} modeled misses"
+        )
+    return lines
+
+
 class LiveJumps:
     """One timestamp per explicit jump, with no per-pixel timing or forced sync."""
 

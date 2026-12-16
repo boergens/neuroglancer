@@ -102,9 +102,17 @@ try {
       /into RAM at 2× voxel spacing/,
     );
   await plan.getByLabel("Target (ms)").fill("28");
+  await plan.getByLabel("Display Hz").fill("165");
+  if (sweep) await plan.getByLabel("Add one interval for scanout").uncheck();
+  const launch = page.waitForRequest(
+    (req) => req.method() === "POST" && req.url().endsWith("/present"),
+  );
   await plan
     .getByRole("button", { name: /Open (fullscreen|local window)/ })
     .click();
+  const settings = (await launch).postDataJSON();
+  assert.equal(settings.refreshHz, 165);
+  assert.equal(settings.displayIntervals, sweep ? 1 : 2);
   const windowId = x(
     "search",
     "--sync",
@@ -217,6 +225,11 @@ while True:
         : /peak reads/,
   );
   assert.match(report, /missed 28 ms/);
+  assert.match(
+    report,
+    sweep ? /Adding one 165 Hz interval/ : /Adding two 165 Hz intervals/,
+  );
+  if (mode === "window") assert.doesNotMatch(report, /Fullscreen mode/);
   assert.match(report, /Replaying the same bytes from RAM/);
   assert.match(report, /Median paired difference/);
   assert.match(report, /For the tested panels .* maximum viewer time/);

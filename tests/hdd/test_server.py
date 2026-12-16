@@ -172,7 +172,13 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
                 400,
             )
             for bad in (0, True, "28", float("inf")):
-                response = await request(url, {**camera, "targetMs": bad}, base[:-1])
+                for key in ("targetMs", "refreshHz"):
+                    response = await request(url, {**camera, key: bad}, base[:-1])
+                    self.assertEqual(response.code, 400)
+            for bad in (0, True, 1.5, 3, "2"):
+                response = await request(
+                    url, {**camera, "displayIntervals": bad}, base[:-1]
+                )
                 self.assertEqual(response.code, 400)
             launch.assert_not_awaited()
             response = await request(
@@ -194,15 +200,28 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(options["overview_mib"], 32)
             self.assertFalse(options["fullscreen"])
             self.assertEqual(options["target_ms"], 30)
+            self.assertEqual(options["refresh_hz"], 240)
+            self.assertEqual(options["display_intervals"], 2)
             timing = dict(screen=[1920, 1080], views=["xy"], samples=[])
             launch.return_value.communicate.return_value = (
                 json.dumps({**camera, "timing": timing, "folder": "private"}).encode(),
                 None,
             )
-            response = await request(url, {**camera, "targetMs": 25.5}, base[:-1])
+            response = await request(
+                url,
+                {
+                    **camera,
+                    "targetMs": 25.5,
+                    "refreshHz": 119.88,
+                    "displayIntervals": 1,
+                },
+                base[:-1],
+            )
             self.assertEqual(json.loads(response.body), {**camera, "timing": timing})
             options = json.loads(launch.return_value.communicate.await_args.args[0])
             self.assertEqual(options["target_ms"], 25.5)
+            self.assertEqual(options["refresh_hz"], 119.88)
+            self.assertEqual(options["display_intervals"], 1)
 
     async def test_coalesces_and_measures(self):
         conn = await self.connect()

@@ -16,7 +16,7 @@ import moderngl
 from .benchmark import RamReplay, distribution, target_camera, timed_frame
 from .blind import PAIRS, Comparison, stage
 from .layout import AXES
-from .live import LiveJumps
+from .live import LiveJumps, display_estimates
 from .overlay import Overlay
 from .reader import Reader
 from .render import SectionRenderer, color_target
@@ -467,7 +467,9 @@ async def blind_jumps(nav, renderer, overlay, anchor, screen, target_ms):
         return
 
 
-async def time_jumps(nav, renderer, overlay, size, target_ms):
+async def time_jumps(
+    nav, renderer, overlay, size, target_ms, refresh_hz, display_intervals, monitor_hz
+):
     """Leave the displayed camera intact and measure hidden frames, including the HUD."""
     reader = renderer.reader
     ctx = renderer.ctx
@@ -547,6 +549,7 @@ async def time_jumps(nav, renderer, overlay, size, target_ms):
         samples=samples,
         maxReads=nav.max_reads,
         sweep=nav.sweep,
+        monitorHz=monitor_hz,
     )
     elapsed = [s["elapsed"] for s in samples]
     elapsed_stats = distribution(elapsed)
@@ -567,11 +570,13 @@ async def time_jumps(nav, renderer, overlay, size, target_ms):
         else "Peak reads at 1.3635 voxels/px"
         if nav.max_reads
         else "Mixed zooms and positions",
-        f"Median {elapsed_stats['median']:.1f}   p95 {elapsed_stats['p95']:.1f}   Max {elapsed_stats['max']:.1f} ms",
+        f"GPU completion   Median {elapsed_stats['median']:.1f}   p95 {elapsed_stats['p95']:.1f}   Max {elapsed_stats['max']:.1f} ms",
         f"RAM median {ram['median']:.1f}   p95 {ram['p95']:.1f}   Paired gap {delta['median']:+.1f} ms",
-        f"{misses} missed {target_ms:g} ms. Peak {peak} read(s) per stripe.",
-        f"{mode} I/O, {delay}",
-        "GPU completion before display refresh and scanout",
+        f"{misses}/48 missed {target_ms:g} ms before display.",
+        *display_estimates(
+            elapsed, target_ms, refresh_hz, display_intervals, monitor_hz
+        ),
+        f"Peak {peak} read(s) per stripe, {mode} I/O, {delay}",
         "Esc  Dismiss    Esc again  Return results to browser",
     ]
     if reader.copies == 2:
@@ -590,7 +595,15 @@ async def time_jumps(nav, renderer, overlay, size, target_ms):
 
 
 async def present(
-    reader, camera, fullscreen, target_ms=30, *, mapped=False, overview=None
+    reader,
+    camera,
+    fullscreen,
+    target_ms=30,
+    *,
+    refresh_hz=240,
+    display_intervals=2,
+    mapped=False,
+    overview=None,
 ):
     if not glfw.init():
         raise RuntimeError("GLFW could not access a local desktop")
@@ -615,6 +628,12 @@ async def present(
         if not window:
             raise RuntimeError("Could not create an OpenGL 3.3 window")
         stack.callback(glfw.destroy_window, window)
+        # Ask after the mode switch. Windowed sessions can move across monitors.
+        monitor_hz = None
+        if fullscreen:
+            mode = glfw.get_video_mode(monitor)
+            if mode and mode.refresh_rate > 0:
+                monitor_hz = mode.refresh_rate
         glfw.make_context_current(window)
         glfw.swap_interval(1)
         ctx = moderngl.create_context()
@@ -700,7 +719,16 @@ async def present(
                     nav.dirty = True
                     update_title = True
                 elif nav.testing:
-                    await time_jumps(nav, section, overlay, size, target_ms)
+                    await time_jumps(
+                        nav,
+                        section,
+                        overlay,
+                        size,
+                        target_ms,
+                        refresh_hz,
+                        display_intervals,
+                        monitor_hz,
+                    )
                     update_title = True
                     nav.testing = False
                     nav.dirty = True
@@ -743,6 +771,8 @@ def main():
                 camera,
                 config["fullscreen"],
                 config.get("target_ms", 30),
+                refresh_hz=config.get("refresh_hz", 240),
+                display_intervals=config.get("display_intervals", 2),
                 mapped=config.get("mapped", False),
                 overview=overview,
             )

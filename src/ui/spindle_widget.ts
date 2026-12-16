@@ -507,6 +507,8 @@ export class SpindleWidget extends RefCounted {
           zoom: viewer.crossSectionScale.value,
           views: volume.panels.map((p) => p.plane),
           targetMs: this.inputs.get("targetMs")!.valueAsNumber,
+          refreshHz: this.inputs.get("refreshHz")!.valueAsNumber,
+          displayIntervals: this.scanout.checked ? 2 : 1,
         }),
       });
       if (!response.ok)
@@ -532,7 +534,8 @@ export class SpindleWidget extends RefCounted {
       viewer.crossSectionScale.value = result.zoom;
       viewer.display.scheduleRedraw();
       if (result.timing) {
-        const { screen, views, samples, maxReads, sweep } = result.timing;
+        const { screen, views, samples, maxReads, sweep, monitorHz } =
+          result.timing;
         this.reportSamples(
           samples,
           "Local OpenGL at " +
@@ -543,7 +546,10 @@ export class SpindleWidget extends RefCounted {
               ? ", peak reads across scale changes. "
               : maxReads
                 ? ", peak reads at 1.3635 voxels/px. "
-                : ", mixed zooms. "),
+                : ", mixed zooms. ") +
+            (monitorHz
+              ? "Fullscreen mode reported " + monitorHz + " Hz. "
+              : ""),
           nativePanels(screen, views),
         );
       } else {
