@@ -380,3 +380,27 @@
   opacity: 0.55;
   cursor: wait;
 }
+.neuroglancer-spindle-plan .spindle-deadlines {
+  margin-top: 10px;
+}
+.neuroglancer-spindle-plan .spindle-deadlines > div {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 116px), 1fr));
+  gap: 6px;
+}
+.neuroglancer-spindle-plan .spindle-deadlines button {
+  padding: 6px 3px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.neuroglancer-spindle-plan .spindle-deadlines button:disabled {
+  color: #aeb9c3;
+  border-color: #40484f;
+  background: transparent;
+  cursor: default;
+}
+.neuroglancer-spindle-plan .spindle-deadlines strong {
+  display: block;
+  font-size: 15px;
+  margin: 3px 0;
+}

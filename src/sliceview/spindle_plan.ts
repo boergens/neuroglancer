@@ -75,6 +75,52 @@ export function displayBudgetMs({
   return (1000 * displayIntervals) / refreshHz;
 }
 
+/** Never let the displayed rounding turn an on-time result into a miss. */
+export function deadlineTime(ms: number, goal: number, digits = 2) {
+  const text = ms.toFixed(digits);
+  if (ms < goal && Number(text) >= goal) return "<" + goal;
+  if (ms > goal && Number(text) <= goal) return ">" + goal;
+  if (ms === goal && Number(text) !== goal) return String(goal);
+  return text;
+}
+
+export function deadlineGap(ms: number, goal: number) {
+  const gap = Math.abs(ms - goal);
+  const rounded = gap.toFixed(2);
+  return gap > 0 && rounded === "0.00" ? "<0.01" : rounded;
+}
+
+/** A display change can only help when GPU completion already fits.
+ * Check whole Hz with the same strict comparison used for counting misses.
+ */
+export function displayAdvice(
+  peakMs: number,
+  targetMs: number,
+  intervals: number,
+) {
+  if (peakMs >= targetMs)
+    return "Changing refresh rate alone cannot bring every recorded jump with reads under the deadline.";
+  const fits = (hz: number) => peakMs + (1000 * intervals) / hz < targetMs;
+  let lo = 1,
+    hi = 1_000_000;
+  if (!fits(hi))
+    return "The slowest jump leaves less than 0.003 ms for the display.";
+  while (lo < hi) {
+    const middle = Math.floor((lo + hi) / 2);
+    if (fits(middle)) hi = middle;
+    else lo = middle + 1;
+  }
+  return (
+    "To keep all recorded jumps with reads below " +
+    targetMs +
+    " ms, the model needs at least " +
+    lo +
+    " Hz (rounded up to whole Hz, " +
+    (intervals === 2 ? "two display intervals" : "one display interval") +
+    ")."
+  );
+}
+
 /** Use the same conservative rounding for live timings and saved trials.
  * Subtract service time per frame before taking the order statistics.
  */
@@ -710,6 +756,32 @@ export function* optimizedLayouts(
   yield* blockOptions(size, panels, hardware, copies, extra, true);
 }
 
+export interface LayoutSearch {
+  size: Size;
+  panels: PanelSize[];
+  hardware: Hardware;
+  copies: number;
+  readLimit?: number;
+  tile?: number;
+}
+
+/** Each deadline needs its own grid search. At a longer deadline it can
+ * become possible to serve two or more reads from the same spindle.
+ * A drive limit changes the usual search to fastest in the enclosure.
+ * For this comparison always minimize the count, then flag any overage.
+ */
+export function deadlineSearches(input: LayoutSearch): LayoutSearch[] {
+  const { targetMs } = input.hardware;
+  return [0, 5, 10, 15].map((delta) => ({
+    ...input,
+    hardware: {
+      ...input.hardware,
+      driveLimit: undefined,
+      targetMs: delta ? Number((targetMs + delta).toPrecision(15)) : targetMs,
+    },
+  }));
+}
+
 /** Full layout comparison for the browser, with and without a measured
  * viewer budget. Distinguish a read limit from a capacity or probe limit.
  */
@@ -719,16 +791,11 @@ export function findLayouts({
   hardware,
   copies,
   readLimit,
-}: {
-  size: Size;
-  panels: PanelSize[];
-  hardware: Hardware;
-  copies: number;
-  readLimit?: number;
-}) {
+  tile,
+}: LayoutSearch) {
   let tried = 0;
   const candidates: BlockOption[] = [];
-  for (const option of optimizedLayouts(size, panels, hardware, copies)) {
+  for (const option of optimizedLayouts(size, panels, hardware, copies, tile)) {
     ++tried;
     if (option) candidates.push(option);
   }

@@ -10,8 +10,13 @@ import {
   blockOptions,
   capacityDrives,
   compareBlockOptions,
+  deadlineGap,
+  deadlineSearches,
+  deadlineTime,
+  displayAdvice,
   driveTest,
   fastDrives,
+  findLayouts,
   largestStripeBytes,
   optimizedLayouts,
   pyramid,
@@ -27,6 +32,128 @@ function panel(plane: Plane, width = 1920, height = 1080): PanelSize {
 const three = (["xy", "xz", "yz"] as Plane[]).map((p) => panel(p, 960, 540));
 
 describe("independent spindle planning", () => {
+  it("keeps near misses distinct from margins below the displayed precision", () => {
+    expect(deadlineTime(29.999, 30)).toBe("<30");
+    expect(deadlineTime(30, 30)).toBe("30.00");
+    expect(deadlineTime(30.002, 30)).toBe(">30");
+    expect(deadlineTime(29.99, 30, 1)).toBe("<30");
+    expect(deadlineTime(30.002, 30.002)).toBe("30.002");
+    expect(deadlineTime(29.99, 30)).toBe("29.99");
+    expect(deadlineGap(34.996, 35)).toBe("<0.01");
+    expect(deadlineGap(35.004, 35)).toBe("<0.01");
+    expect(deadlineGap(35, 35)).toBe("0.00");
+  });
+  it("checks measured refresh thresholds against the strict deadline", () => {
+    expect(displayAdvice(30, 30, 2)).toMatch(/Changing refresh/);
+    expect(displayAdvice(20, 30, 2)).toContain("201 Hz");
+    expect(displayAdvice(20, 30, 1)).toContain("101 Hz");
+    expect(displayAdvice(23.09, 30, 2)).toContain("290 Hz");
+    expect(displayAdvice(20.01, 30, 2)).toContain("201 Hz");
+    expect(displayAdvice(20, 21, 2)).toContain("2001 Hz");
+    expect(displayAdvice(29.99999, 30, 1)).toMatch(/less than/);
+  });
+  it("optimizes independently at each deadline, even with a bay limit", () => {
+    const hardware = {
+      ...fastDrives,
+      targetMs: 30.25,
+      displayIntervals: 2,
+      driveLimit: 10,
+    };
+    const request = {
+      size,
+      panels: three,
+      hardware,
+      copies: 2,
+      readLimit: 12,
+      tile: 256,
+    };
+    const queries = deadlineSearches(request);
+    expect(queries.map((q) => q.hardware.targetMs)).toEqual([
+      30.25, 35.25, 40.25, 45.25,
+    ]);
+    expect(queries.every((q) => q.hardware.driveLimit === undefined)).toBe(
+      true,
+    );
+    expect(hardware.driveLimit).toBe(10);
+    expect(hardware.targetMs).toBe(30.25);
+    const results = queries.map((q) => findLayouts(q).options[0]);
+    expect(results[0].onTime).toBe(false);
+    for (const plan of results.slice(1)) {
+      expect(plan).toMatchObject({
+        tile: 256,
+        spindles: 12,
+        grid: [1, 2],
+        readCount: 12,
+        onTime: true,
+      });
+    }
+    expect(findLayouts({ ...queries[1], readLimit: 11 }).options).toEqual([]);
+  });
+
+  it("rechecks the grid for the new budget instead of filtering the original options", () => {
+    const hardware = { ...fastDrives, displayIntervals: 2, targetMs: 30 };
+    const requests = deadlineSearches({
+      size,
+      panels: three,
+      hardware,
+      copies: 1,
+      tile: 128,
+    });
+    const plans = requests.map((q) => findLayouts(q).options[0]);
+    expect(plans.map((p) => p.spindles)).toEqual([9, 6, 6, 6]);
+    for (const [i, p] of plans.entries()) {
+      const { recommended } = spindlePlan(
+        size,
+        three,
+        p.block,
+        p.tile,
+        requests[i].hardware,
+      );
+      expect(p.grid).toEqual(recommended!.grid);
+      expect(p.latencyMs).toBeLessThan(requests[i].hardware.targetMs);
+    }
+  });
+
+  it("keeps the calibrated drive span and rejects a tie at the first deadline", () => {
+    const probe = {
+      spanBytes: 900000000000,
+      readBytes: 1024 ** 2,
+      roundMs: 13,
+      drives: 10,
+      count: 100,
+      contiguous: true,
+    };
+    // 7 ms in the viewer, 10 ms for two intervals and a 13 ms round.
+    const hardware = {
+      ...fastDrives,
+      probe,
+      refreshHz: 200,
+      displayIntervals: 2,
+    };
+    const queries = deadlineSearches({
+      size,
+      panels: three,
+      hardware,
+      copies: 1,
+      tile: 128,
+    });
+    const plans = queries.map((q) => findLayouts(q).options[0]);
+    expect(plans[0].latencyMs).toBe(30);
+    expect(plans[0].onTime).toBe(false);
+    for (const plan of plans.slice(1)) {
+      expect(plan.onTime).toBe(true);
+      expect(plan.maxBytes).toBeLessThanOrEqual(probe.spanBytes);
+      const detail = spindlePlan(
+        size,
+        three,
+        plan.block,
+        plan.tile,
+        queries[1].hardware,
+      );
+      expect(detail.maxReadBytes).toBeLessThanOrEqual(probe.readBytes);
+    }
+  });
+
   it("finds the fastest grid in a fixed number of drive bays, including serial reads", () => {
     const dimensions: Size = [13001, 8816, 7909];
     for (const panels of [three, [panel("xz")]]) {

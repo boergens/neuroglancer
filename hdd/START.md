@@ -47,6 +47,8 @@ The calculator, **HDD** dialog and terminal planner reserve 8.33 ms at 240 Hz. H
 
 Open `spindles.html` directly in a browser. It needs no installation or running server. Set the volume dimensions or choose **Read dimensions from file** for a NumPy, Precomputed, Zarr or packed image. Check the voxel size, layout, refresh rate and drive assumptions. Select a drive count to see its timing estimate, required space and packer command. On Linux, expand **Test a candidate drive before packing** to check the read budget on existing data. On the actual machine, replace the example mount paths with independent disks.
 
+Open **Compare deadlines** above the layout table to compare the fewest drives at 30, 35, 40 and 45 ms. The first deadline follows the **Target** field. Select a result to update the estimate, pack command and test settings. If you specified **Available drives**, choosing a result sets that limit to the drive count shown. The comparison is also available in **HDD → Compare block sizes for a display**.
+
 On a large array, try **Limit reads per jump** under **Disk and controller settings** in the calculator or in **HDD → Compare block sizes for a display**. The cap applies to physical requests across all panels and copies. You can still use as many disks as needed to hold the data.
 
 If you already have an enclosure, enter its bay count in **Available drives** beside the read limit. The calculator searches for the fastest layout that fits. In the viewer, click **Find fastest layout**. Clear the field to find the fewest drives meeting the target.

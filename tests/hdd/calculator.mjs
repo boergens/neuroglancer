@@ -59,6 +59,42 @@ try {
     /--screen 1920x1080 --target-ms 30 --refresh-hz 240 --include-scanout/,
   );
   assert.match(command, /--require-hdd --require-target --output trial.json/);
+  const deadlines = page.locator(".spindle-deadlines");
+  const compare = deadlines.locator("summary");
+  const buttons = deadlines.locator("button");
+  await compare.click();
+  await deadlines.locator("button:enabled").nth(3).waitFor();
+  assert.deepEqual(await buttons.locator("strong").allTextContents(), [
+    "9 drives",
+    "6 drives",
+    "6 drives",
+    "6 drives",
+  ]);
+  if (capture) await deadlines.screenshot({ path: capture + "-deadlines.png" });
+  await buttons.nth(1).click();
+  await check("6", "31.27");
+  assert.match(await arrayTest.textContent(), /--target-ms 35 /);
+  assert.equal(await input("driveLimit").inputValue(), "");
+  // A changed input cancels stale comparison work. With a bay limit,
+  // distinguish a possible larger array from an available one.
+  await compare.click();
+  await input("targetMs").fill("30");
+  await page.locator("#disk-settings summary").click();
+  await input("driveLimit").fill("8");
+  await result.waitFor();
+  assert(!(await deadlines.evaluate((el) => el.open)));
+  await compare.click();
+  await buttons.first().getByText("Over bay limit").waitFor();
+  assert(await buttons.first().isDisabled());
+  await deadlines.locator("button:enabled").first().click();
+  await check("6", "31.27");
+  assert.equal(await input("driveLimit").inputValue(), "6");
+  assert.equal(await input("targetMs").inputValue(), "35");
+  await input("driveLimit").fill("");
+  await page.locator("#disk-settings summary").click();
+  await input("targetMs").fill("30");
+  await check("9", "28.85");
+  assert.equal(await arrayTest.textContent(), command);
   const trial = page.locator("#array-trial");
   await trial.locator("summary").click();
   const scratch = trial.getByRole("button", { name: "Use temporary files" });
@@ -442,11 +478,20 @@ try {
   await input("targetMs").fill("25");
   await check("12", "24.37");
   await page.setViewportSize({ width: 382, height: 782 });
+  await compare.click();
+  await deadlines.locator("button:enabled").nth(3).waitFor();
+  assert.equal(
+    await buttons.first().locator("strong").textContent(),
+    "12 drives",
+  );
+  for (const option of await buttons.all())
+    assert.match(await option.getAttribute("title"), /tile 256,/);
   assert(
     await page.evaluate(
       () => document.documentElement.scrollWidth <= window.innerWidth,
     ),
   );
+  await compare.click();
   if (capture)
     await page.screenshot({ path: capture + "-phone.png", fullPage: true });
   assert.deepEqual(errors, []);

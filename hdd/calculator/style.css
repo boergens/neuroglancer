@@ -404,3 +404,30 @@ aside p {
     font-size: 12px;
   }
 }
+.spindle-deadlines {
+  margin-bottom: 14px;
+}
+.spindle-deadlines > div {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 119px), 1fr));
+  gap: 8px;
+}
+.spindle-deadlines button {
+  padding: 8px 4px;
+  font-variant-numeric: tabular-nums;
+}
+.spindle-deadlines strong {
+  display: block;
+  font-size: 16px;
+  margin: 4px 0;
+}
+.spindle-deadlines span {
+  font-size: 12px;
+  font-weight: 400;
+}
+.spindle-deadlines button:disabled {
+  color: var(--muted);
+  background: transparent;
+  border-color: var(--line);
+  cursor: default;
+}

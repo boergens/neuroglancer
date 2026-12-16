@@ -88,6 +88,29 @@ Each row uses the same [sparse method](#what-was-measured). Across 12,000 jumps,
 
 To repeat the 24-drive, 1 TB, three-panel test, use the commands in the next section with `--profile 7200 --near-seek-ms 1 --drive-limit 24` in place of `--profile 15k --near-seek-ms 0.6`. Keep the 30 ms deadline, use seed 30658 and count 250. In **latency.html**, change the deadline to 35 or 45 ms to compare the same jumps. To model full travel omit `--near-seek-ms`.
 
+## How many drives can a longer deadline save?
+
+For a **1 TB** cube, relaxing the target from 35 to 40 ms cuts the modeled minimum from 11 to 6 drives for XY and from 15 to 9 drives for three panels. I would test the 40 ms layouts first if using 7,200 RPM drives. Both finished all 2,000 jumps under that deadline in this simulation. The minimum layouts for 35 ms each had one miss. Reducing the XY array to four drives produced two misses even at 45 ms.
+
+These results use **Compare deadlines** with 12 ms for the viewer, a 240 Hz display, two display intervals and 18 TB drives dedicated to the indicated fraction of their capacity. The planner uses a 1 ms minimum seek, 18 ms full seek, one revolution, 108 MB/s at the slowest track and an 8 GB/s controller. It found no layout for 30 ms. Each row is a separate layout with its own target. Times are in ms, including the 8.33 ms display allowance. The [sparse tests](#what-was-measured) use real rendering and simulated maximum drive delays. A miss means the jump reached or exceeded that row's deadline.
+
+### 1 TB, 2,000 jumps per layout
+
+| Deadline | View  | Drives | Peak reads | Travel | Model |   p99 | Slowest | Misses |
+| -------: | ----- | -----: | ---------: | -----: | ----: | ----: | ------: | -----: |
+|       35 | XY    |     11 |         11 |  0.58% | 34.75 | 31.66 |   39.59 |      1 |
+|       35 | Three |     15 |         15 |  1.28% | 34.09 | 32.38 |   40.89 |      1 |
+|       40 | XY    |      6 |          6 |  1.06% | 38.96 | 34.82 |   37.24 |      0 |
+|       40 | Three |      9 |          9 |  2.12% | 37.03 | 32.96 |   38.63 |      0 |
+|       45 | XY    |      4 |          4 |  1.59% | 44.21 | 40.74 |   50.31 |      2 |
+|       45 | Three |      6 |          6 |  3.18% | 42.29 | 38.90 |   44.93 |      0 |
+
+Both 35 ms misses happened at full resolution with the maximum read count. On the slowest XY frame, 9.64 ms elapsed between delivery of the last read and draw submission. The slowest three-panel frame took 13.34 ms from draw submission to GPU completion. Drive service peaked at 14.42 ms for XY and 13.76 ms for three panels. The 12 ms viewer allowance was too small on those frames.
+
+The six tests requested 39,815,557,120 bytes. The process I/O counters reported another 765,952 bytes. Median GPU load ranged from 82% to 83.5%. All 9,720,000 sampled pixels passed.
+
+To reproduce the comparison, run the [deadline commands](README.md#compare-deadlines). To test a specific row, replace `--deadlines` with `--optimize --target-ms 40 --json` using the intended target and save the output as `plan.json`. Use the address test below with seed 65370 and count 500 for the 1 TB rows. Each count is per workload. In **latency.html**, choose **Apply this run’s settings to all runs** to switch to the selected trial's original deadline.
+
 ## Reproduce a row
 
 In Neuroglancer open **HDD → Compare block sizes for a display**. In the portable package open **spindles.html**. Change the viewer time and refresh rate, include scanout and choose **Estimate short stroking** for any travel under 100%. For 15,000 RPM set the short seek time to 0.6 ms. Use 1 ms for 7,200 RPM. In the first table, the two 125 TB rows cap physical reads per jump at 15 and 21 respectively. The other rows use no read limit.

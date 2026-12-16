@@ -141,6 +141,7 @@ select:hover {
   white-space: normal;
 }
 #conditions,
+#display-budget,
 #difference,
 #error {
   overflow-wrap: anywhere;
@@ -259,10 +260,12 @@ td:last-child {
   font-weight: 700;
   text-decoration: underline;
 }
+#display-budget,
 #difference {
   margin: 12px 0 0;
   color: #d0dbe5;
 }
+#display-budget:empty,
 #difference:empty {
   display: none;
 }

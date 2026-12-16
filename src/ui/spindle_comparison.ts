@@ -10,11 +10,14 @@ import {
   BatchLimitError,
   ProbeLimitError,
   blockArgument,
+  deadlineTime,
+  deadlineGap,
   blockLabel,
   mountCheckCommand,
   spindlePlan,
   tileLabel,
 } from "#src/sliceview/spindle_plan.js";
+import { DeadlineComparison } from "#src/ui/spindle_deadlines.js";
 import { SpindleSearch } from "#src/ui/spindle_search.js";
 import { configureTrial } from "#src/ui/spindle_trial.js";
 
@@ -36,8 +39,9 @@ export class SpindleComparison {
   private driveLimit: HTMLInputElement;
   private scenario?: Scenario;
   private search = new SpindleSearch();
+  private deadlines: DeadlineComparison;
 
-  constructor() {
+  constructor(applyDeadline: (ms: number) => void) {
     const el = this.element;
     el.className = "comparison";
     el.innerHTML = `
@@ -83,6 +87,17 @@ export class SpindleComparison {
     [this.width, this.height, this.readLimit, this.driveLimit] = Array.from(
       el.querySelectorAll("input"),
     );
+    const worker = new SpindleSearch();
+    this.deadlines = new DeadlineComparison(
+      async (input) => (await worker.run(input))?.options[0],
+      (ms, bays) => {
+        if (bays !== undefined) this.driveLimit.value = String(bays);
+        applyDeadline(ms);
+        void this.draw(true);
+      },
+      () => worker.cancel(),
+    );
+    el.querySelector("small")!.after(this.deadlines.element);
     const useScreen = () => {
       this.width.value = String(Math.round(screen.width * devicePixelRatio));
       this.height.value = String(Math.round(screen.height * devicePixelRatio));
@@ -125,6 +140,7 @@ export class SpindleComparison {
 
   private async draw(optimize = false) {
     this.search.cancel();
+    this.deadlines.reset();
     const { scenario, element } = this;
     if (!element.open || !scenario) return;
     const { size, panels, tile, block: current } = scenario;
@@ -173,6 +189,14 @@ export class SpindleComparison {
       renderScaleTarget: 1,
     }));
     const planes = panels.map((p) => p.plane).join(",");
+    const request = {
+      size,
+      panels: targets,
+      hardware,
+      copies,
+      readLimit: limit,
+    };
+    this.deadlines.reset(request);
     message.textContent =
       planes.toUpperCase() +
       " at " +
@@ -211,13 +235,7 @@ export class SpindleComparison {
       if (optimize) {
         const description = message.textContent;
         message.textContent = "Checking bands, blocks and tile sizes…";
-        const result = await this.search.run({
-          size,
-          panels: targets,
-          hardware,
-          copies,
-          readLimit: limit,
-        });
+        const result = await this.search.run(request);
         if (!result) return;
         const { tried, available, options } = result;
         if (!options.length) {
@@ -232,7 +250,7 @@ export class SpindleComparison {
           return;
         }
         const first = options[0];
-        const margin = (hardware.targetMs - first.latencyMs).toFixed(2);
+        const margin = deadlineGap(first.latencyMs, hardware.targetMs);
         message.textContent =
           description +
           (driveLimit
@@ -337,7 +355,8 @@ export class SpindleComparison {
         tr.insertCell().textContent = String(grid.spindles);
         tr.insertCell().textContent = String(reads);
         const latency = tr.insertCell();
-        latency.textContent = grid.latencyMs.toFixed(1) + " ms";
+        latency.textContent =
+          deadlineTime(grid.latencyMs, hardware.targetMs, 1) + " ms";
         if (!grid.onTime) {
           latency.className = "warning";
           latency.textContent += " · over";

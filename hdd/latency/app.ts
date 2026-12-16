@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { Run } from "./results.js";
 import { percentile, readRun } from "./results.js";
-import { displayBudgetMs } from "../../src/sliceview/spindle_plan.js";
+import {
+  deadlineTime,
+  displayAdvice,
+  displayBudgetMs,
+} from "../../src/sliceview/spindle_plan.js";
 
 const id = (name: string) => document.getElementById(name)!;
 const pick = id("run") as HTMLSelectElement;
@@ -210,7 +214,10 @@ function row(
   }
   tr.insertCell().textContent = n(values.length);
   for (const p of [0.5, 0.95, 0.99, 0.999, 1])
-    tr.insertCell().textContent = ms(percentile(values, p) + cost);
+    tr.insertCell().textContent = deadlineTime(
+      percentile(values, p) + cost,
+      goal,
+    );
   const missed = late(values, cost, goal);
   const cell = tr.insertCell();
   cell.textContent = n(missed);
@@ -316,6 +323,9 @@ function render() {
     n(total - missed) + " of " + n(total) + " jumps under " + goal + "\u00a0ms";
   id("missed").textContent =
     n(missed) + " missed · " + ((100 * missed) / total).toFixed(2) + "%";
+  id("display-budget").textContent = displayIntervals
+    ? displayAdvice(current.disk[total - 1], goal, displayIntervals)
+    : "";
   const storage = document.createElement("b");
   const [type, ...rest] = current.storage.split(" · ");
   storage.textContent = type;

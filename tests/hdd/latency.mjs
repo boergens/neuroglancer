@@ -146,6 +146,10 @@ try {
   const hz = page.locator("#hz");
   assert(await hz.isDisabled());
   await page.locator("#display").selectOption("1");
+  assert.match(
+    await page.locator("#display-budget").textContent(),
+    /Changing refresh rate alone/,
+  );
   assert.equal(await levels.first().locator("td").last().textContent(), "1");
   assert.match(await page.locator("#on-time").textContent(), /2 of 4/);
   await page.locator("#display").selectOption("2");
@@ -166,6 +170,7 @@ try {
   await hz.fill("480");
   assert.match(await page.locator("#on-time").textContent(), /2 of 4/);
   await page.locator("#target").fill("40");
+  assert.match(await page.locator("#display-budget").textContent(), /201 Hz/);
   assert.match(await page.locator("#on-time").textContent(), /4 of 4/);
   await page.getByRole("button", { name: "Browser", exact: true }).click();
   assert.match(await page.locator("#jump-id").textContent(), /Result 3 /);

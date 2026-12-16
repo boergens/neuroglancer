@@ -284,6 +284,25 @@ try {
     await comparison.locator("small").textContent(),
     /fastest of the tested layouts/,
   );
+  const deadlines = comparison.locator(".spindle-deadlines");
+  await deadlines.locator("summary").click();
+  const longer = deadlines.locator("button").nth(1);
+  await longer
+    .locator("strong")
+    .filter({ hasText: /drives?/ })
+    .waitFor();
+  const count = Number.parseInt(
+    await longer.locator("strong").textContent(),
+    10,
+  );
+  assert(count > 0 && count <= 13);
+  await longer.click();
+  await comparison.locator("tr.chosen").waitFor();
+  assert.equal(await plan.getByLabel("Target (ms)").inputValue(), "35");
+  assert.equal(await bays.inputValue(), String(count));
+  assert.equal(Number(await drives()), count);
+  assert.match(await recipe(), /--target-ms 35 /);
+  await plan.getByLabel("Target (ms)").fill("30");
   await bays.fill("");
   assert(
     await comparison

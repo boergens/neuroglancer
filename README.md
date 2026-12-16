@@ -12,10 +12,10 @@ See [array examples for 1, 8 and 125 TB](hdd/array-examples.md). Using full 1 TB
 
 Press **T**, **Shift+T** and **Ctrl+T** in the local window to time mixed zooms, peak reads and scale changes. Press **B** to [compare storage and preloaded RAM blind](hdd/README.md#can-you-tell-disk-from-ram) in 20 pairs of jumps. **HDD** uses your measured viewer cost to estimate spindles for the tested layout. Press **L** for [physical screen timing](hdd/README.md#time-live-jumps-on-a-real-screen).
 
-Try the planner with Node 24, even before installing dependencies.
+Open **HDD → Compare block sizes for a display → Compare deadlines** to see how many drives a few milliseconds can save. The [same comparison](hdd/README.md#compare-deadlines) works in the offline calculator or from Node 24 before installing dependencies.
 
 ```sh
-node hdd/plan.mjs --size 10000x10000x10000 --views xy,xz,yz --panel 960x540 --optimize --include-scanout
+node hdd/plan.mjs --size 10000x10000x10000 --views xy,xz,yz --panel 960x540 --deadlines --include-scanout
 ```
 
 Build the viewer and open a small generated volume on Linux or macOS. Open the local URL printed by the last command.

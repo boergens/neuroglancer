@@ -158,6 +158,23 @@ For the same 1 TB image, display resolution and refresh rate can change the mini
 
 At 165 Hz the 7 ms viewer, 7 ms seek, 4 ms revolution and two 6.06 ms display intervals already take over 30 ms before transfer. This is a limit of the specified model. The counts above use one idle drive per file and assume the sustained rates specified earlier.
 
+### Compare deadlines
+
+In **HDD → Compare block sizes for a display** or the offline calculator, open **Compare deadlines**. The first target is the deadline you entered. The next three add 5, 10 and 15 ms. Each search starts over because a longer deadline can make a larger block or another read from the same spindle feasible. The inputs for panel size, head travel, copies, storage capacity and peak read limit stay fixed. If you selected a tile width or supplied a drive test, the comparison keeps those constraints too.
+
+For each deadline you see the fewest drives found and the modeled time of that layout. **No match** means none of the tested configurations met the deadline. With a bay limit, counts over the limit are visible but disabled. Choose a result to apply its target and generate the pack and trial commands. If you set a bay limit, selecting a result also sets that limit to the indicated number of drives.
+
+For example, these commands compare a 1 TB cube on dedicated 7,200 RPM drives with 12 ms for the viewer, 240 Hz and two display intervals.
+
+```sh
+node hdd/plan.mjs --size 10000x10000x10000 --profile 7200 --near-seek-ms 1 \
+  --panel 1920x1080 --views xy --software-ms 12 --deadlines
+node hdd/plan.mjs --size 10000x10000x10000 --profile 7200 --near-seek-ms 1 \
+  --panel 960x540 --views xy,xz,yz --software-ms 12 --deadlines
+```
+
+The search found no match for 30 ms. For 35, 40 and 45 ms it found 11, 6 and 4 drives for XY, or 15, 9 and 6 drives for three panels. These are [modeled counts to test](array-examples.md#how-many-drives-can-a-longer-deadline-save). Every result assumes a dedicated region on each drive. For machine-readable results, add `--json` and inspect `deadlines`. A null `minimum` means no match. The main recommendation continues to use the first deadline and any bay limit.
+
 ### Working with a fixed number of bays
 
 The last planning example above sets aside 12 ms for the viewer and uses dedicated drives with [limited head travel](#short-stroke-estimates-for-high-capacity-drives). For a 1 TB cube and 1920 × 1080 screen, the fastest layout found with 16 bays uses 15 drives for three views, five per panel. A sixteenth drive can't complete another three-drive set. For a single XY view all 16 can contribute.
@@ -673,6 +690,8 @@ python -m hdd benchmark PACK --direct --mapped --engine aio --verify \
 ### Inspect recorded jumps
 
 Open **latency.html** from the portable zip. Choose **Add measurements** and select one or more JSON files from the native GPU or browser benchmarks. The first file sets the deadline, refresh rate and display allowance where recorded. The same controls apply to all files in the comparison. If you select a trial with different recorded settings, **Apply this run’s settings to all runs** restores that trial’s deadline and display allowance across the table. Select **GPU only**, **Wait for refresh** (one interval) or **Wait + scanout** (two intervals). Enter the actual refresh rate to recompute percentiles and misses. A browser cache hit is distinct from a paired CPU RAM replay. **Save report** creates an offline copy containing filenames, setup descriptions and timings. It omits image data, paths and jump coordinates. Review filenames and hardware descriptions before sharing.
+
+When the comparison includes display time, the report computes the lowest whole refresh rate that would put every recorded jump with reads below the deadline. For example, a 20 ms GPU time plus two intervals at 200 Hz takes exactly 30 ms, which counts as a miss. At 201 Hz it fits. If a jump already took at least the full deadline before refresh, the report says so. This calculation holds software times constant and models only the display allowance. Use [live timing](#time-live-jumps-on-a-real-screen) to check actual presentation.
 
 Open **Slowest jump with reads** to inspect cumulative times from one jump. Find the same one-based row in the original JSON, including any earlier cache hits in the numbering. The local renderer reports dispatch, delivery of the final read, draw submission and GPU completion. The browser records the last texture upload in place of disk dispatch and delivery. The report subtracts the busiest drive’s service time from GPU completion time. It then subtracts this remaining overhead and the display allowance from your target to show the drive budget under the same conditions. Read completion, rendering and scheduling can overlap. See [array examples](array-examples.md) for comparisons with preloaded RAM.
 

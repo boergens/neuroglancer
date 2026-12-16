@@ -14,6 +14,8 @@ import {
   blockArgument,
   blockShape,
   capacityDrives,
+  deadlineTime,
+  displayAdvice,
   displayBudgetMs,
   driveTest,
   fastDrives,
@@ -253,7 +255,11 @@ export class SpindleWidget extends RefCounted {
     panels: PanelSize[];
   };
   private levels = 0;
-  private comparison = new SpindleComparison();
+  private comparison = new SpindleComparison((ms) => {
+    const target = this.inputs.get("targetMs")!;
+    target.value = String(ms);
+    target.dispatchEvent(new Event("input"));
+  });
   private measuredSearch = new SpindleSearch();
   private userProfile = false;
 
@@ -688,6 +694,14 @@ export class SpindleWidget extends RefCounted {
         : " Adding one " + hz + " Hz interval gives ") +
       late +
       (late === 1 ? " modeled miss." : " modeled misses.") +
+      (late
+        ? " " +
+          displayAdvice(
+            Math.max(...latency),
+            target,
+            this.scanout.checked ? 2 : 1,
+          )
+        : "") +
       (this.data[0]?.disk?.copies === 2
         ? " The second copy served " + second + " of " + reads + " reads."
         : "");
@@ -791,12 +805,17 @@ export class SpindleWidget extends RefCounted {
     result.textContent = prefix + "checking layouts…";
     try {
       if (error) throw new Error(error);
+      const hardware = {
+        ...this.hardware(),
+        softwareMs: this.budget,
+        driveLimit,
+      };
       const answer = await this.measuredSearch.run({
         size,
         panels,
         copies: disk?.copies ?? 1,
         readLimit,
-        hardware: { ...this.hardware(), softwareMs: this.budget, driveLimit },
+        hardware,
       });
       if (!answer) return;
       const option = answer.options[0];
@@ -811,7 +830,7 @@ export class SpindleWidget extends RefCounted {
         result.textContent =
           prefix +
           "none of the tested layouts meets the target. Fastest estimate " +
-          option.latencyMs.toFixed(1) +
+          deadlineTime(option.latencyMs, hardware.targetMs, 1) +
           " ms.";
         return;
       }
@@ -824,7 +843,7 @@ export class SpindleWidget extends RefCounted {
         option.spindles +
         (option.spindles === 1 ? " spindle" : " spindles") +
         " (" +
-        option.latencyMs.toFixed(1) +
+        deadlineTime(option.latencyMs, hardware.targetMs, 1) +
         " ms modeled, up to " +
         option.readCount +
         (option.readCount === 1 ? " read)." : " reads).");
@@ -956,7 +975,10 @@ export class SpindleWidget extends RefCounted {
       const result = rec.onTime ? driveLabel : "Target out of reach";
       const summary = line(
         "h3",
-        result + "  ·  " + rec.latencyMs.toFixed(1) + " ms modeled",
+        result +
+          "  ·  " +
+          deadlineTime(rec.latencyMs, hw.targetMs, 1) +
+          " ms modeled",
       );
       if (!rec.onTime) {
         summary.className = "warning";
@@ -968,10 +990,10 @@ export class SpindleWidget extends RefCounted {
               ? "The measured read and remaining costs exceed the target."
               : plan.shortStroke
                 ? "Even the largest supported grid models " +
-                  bestTime.latencyMs.toFixed(1) +
+                  deadlineTime(bestTime.latencyMs, hw.targetMs, 1) +
                   " ms."
                 : "Even one round takes " +
-                  bestTime.latencyMs.toFixed(1) +
+                  deadlineTime(bestTime.latencyMs, hw.targetMs, 1) +
                   " ms with these assumptions. Extra drives cannot shorten a full seek."),
         );
         for (const smaller of measured ? [] : [1024, 768, 512, 256]) {
@@ -996,7 +1018,7 @@ export class SpindleWidget extends RefCounted {
               " spindles (" +
               alt.grid.join(" × ") +
               " per view) models " +
-              alt.latencyMs.toFixed(1) +
+              deadlineTime(alt.latencyMs, hw.targetMs, 1) +
               " ms.",
           );
           break;
@@ -1154,7 +1176,7 @@ export class SpindleWidget extends RefCounted {
               installed.rounds +
               (installed.rounds === 1 ? " read" : " reads") +
               " per stripe (" +
-              installed.latencyMs.toFixed(1) +
+              deadlineTime(installed.latencyMs, hw.targetMs, 1) +
               " ms modeled on independent drives)."
             : "");
         const problem = !!(

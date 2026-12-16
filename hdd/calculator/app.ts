@@ -6,11 +6,14 @@ import type {
   BlockOption,
   Hardware,
   HardwareField,
+  LayoutSearch,
   Plane,
   Size,
 } from "../../src/sliceview/spindle_plan.js";
 import {
   blockArgument,
+  deadlineTime,
+  deadlineGap,
   driveArguments,
   mountCheckCommand,
   blockLabel,
@@ -25,6 +28,7 @@ import {
   tileLabel,
 } from "../../src/sliceview/spindle_plan.js";
 import { probeSummary } from "../../src/sliceview/spindle_probe.js";
+import { DeadlineComparison } from "../../src/ui/spindle_deadlines.js";
 import { DriveProbeInput } from "../../src/ui/spindle_probe_input.js";
 import { configureTrial } from "../../src/ui/spindle_trial.js";
 
@@ -59,8 +63,44 @@ function capacity(bytes: number) {
 let generation = 0;
 const drive = new DriveProbeInput(() => void update());
 id("disk-settings").before(drive.element);
+const deadlines = new DeadlineComparison(
+  async (input, stale) => (await search(input, stale))?.choices[0],
+  (ms, bays) => {
+    field("targetMs").value = String(ms);
+    if (bays !== undefined) field("driveLimit").value = String(bays);
+    void update();
+  },
+);
+id("comparison").after(deadlines.element);
+
+// A file:// page cannot rely on a separate worker script. Time-slice the same
+// candidates that the Neuroglancer worker evaluates and stop on any change.
+async function search(
+  { size, panels, hardware, copies, tile, readLimit }: LayoutSearch,
+  stale: () => boolean,
+) {
+  const candidates: BlockOption[] = [];
+  let tried = 0;
+  let start = performance.now();
+  for (const item of optimizedLayouts(size, panels, hardware, copies, tile)) {
+    ++tried;
+    if (item) candidates.push(item);
+    if (performance.now() - start > 15) {
+      await new Promise<number>((resolve) => requestAnimationFrame(resolve));
+      if (stale()) return;
+      start = performance.now();
+    }
+  }
+  return {
+    tried,
+    available: candidates.length,
+    choices: compareBlockOptions(candidates, readLimit, hardware.driveLimit),
+  };
+}
+
 async function update() {
   const current = ++generation;
+  deadlines.reset();
   results.hidden = true;
   status.hidden = false;
   const measured = drive.value;
@@ -120,27 +160,12 @@ async function update() {
   const copies = field("mirror").checked ? 2 : 1;
   const driveLimit = value("driveLimit") || undefined;
   if (driveLimit !== undefined) hardware.driveLimit = driveLimit;
-  const tileWidth = value("tile") || undefined;
-  const candidates: BlockOption[] = [];
-  let tried = 0;
-  let start = performance.now();
-  for (const item of optimizedLayouts(
-    size,
-    panels,
-    hardware,
-    copies,
-    tileWidth,
-  )) {
-    ++tried;
-    if (item) candidates.push(item);
-    if (performance.now() - start > 15) {
-      await new Promise<number>((resolve) => requestAnimationFrame(resolve));
-      if (current !== generation) return;
-      start = performance.now();
-    }
-  }
+  const tile = value("tile") || undefined;
   const readLimit = value("readLimit") || undefined;
-  const choices = compareBlockOptions(candidates, readLimit, driveLimit);
+  const request = { size, panels, hardware, copies, tile, readLimit };
+  const result = await search(request, () => current !== generation);
+  if (!result || current !== generation) return;
+  const { choices, tried, available } = result;
   const { seekMs, rateMB, controllerGB, driveTB, rpm, targetMs, softwareMs } =
     hardware;
   id("assumptions").textContent =
@@ -161,7 +186,7 @@ async function update() {
       : "One display interval covers the wait for refresh.");
   if (!choices.length) {
     status.textContent =
-      candidates.length && readLimit
+      available && readLimit
         ? "No layout fits the read limit. Raise or clear Limit reads per jump in Disk and controller settings."
         : driveLimit
           ? "No tested layout fits the available drives. Raise or clear Available drives to size the array."
@@ -171,6 +196,7 @@ async function update() {
     return;
   }
   const first = choices[0];
+  deadlines.reset(request);
   const floor =
     (measured?.roundMs ?? (hardware.nearSeekMs ?? seekMs) + 60000 / rpm) +
     softwareMs +
@@ -231,18 +257,22 @@ async function update() {
         ? "spindle"
         : "spindles"
       : "";
-    id("time").textContent = latencyMs.toFixed(2);
+    id("time").textContent = deadlineTime(latencyMs, targetMs);
     results.classList.toggle("over", !onTime);
-    const delta = Math.abs(targetMs - latencyMs).toFixed(2);
+    const delta = deadlineGap(latencyMs, targetMs);
     id("margin").textContent = onTime
       ? delta + " ms of margin to the " + targetMs + " ms target."
-      : "Even " +
-        spindles +
-        " drives miss the " +
-        targetMs +
-        " ms target by " +
-        delta +
-        " ms.";
+      : targetMs === latencyMs
+        ? "The model reaches exactly " +
+          targetMs +
+          " ms. To pass, every jump must finish sooner."
+        : "Even " +
+          spindles +
+          " drives miss the " +
+          targetMs +
+          " ms target by " +
+          delta +
+          " ms.";
     id("assembly").textContent =
       views.join(", ").toUpperCase() +
       " at " +
@@ -352,7 +382,8 @@ async function update() {
     tr.insertCell().textContent = blockLabel(item.block);
     tr.insertCell().textContent = tileLabel(item.block, item.tile);
     tr.insertCell().textContent = String(item.readCount);
-    tr.insertCell().textContent = item.latencyMs.toFixed(2) + " ms";
+    tr.insertCell().textContent =
+      deadlineTime(item.latencyMs, targetMs) + " ms";
   }
   choose(first, rows.rows[0]);
   results.hidden = false;
@@ -470,6 +501,7 @@ form.oninput = (event) => {
 form.onreset = () => {
   // Invalidate any unfinished search and hide the old layout immediately.
   ++generation;
+  deadlines.reset();
   results.hidden = true;
   clearSource();
   drive.clear();

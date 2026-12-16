@@ -6,8 +6,10 @@ import process from "node:process";
 import { parseArgs } from "node:util";
 import {
   blockArgument,
-  compareBlockOptions,
-  optimizedLayouts,
+  deadlineTime,
+  deadlineGap,
+  deadlineSearches,
+  findLayouts,
   driveTest,
   fastDrives,
   capacityDrives,
@@ -30,6 +32,8 @@ const help = `Estimate independent spindles for an 8-bit isotropic volume.
   --optimize               search bands with 64–2048 pixel tile widths
                            and rectangles with 128 or 256 pixel tiles.
                            Use --tile to set one width for both searches.
+  --deadlines              optimize for the target and compare the fewest
+                           drives at that target and 5, 10 and 15 ms longer
   --read-limit N           restrict --optimize to at most N physical reads
                            per jump, counting all panels and both copies
   --drive-limit N          minimize latency using at most N physical drives
@@ -92,6 +96,7 @@ function main() {
       block: { type: "string" },
       tile: { type: "string" },
       optimize: { type: "boolean" },
+      deadlines: { type: "boolean" },
       "read-limit": { type: "string" },
       profile: { type: "string", default: "15k" },
       probe: { type: "string" },
@@ -127,25 +132,24 @@ function main() {
   const { driveLimit } = hardware;
   const readLimit =
     a["read-limit"] === undefined ? undefined : Number(a["read-limit"]);
-  if (readLimit !== undefined && !a.optimize)
+  const optimize = a.optimize || a.deadlines;
+  if (readLimit !== undefined && !optimize)
     throw new Error("--read-limit requires --optimize.");
-  let alternatives;
-  if (a.optimize) {
+  let alternatives, deadlines;
+  if (optimize) {
     if (a.grid !== undefined || a.block !== undefined)
       throw new Error(
         "--optimize selects both block and grid. Omit --block and --grid.",
       );
-    alternatives = compareBlockOptions(
-      optimizedLayouts(
-        size,
-        panels,
-        hardware,
-        copies,
-        a.tile === undefined ? undefined : Number(a.tile),
-      ),
+    const input = {
+      size,
+      panels,
+      hardware,
+      copies,
       readLimit,
-      driveLimit,
-    );
+      tile: a.tile === undefined ? undefined : Number(a.tile),
+    };
+    alternatives = findLayouts(input).options;
     if (!alternatives.length)
       throw new Error(
         driveLimit !== undefined
@@ -156,6 +160,22 @@ function main() {
               ? "No layout fits the measured span, read size and viewport."
               : "No layout in the search fits the pack files and viewport.",
       );
+    if (a.deadlines) {
+      deadlines = deadlineSearches(input).map((search, i) => {
+        const { targetMs } = search.hardware;
+        const first = (
+          i === 0 && driveLimit === undefined
+            ? alternatives
+            : findLayouts(search).options
+        )[0];
+        if (!first?.onTime) return { targetMs, minimum: null };
+        return {
+          targetMs,
+          minimum: first,
+          overLimit: driveLimit !== undefined && first.spindles > driveLimit,
+        };
+      });
+    }
   }
   const block =
     alternatives?.[0].block ??
@@ -198,6 +218,7 @@ function main() {
           ...plan,
           parameters,
           alternatives,
+          deadlines,
           readLimit,
           probe,
         },
@@ -238,7 +259,7 @@ function main() {
         " drives active per jump",
     );
     console.log(
-      rec.latencyMs.toFixed(2) +
+      deadlineTime(rec.latencyMs, hardware.targetMs) +
         " ms modeled for a " +
         hardware.targetMs +
         " ms target",
@@ -281,7 +302,7 @@ function main() {
     if (alternatives && rec.onTime) {
       console.log(
         (driveLimit === undefined ? "Fewest drives in the search. " : "") +
-          (hardware.targetMs - rec.latencyMs).toFixed(2) +
+          deadlineGap(rec.latencyMs, hardware.targetMs) +
           " ms of modeled margin.",
       );
       for (const item of alternatives.slice(1)) {
@@ -289,7 +310,7 @@ function main() {
           "  " +
             item.spindles +
             " drives, " +
-            item.latencyMs.toFixed(2) +
+            deadlineTime(item.latencyMs, hardware.targetMs) +
             " ms    --grid " +
             item.grid.join("x") +
             " --block " +
@@ -321,10 +342,33 @@ function main() {
         " drives, " +
         installed.rounds +
         " read(s) per drive, " +
-        installed.latencyMs.toFixed(2) +
+        deadlineTime(installed.latencyMs, hardware.targetMs) +
         " ms modeled, " +
         (installed.fits ? "fits" : "over capacity"),
     );
+  if (deadlines) {
+    console.log("Fewest drives found per deadline");
+    for (const { targetMs, minimum, overLimit } of deadlines) {
+      console.log(
+        "  " +
+          targetMs +
+          " ms   " +
+          (minimum
+            ? minimum.spindles +
+              (minimum.spindles === 1 ? " drive" : " drives") +
+              (overLimit ? " (over bay limit)" : "") +
+              "   " +
+              deadlineTime(minimum.latencyMs, targetMs) +
+              " ms modeled   --grid " +
+              minimum.grid.join("x") +
+              " --block " +
+              blockArgument(minimum.block) +
+              " --tile " +
+              minimum.tile
+            : "No tested layout meets this deadline"),
+      );
+    }
+  }
   console.log(
     "Includes " +
       hardware.softwareMs +
