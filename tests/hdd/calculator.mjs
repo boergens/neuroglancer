@@ -2,6 +2,7 @@
 // Run on the self-contained HTML file with all browser networking disabled.
 /* global document, window */
 import assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
 import process from "node:process";
 import { pathToFileURL } from "node:url";
 import { chromium } from "playwright";
@@ -30,6 +31,114 @@ try {
     await page.locator("#pack-command").textContent(),
     /--grid 1x2 --block fullx768 --tile 128/,
   );
+  const load = async (name, data, expected) => {
+    await page.locator("#metadata").setInputFiles({
+      name,
+      mimeType: "application/octet-stream",
+      buffer: Buffer.isBuffer(data) ? data : Buffer.from(JSON.stringify(data)),
+    });
+    await page
+      .locator("#source")
+      .filter({ hasText: expected })
+      .waitFor({ timeout: 5000 });
+    await result.waitFor({ timeout: 5000 });
+    return Promise.all(
+      ["x", "y", "z", "voxelNm"].map(async (key) =>
+        Number(await input(key).inputValue()),
+      ),
+    );
+  };
+  function npy(version, dtype = "|u1") {
+    const buffer = Buffer.alloc(128 + 2 * 3 * 4);
+    const start = version === 1 ? 10 : 12;
+    buffer.set([0x93, ...Buffer.from("NUMPY"), version, 0, 128 - start]);
+    buffer.write(
+      (
+        "{'descr': '" +
+        dtype +
+        "', 'fortran_order': False, 'shape': (2, 3, 4), }"
+      ).padEnd(127 - start) + "\n",
+      start,
+    );
+    return buffer;
+  }
+  for (const version of [1, 2, 3]) {
+    assert.deepEqual(
+      await load("local.npy", npy(version), "NumPy"),
+      [4, 3, 2, 20],
+    );
+  }
+  assert.deepEqual(
+    await load("bad.npy", npy(1, "<i2"), "3D uint8"),
+    [4, 3, 2, 20],
+  );
+  assert.deepEqual(
+    await load("short.npy", npy(2).subarray(0, 130), "shorter"),
+    [4, 3, 2, 20],
+  );
+  const precomputed = {
+    type: "image",
+    data_type: "uint8",
+    num_channels: 1,
+    scales: [{ size: [6000, 5000, 4000], resolution: [16, 16, 16] }],
+  };
+  assert.deepEqual(
+    await load("info", precomputed, "scale 0"),
+    [6000, 5000, 4000, 16],
+  );
+  assert.match(await page.locator("#volume").textContent(), /96 × 80 × 64 µm/);
+  assert.match(
+    await page.locator("#pack-command").textContent(),
+    /pack precomputed volume-hdd --voxel-nm 16/,
+  );
+  precomputed.scales[0].resolution[2] = 40;
+  assert.deepEqual(
+    await load("info", precomputed, "isotropic resolution"),
+    [6000, 5000, 4000, 16],
+  );
+  await input("voxelNm").fill("20");
+  assert(await page.locator("#source").isHidden());
+  await result.waitFor();
+  assert.match(
+    await page.locator("#pack-command").textContent(),
+    /pack precomputed volume-hdd --voxel-nm 20/,
+  );
+  const shape = [850, 1100, 1640];
+  assert.deepEqual(
+    await load(".zarray", { zarr_format: 2, dtype: "|u1", shape }, "Zarr 2"),
+    [1640, 1100, 850, 20],
+  );
+  const zarr = {
+    zarr_format: 3,
+    node_type: "array",
+    data_type: "uint8",
+    shape: [100, 200, 300],
+    dimension_names: ["z", "y", "x"],
+  };
+  assert.deepEqual(
+    await load("zarr.json", zarr, "Zarr 3"),
+    [300, 200, 100, 20],
+  );
+  zarr.dimension_names.reverse();
+  assert.deepEqual(
+    await load("zarr.json", zarr, "ZYX order"),
+    [300, 200, 100, 20],
+  );
+  const pack = {
+    format: "neuroglancer-hdd-v1",
+    layout: { size: [10000, 10000, 10000], voxel_nm: 20 },
+  };
+  assert.deepEqual(
+    await load("manifest.json", pack, "HDD pack"),
+    [10000, 10000, 10000, 20],
+  );
+  assert.deepEqual(
+    await load("info", { ...precomputed, num_channels: 3 }, "single-channel"),
+    [10000, 10000, 10000, 20],
+  );
+  await page.getByRole("button", { name: "Reset example" }).click();
+  await page.locator("#source").waitFor({ state: "hidden" });
+  await check("6", "27.80");
   if (capture)
     await page.screenshot({ path: capture + ".png", fullPage: true });
   await page.locator("#probe summary").click();

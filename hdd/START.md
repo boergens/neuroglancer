@@ -26,7 +26,7 @@ On Linux with `libaio` and a compatible OpenGL 4.4 driver, also try `python -m h
 
 For a 10,000³ volume (1 TB raw), one 1920 × 1080 display and a 240 Hz refresh rate, start testing seven independent 15,000 RPM drives for XY or nine for three orthogonal panels. The model finds smaller arrays with less margin. The demo stores all nine files on one filesystem so you can try it before assigning drives.
 
-Open `spindles.html` directly in a browser. It needs no installation or running server. Set the volume dimensions, layout, refresh rate and drive assumptions. Select a drive count to see its timing estimate, required space and packer command. On Linux, expand **Test a candidate drive before packing** to check the read budget on existing data. On the actual machine, replace the example mount paths with independent disks.
+Open `spindles.html` directly in a browser. It needs no installation or running server. Set the volume dimensions or choose **Read dimensions from file** for a NumPy, Precomputed, Zarr or packed image. Check the voxel size, layout, refresh rate and drive assumptions. Select a drive count to see its timing estimate, required space and packer command. On Linux, expand **Test a candidate drive before packing** to check the read budget on existing data. On the actual machine, replace the example mount paths with independent disks.
 
 Open `latency.html` to inspect saved jump times. For example, record `python -m hdd benchmark demo --direct --verify --compare-ram --output jumps.json` on Linux with an EGL GPU, then choose **Add measurements** and select `jumps.json`. You can change the deadline and refresh rate without repeating the test.
 

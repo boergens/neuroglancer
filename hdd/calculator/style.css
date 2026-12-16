@@ -132,7 +132,7 @@ button {
   border: 1px solid #405061;
   background: #0d151d;
 }
-input:not([type="checkbox"]),
+input:not([type="checkbox"], [hidden]),
 select {
   display: block;
   width: 100%;
@@ -180,6 +180,28 @@ button {
 }
 button:hover {
   background: #214748;
+}
+#load {
+  margin-top: 12px;
+}
+#source {
+  color: var(--accent);
+  overflow-wrap: anywhere;
+}
+#source.error {
+  color: var(--warn);
+}
+small[hidden] {
+  display: none;
+}
+.spacing {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.spacing input[name="voxelNm"] {
+  width: 32%;
+  margin: 0 0 0 auto;
 }
 summary {
   font-size: 13px;

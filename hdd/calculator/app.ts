@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+import { readVolumeHeader } from "./metadata.js";
 import type {
   BlockOption,
   Hardware,
@@ -28,6 +29,11 @@ const results = id("results");
 const status = id("status");
 const code = id("pack-command");
 const copy = id("copy");
+const picker = id("metadata") as HTMLInputElement;
+const source = id("source");
+const axes = ["x", "y", "z"];
+let input = "input.npy";
+let selection = 0;
 const diskFields = [
   "driveTB",
   "rpm",
@@ -67,10 +73,11 @@ async function update() {
   }
   status.textContent = "Calculating layouts…";
   const size: Size = [value("x"), value("y"), value("z")];
+  const voxelNm = value("voxelNm");
   id("volume").textContent =
     capacity(size[0] * size[1] * size[2]) +
     " raw · " +
-    size.map((v) => v / 50).join(" × ") +
+    size.map((v) => Number(((v * voxelNm) / 1000).toPrecision(7))).join(" × ") +
     " µm";
   const layout = field("layout").value;
   const views: Plane[] =
@@ -247,7 +254,11 @@ async function update() {
       .forEach((b, i) => (b.textContent = storage[i]));
     const drives = spindles / copies;
     code.textContent =
-      "python -m hdd pack input.npy volume-hdd --voxel-nm 20 --views " +
+      "python -m hdd pack " +
+      input +
+      " volume-hdd --voxel-nm " +
+      voxelNm +
+      " --views " +
       views.join(",") +
       continuation +
       "--grid " +
@@ -279,9 +290,48 @@ async function update() {
   status.hidden = true;
 }
 
+function clearSource(keepInput = false) {
+  ++selection;
+  source.hidden = true;
+  if (!keepInput) input = "input.npy";
+}
+id("load").onclick = () => picker.click();
+picker.onchange = async () => {
+  const file = picker.files?.[0];
+  if (!file) return;
+  picker.value = "";
+  const current = ++selection;
+  source.hidden = false;
+  source.classList.remove("error");
+  source.textContent = "Reading header…";
+  try {
+    const { size, voxelNm, format, input: path } = await readVolumeHeader(file);
+    if (selection !== current) return;
+    for (const [i, axis] of axes.entries()) field(axis).value = String(size[i]);
+    if (voxelNm !== undefined) field("voxelNm").value = String(voxelNm);
+    input = path ?? "input.npy";
+    source.textContent =
+      file.name +
+      " · " +
+      format +
+      (voxelNm === undefined
+        ? ". Check the voxel size below."
+        : ". Dimensions and spacing imported.");
+    void update();
+  } catch (error) {
+    if (selection !== current) return;
+    source.classList.add("error");
+    source.textContent =
+      (error instanceof Error ? error.message : "Could not read this file.") +
+      " Settings unchanged.";
+  }
+};
 form.onsubmit = (event) => event.preventDefault();
 form.oninput = (event) => {
+  if (event.target === picker) return;
   const name = (event.target as HTMLInputElement).name;
+  if (axes.includes(name) || name === "voxelNm")
+    clearSource(name === "voxelNm");
   if (name === "profile") {
     const profile = field("profile").value;
     if (profile !== "custom") {
@@ -296,7 +346,10 @@ form.oninput = (event) => {
   void update();
 };
 // The browser restores default input values after dispatching the reset event.
-form.onreset = () => requestAnimationFrame(() => void update());
+form.onreset = () => {
+  clearSource();
+  requestAnimationFrame(() => void update());
+};
 copy.onclick = async () => {
   try {
     await navigator.clipboard.writeText(code.textContent!);
