@@ -105,7 +105,7 @@ class Coverage:
     """
 
     def __init__(self, file, length, path, catalog, number, stack, *, direct=False):
-        self.mapping = locate(file.fileno(), length)
+        self.mapping = locate(file.fileno(), length, header=ALIGNMENT)
         self.ranges = []
         self.starts = []
         self.guard_bytes = 0
@@ -129,7 +129,9 @@ class Coverage:
                 or info.st_dev != os.fstat(file.fileno()).st_dev
             ):
                 raise ValueError(f"Incorrect guard file at {guard}")
-            self.extra = locate(f.fileno(), self.guard_bytes, reserved=True)
+            self.extra = locate(
+                f.fileno(), self.guard_bytes, reserved=True, header=ALIGNMENT
+            )
         if self.mapping is not None and self.extra is not None:
             self.fd = os.open(guard, os.O_RDONLY | (os.O_DIRECT if direct else 0))
             stack.callback(os.close, self.fd)

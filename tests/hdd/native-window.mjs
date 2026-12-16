@@ -100,9 +100,10 @@ try {
     "^Neuroglancer.*Local sections$",
   ).split("\n")[0];
   x("windowfocus", windowId);
+  x("key", "alt+j");
   if (mode === "window") x("windowsize", "--sync", windowId, "1042", "680");
   x("key", "j");
-  x("type", "231 188 50 0.456");
+  x("type", mode === "window" ? "231 188 50 0.456" : "[231, 188, 50, 0.456]");
   x("key", "Return");
   x("key", mode === "window" ? "t" : "shift+t");
   x("search", "--sync", "--name", "48 jumps, p95");
@@ -126,6 +127,8 @@ try {
   assert.match(report, /48 jumps with reads/);
   assert.match(report, mode === "window" ? /mixed zooms/ : /peak reads/);
   assert.match(report, /missed 28 ms/);
+  assert.match(report, /Replaying the same bytes from RAM/);
+  assert.match(report, /Median paired difference/);
   assert.match(report, /0 partial first frames/);
   await plan.getByRole("button", { name: /Use .* viewer budget/ }).click();
   assert(Number(await plan.getByLabel("Viewer budget (ms)").inputValue()) > 0);

@@ -4,7 +4,7 @@ This fork is for jumping to unrelated places and magnifications in a single-chan
 
 **30 ms is a design target.** The toolbar predicts the drive count from the dataset, visible panels and editable hardware assumptions. The timing test measures the running viewer separately. Neither includes a measurement of photons reaching a physical screen. See [measurements](#measurements) before buying disks.
 
-![The HDD dialog on an image of the fly medulla, showing a three-spindle estimate and warning about shared storage](spindle-estimate.png)
+![The HDD dialog on an image of the fly medulla, showing a six-spindle estimate and warning about shared storage](spindle-estimate.png)
 
 Image from [Janelia FlyEM FIB-25](https://www.janelia.org/project-team/flyem/data-and-software-release), [Takemura et al.](https://doi.org/10.1073/pnas.1509820112), [ODC-By 1.0](https://opendatacommons.org/licenses/by/1-0/). The [example script](../tests/hdd/flyem.py) crops the 16 nm scale and averages it onto a 20 nm grid. The screenshot shows three orthogonal sections from this small crop.
 
@@ -28,6 +28,8 @@ Open the printed `http://127.0.0.1:…/` URL on the same computer. The generated
 
 For browser-only use, install `hdd/requirements.txt` and omit `--native`. To enable **Open fullscreen** use `--native`, or `--native window` for a resizable window. This requires a local desktop, GLFW and OpenGL 3.3. The server opens the same pack on the computer running Python. Enter the window once, then jump repeatedly. First launch includes opening files and compiling shaders.
 
+For a single local pack, click **Jump** in the browser toolbar or press **J**. Paste `120 200 55 1.25` or `[120, 200, 55, 1.25]` and press **Enter** to change XYZ and zoom together. Omit the last number to keep the current zoom. Press **Alt+J** for a random position and magnification. These controls use the pack's original XYZ coordinates.
+
 ### Fast fullscreen controls
 
 The local OpenGL renderer sends each completed block directly to the GPU, skipping browser message handling. It starts disk requests before GPU setup and swaps a completed frame as a unit. If the last view fits in 32 texture slots, a pan or zoom reuses any block ranges that are still on the GPU. Use this mode for grayscale sections in the pack's original coordinate frame. The browser retains annotations, custom shaders, transformations and other layers. **Esc** returns your position and zoom to the browser, preserving its layout.
@@ -35,7 +37,7 @@ The local OpenGL renderer sends each completed block directly to the GPU, skippi
 | Input                                    | Action                                                                                                                      |
 | ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
 | **J**, type `120 200 55 1.25`, **Enter** | Jump to X, Y, Z with optional zoom in voxels per screen pixel. Integers select voxel centers. Decimals are exact positions. |
-| **R** or **Shift+R**                     | Random position at the current zoom or with a random zoom                                                                   |
+| **R** or **Alt+J**                       | Random position at the current zoom or with a random zoom. **Shift+R** also changes zoom.                                   |
 | Drag, arrows                             | Pan the section                                                                                                             |
 | Wheel, **+** or **−**                    | Zoom around the pointer or the view center                                                                                  |
 | **Shift+wheel**, **[** or **]**          | Step along the normal to the section under the pointer                                                                      |
@@ -44,7 +46,7 @@ The local OpenGL renderer sends each completed block directly to the GPU, skippi
 | **T** or **Shift+T**                     | Time 48 jumps with mixed zooms or peak block counts and report to the HDD dialog                                            |
 | **Tab**, **H**, **Esc**                  | Toggle readout, toggle help, close the current prompt or return to the browser                                              |
 
-For the microscopy example, install `tensorstore` in the same environment, run `python tests/hdd/flyem.py build/flyem.npy` with internet access, then `python -m hdd pack build/flyem.npy build/flyem --grid 1x1` and `python -m hdd serve build/flyem`. Serving and navigating a pack work offline.
+For the microscopy example, install `tensorstore` in the same environment, run `python tests/hdd/flyem.py build/flyem.npy` with internet access, then `python -m hdd pack build/flyem.npy build/flyem --grid 1x2 --block fullx384 --tile 128` and `python -m hdd serve build/flyem --native`. Serving and navigating a pack work offline.
 
 ## Size the array
 
@@ -87,6 +89,14 @@ The following are minima within the search at 30 ms. The counts include space fo
 | 10,000³ (200 µm per side) |   1 TB |              4 |                            6 |                3.43 TB |
 | 20,000³ (400 µm per side) |   8 TB |             11 |                           33 |               27.44 TB |
 | 50,000³ (1 mm per side)   | 125 TB |            159 |                          477 |              428.75 TB |
+
+For the same 1 TB image, display resolution and refresh rate can change the minimum substantially. Each entry below gives **one full-screen XY view / three quarter-screen sections**. The three sections occupy three of four quadrants. An em dash means no tested layout fits the model. These results assume the same 7 ms viewer budget at every resolution. Measure it on your GPU, particularly at 4K.
+
+| Screen      | 60 Hz |  120 Hz |  144 Hz |  240 Hz |
+| ----------- | ----: | ------: | ------: | ------: |
+| 1920 × 1080 |     — |   7 / 9 |   7 / 9 |   4 / 6 |
+| 2560 × 1440 |     — | 17 / 12 |   9 / 9 |   7 / 9 |
+| 3840 × 2160 |     — | 25 / 21 | 25 / 21 | 13 / 12 |
 
 ### Full-width bands
 
@@ -242,7 +252,7 @@ Use `--direct` on Linux where the filesystem supports aligned direct I/O. This b
 
 ### Fullscreen renderer benchmark
 
-For an interactive test, open the local section window, choose the views and press **T**. Use **Shift+T** to stress the array with peak read counts just before a scale change. The test draws 48 hidden frames at the window's physical pixel dimensions, leaving your image on screen. **Esc** stops an active test. After the results appear, press **Esc** to dismiss them and **Esc** again to return. The HDD dialog shows the measurement and offers the measured viewer budget for the spindle model. Display refresh and scanout are excluded. The window and browser each have their own rendering costs.
+For an interactive test, open the local section window, choose the views and press **T**. Use **Shift+T** to stress the array with peak read counts just before a scale change. The test draws 48 hidden frames at the window's physical pixel dimensions, leaving your image on screen. Each jump is replayed from CPU RAM. The paired gap is the median difference in time between each disk-backed frame and its replay. **Esc** stops an active test. After the results appear, press **Esc** to dismiss them and **Esc** again to return. The HDD dialog shows the measurements and offers the measured viewer budget for the spindle model. Display refresh and scanout are excluded. The window and browser each have their own rendering costs.
 
 Use the native dependencies and a Linux GPU with EGL. The test exercises the same section renderer offscreen, including final image copy, readout and GPU completion. Each jump reads the pack afresh. It reports initialization and first image times separately. Add `--reads-only` and remove `--verify` to measure disk service without a GPU. Output files must be new.
 
@@ -308,6 +318,8 @@ PYTHONPATH=. python tests/hdd/verify_demo.py --direct build/band4 build/band7 bu
 ```
 
 The last command independently computes the expected demo pattern and box averages, including clipped edges. It reads sample tiles from every orientation, scale and copy. Across these layouts and a fifth with 256-wide columns, all 7,168 sampled tiles (283,628,800 bytes) matched.
+
+I also tried narrower bands with the same benchmark and contiguous copies around allocation breaks. For XY, 13 drives (`--grid 1x13 --block fullx128 --tile 128`) gave p95 of 16.85 ms mixed and 22.79 ms peak. The worst jump took 78.90 ms. For three sections, 12 drives (`--grid 1x4 --block fullx256 --tile 128`) gave 17.06 ms mixed and 23.45 ms peak, with a worst jump of 51.28 ms. At peak load the two configurations missed 30 ms on 6 and 4 of 1,000 jumps respectively, rising to 12 and 17 with one refresh. All 3,200 independently sampled tiles matched. More spindles shorten transfers but cannot eliminate other sources of variation.
 
 ### How sensitive is 7,200 RPM performance to seek distance?
 
@@ -376,7 +388,7 @@ The eight-drive layout saved seven drives over the 768² layout for XY. It also 
 
 **Seven drives with full-width bands.** I packed 12,288 × 9,216 × 1,280 synthetic 8-bit voxels into eight XY scales on one NVMe device, with seven logical stripes. The 165,663,076,352-byte pack exceeded the host's 121 GiB of RAM. Packing took 10 minutes 29 seconds and peaked at 584 MiB resident. An independent check of 4,096 tiles across all eight levels matched 98,748,416 expected bytes.
 
-The filesystem reported 4,971 allocation breaks. `guard --read-bytes 724992 --verify` added 7.19 GB (4.34%) in 55 seconds and checked 7,167,148,032 copied bytes. The audit then passed for 724,992-byte reads and correctly failed one 4 KiB page above that size. The largest address span was 429 GB despite each file using under 24 GB. This placement would invalidate the assumption that head travel equals the fraction occupied by one stripe.
+The filesystem reported 4,971 allocation breaks. `guard --read-bytes 724992 --verify` added 7.19 GB (4.34%) in 55 seconds and checked 7,167,148,032 copied bytes. The audit then passed for 724,992-byte reads and correctly failed one 4 KiB page above that size. The largest address span for image data and its guard copies was 410 GB despite each file using under 24 GB. An earlier measurement of 429 GB included the separate 4 KiB headers, which are read only at startup. This placement would invalidate the assumption that head travel equals the fraction occupied by one stripe.
 
 These 1920 × 1080 GPU-completion tests used an NVIDIA L4, direct I/O and 1,000 jumps per row. The simulated 15,000 RPM runs use the same seed across guard configurations. All times are milliseconds. Variation between repeated runs on this shared machine prevents attributing changes in timing to the copies. The test checks which ranges the software issues. Only a physical HDD experiment can establish the benefit of avoiding a second seek.
 

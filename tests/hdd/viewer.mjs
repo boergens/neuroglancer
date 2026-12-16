@@ -39,6 +39,43 @@ try {
   );
   const widget = page.locator(".neuroglancer-spindles");
   const plan = page.locator(".neuroglancer-spindle-plan");
+  const camera = () =>
+    page.evaluate(() => [
+      ...viewer.position.value,
+      viewer.crossSectionScale.value,
+    ]);
+  const ready = async () => page.waitForFunction(() => viewer.isReady());
+  const initial = await camera();
+  const jumpButton = page.locator(".neuroglancer-jump");
+  const jump = page.getByRole("dialog", { name: "Jump to a section" });
+  const entry = jump.locator("input");
+  await jumpButton.click();
+  await entry.fill("0 0 0 0");
+  await entry.press("Enter");
+  await jump.getByRole("alert").waitFor();
+  assert.deepEqual(await camera(), initial);
+  await entry.fill("0 0.25 0 1.25");
+  await entry.press("Enter");
+  await jump.waitFor({ state: "hidden" });
+  await ready();
+  assert.deepEqual(await camera(), [0.5, 0.25, 0.5, 1.25]);
+  await page.evaluate(() => viewer.element.focus());
+  await page.keyboard.press("j");
+  await entry.waitFor({ timeout: 5000 });
+  assert.equal(await entry.inputValue(), "0.5 0.25 0.5 1.25");
+  await jump.getByRole("button", { name: /Random jump/ }).click();
+  await ready();
+  const beforeRandom = await camera();
+  assert.notEqual(beforeRandom[3], 1.25);
+  await page.evaluate(() => viewer.element.focus());
+  await page.keyboard.press("Alt+j");
+  await ready();
+  assert.notDeepEqual(await camera(), beforeRandom);
+  await jumpButton.click();
+  await entry.fill(initial.join(", "));
+  await entry.press("Enter");
+  await ready();
+  assert.deepEqual(await camera(), initial);
   await widget.click();
   assert(await plan.isVisible());
   console.log(await plan.locator("article").textContent());
@@ -127,11 +164,6 @@ try {
   await comparison.getByRole("button", { name: "Use this screen" }).click();
   assert(await comparison.locator("table").isVisible());
   await summary.click();
-  const camera = () =>
-    page.evaluate(() => [
-      ...viewer.position.value,
-      viewer.crossSectionScale.value,
-    ]);
   const original = await camera();
   const test = plan.locator(".measure button").first();
   await test.click();
@@ -196,6 +228,7 @@ try {
       [...viewer.display.panels].some((p) => p.sliceView?.visibleLayers.size),
   );
   await widget.click();
+  assert(await jumpButton.isHidden());
   assert.match(
     await plan.locator("article").textContent(),
     /assumes repacking/,

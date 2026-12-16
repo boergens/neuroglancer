@@ -113,9 +113,8 @@ export class ViewerChrome extends RefCounted {
       ),
     );
     topRow.appendChild(mousePositionWidget.element);
-    topRow.appendChild(
-      this.registerDisposer(new SpindleWidget(viewer)).element,
-    );
+    const spindleWidget = this.registerDisposer(new SpindleWidget(viewer));
+    topRow.append(spindleWidget.jump.element, spindleWidget.element);
 
     if (typeof NEUROGLANCER_CREDIT_LINK !== "undefined") {
       let creditInfo = NEUROGLANCER_CREDIT_LINK!;

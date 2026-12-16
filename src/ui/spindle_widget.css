@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
-.neuroglancer-spindles {
+.neuroglancer-spindles,
+.neuroglancer-jump {
   background: #183332;
   border: 1px solid #3d6867;
   border-radius: 4px;
@@ -11,8 +12,90 @@
   white-space: nowrap;
   cursor: pointer;
 }
-.neuroglancer-spindles:hover {
+.neuroglancer-spindles:hover,
+.neuroglancer-jump:hover {
   background: #28504e;
+}
+.neuroglancer-jump {
+  color: #f1f5fa;
+  background: #242b31;
+  border-color: #52606c;
+  margin-right: -3px;
+}
+.neuroglancer-section-jump {
+  padding: 18px;
+  color: #e9ebee;
+  background: #1b1e22;
+  border: 1px solid #494e56;
+  border-radius: 10px;
+  width: min(390px, 84vw);
+  font:
+    13px/1.45 system-ui,
+    sans-serif;
+  box-shadow: 0 18px 60px #0009;
+}
+.neuroglancer-section-jump::backdrop {
+  background: #05070ab0;
+}
+.neuroglancer-section-jump header,
+.neuroglancer-section-jump footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.neuroglancer-section-jump header {
+  margin-bottom: 16px;
+}
+.neuroglancer-section-jump h2 {
+  font-size: 18px;
+  margin: 0;
+}
+.neuroglancer-section-jump input {
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+  box-sizing: border-box;
+  font: 15px/1.5 monospace;
+  padding: 8px;
+  border: 1px solid #436c68;
+  border-radius: 4px;
+  outline-color: #8fddd5;
+  color: #fff;
+  background: #121418;
+}
+.neuroglancer-section-jump p {
+  margin: 8px 0 16px;
+  color: #b4bdc9;
+}
+.neuroglancer-section-jump p[role="alert"] {
+  color: #ffcf85;
+}
+.neuroglancer-section-jump button {
+  padding: 7px 12px;
+  font: inherit;
+  font-weight: 600;
+  border: none;
+  border-radius: 4px;
+  color: #e9ebee;
+  background: #303840;
+  cursor: pointer;
+}
+.neuroglancer-section-jump header button {
+  font-size: 20px;
+  padding: 0 3px;
+  background: transparent;
+}
+.neuroglancer-section-jump kbd {
+  margin-left: 6px;
+  color: #b4bdc9;
+}
+.neuroglancer-section-jump button[type="submit"] {
+  padding-inline: 24px;
+  background: #8fddd5;
+  color: #122c2b;
+}
+.neuroglancer-section-jump button:hover {
+  filter: brightness(1.2);
 }
 .neuroglancer-spindles.warning,
 .neuroglancer-spindle-plan .warning {

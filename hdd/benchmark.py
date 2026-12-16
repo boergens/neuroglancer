@@ -134,6 +134,18 @@ class RamReplay:
                 raise RuntimeError("RAM replay requested a different byte range")
             yield r, data
 
+    async def compare(self, captured, disk, renderer, camera, target, output, overlay):
+        """Time an independent upload of the same bytes after staging them."""
+        self.stage(captured)
+        ram = await timed_frame(renderer, camera, target, output, overlay)
+        if (
+            ram["reused"]
+            or ram["bytes"] != disk["bytes"]
+            or ram["reads"] != disk["reads"]
+        ):
+            raise RuntimeError("RAM replay must upload the identical ranges")
+        return ram["ms"]
+
 
 async def timed_frame(
     renderer, camera, target, output, overlay, capture=None, *, reuse=False
@@ -239,19 +251,9 @@ async def benchmark(args):
                         index, camera, target, captured
                     )
                 if args.compare_ram:
-                    replay.stage(captured)
-                    ram = await timed_frame(
-                        ram_renderer, camera, target, output, overlay
+                    row["ram_ms"] = await replay.compare(
+                        captured, row, ram_renderer, camera, target, output, overlay
                     )
-                    if (
-                        ram["reused"]
-                        or ram["bytes"] != row["bytes"]
-                        or ram["reads"] != row["reads"]
-                    ):
-                        raise RuntimeError(
-                            "RAM replay must upload the identical ranges"
-                        )
-                    row["ram_ms"] = ram["ms"]
                     if args.verify:
                         row["ram_verified_pixels"] = check_pixels(
                             index, camera, target, captured

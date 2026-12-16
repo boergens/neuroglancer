@@ -12,7 +12,7 @@ from pathlib import Path
 import glfw
 import moderngl
 
-from .benchmark import distribution, target_camera, timed_frame
+from .benchmark import RamReplay, distribution, target_camera, timed_frame
 from .layout import AXES
 from .overlay import Overlay
 from .reader import Reader
@@ -24,7 +24,7 @@ TITLE = "Neuroglancer | Local sections"
 HELP = [
     "Neuroglancer   /   Local sections",
     "J              Jump to X Y Z [voxels per pixel]",
-    "R / Shift+R    Random position / random zoom too",
+    "R / Alt+J      Random position / random zoom too",
     "Drag           Pan the section",
     "Wheel / +/-    Zoom around pointer / view center",
     "Shift+wheel    Move along the section normal",
@@ -39,6 +39,9 @@ HELP = [
 
 
 def parse_jump(text, camera, layout):
+    text = text.strip()
+    if text.startswith("[") and text.endswith("]"):
+        text = text[1:-1]
     values = text.replace(",", " ").split()
     if len(values) not in (3, 4):
         raise ValueError("Enter X Y Z and optional voxels per pixel")
@@ -147,7 +150,7 @@ class Navigation:
             self.resize(y, True)
 
     def character(self, window, code):
-        if self.input is not None and chr(code) in "0123456789eE., +-":
+        if self.input is not None and chr(code) in "0123456789eE., +-[]":
             self.input = (self.input + chr(code))[:120]
             self.error = ""
             self.dirty = True
@@ -195,7 +198,7 @@ class Navigation:
             self.max_reads = bool(mods & glfw.MOD_SHIFT)
             self.testing = True
             self.timing = None
-        elif key == glfw.KEY_J:
+        elif key == glfw.KEY_J and not mods & glfw.MOD_ALT:
             self.drag = None
             self.input = ""
             self.help = False
@@ -203,11 +206,13 @@ class Navigation:
             self.help = not self.help
         elif key == glfw.KEY_TAB:
             self.readout = not self.readout
-        elif key == glfw.KEY_R:
+        elif key in (glfw.KEY_R, glfw.KEY_J):
+            self.drag = None
+            self.help = False
             pos = tuple(random.randrange(n) + 0.5 for n in self.layout.size)
             zoom = (
                 2 ** random.uniform(-2, len(self.index.sizes) - 1)
-                if mods & glfw.MOD_SHIFT
+                if key == glfw.KEY_J or mods & glfw.MOD_SHIFT
                 else self.camera.zoom
             )
             self.move(pos, zoom)
@@ -260,6 +265,9 @@ async def time_jumps(nav, renderer, overlay, size, target_ms):
         stack.callback(target.release)
         output = ctx.simple_framebuffer(size, components=4)
         stack.callback(output.release)
+        replay = RamReplay(reader.index)
+        ram_renderer = SectionRenderer(ctx, replay)
+        stack.callback(ram_renderer.release)
         ctx.finish()
         for i in range(48):
             glfw.poll_events()
@@ -277,8 +285,9 @@ async def time_jumps(nav, renderer, overlay, size, target_ms):
                 camera = target_camera(reader.index, views, rng, i, "mixed")
             before = [d.service_ms for d in reader.disks]
             prev = reader.stats()
+            captured = {}
             task = asyncio.create_task(
-                timed_frame(renderer, camera, target, output, overlay)
+                timed_frame(renderer, camera, target, output, overlay, captured)
             )
             while not task.done():
                 await asyncio.wait([task], timeout=0.03)
@@ -286,9 +295,15 @@ async def time_jumps(nav, renderer, overlay, size, target_ms):
                     glfw.poll_events()
             row = task.result()
             current = reader.stats()
+            ram_ms = await replay.compare(
+                captured, row, ram_renderer, camera, target, output, overlay
+            )
             samples.append(
                 dict(
                     elapsed=row["ms"],
+                    ramMs=ram_ms,
+                    guardReads=current["guard_reads"] - prev["guard_reads"],
+                    splitReads=current["split_reads"] - prev["split_reads"],
                     service=max(d.service_ms - t for d, t in zip(reader.disks, before)),
                     serial=row["serial"],
                     reads=row["reads"],
@@ -302,6 +317,8 @@ async def time_jumps(nav, renderer, overlay, size, target_ms):
     nav.timing = dict(screen=size, views=views, samples=samples, maxReads=nav.max_reads)
     elapsed = [s["elapsed"] for s in samples]
     elapsed_stats = distribution(elapsed)
+    ram = distribution(s["ramMs"] for s in samples)
+    delta = distribution(s["elapsed"] - s["ramMs"] for s in samples)
     misses = sum(t >= target_ms for t in elapsed)
     peak = max(s["serial"] for s in samples)
     mode = "direct" if reader.direct else "buffered"
@@ -316,6 +333,7 @@ async def time_jumps(nav, renderer, overlay, size, target_ms):
         if nav.max_reads
         else "Mixed zooms and positions",
         f"Median {elapsed_stats['median']:.1f}   p95 {elapsed_stats['p95']:.1f}   Max {elapsed_stats['max']:.1f} ms",
+        f"RAM median {ram['median']:.1f}   p95 {ram['p95']:.1f}   Paired gap {delta['median']:+.1f} ms",
         f"{misses} missed {target_ms:g} ms. Peak {peak} read(s) per stripe.",
         f"{mode} I/O, {delay}",
         "GPU completion before display refresh and scanout",

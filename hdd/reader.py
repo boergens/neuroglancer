@@ -86,8 +86,9 @@ class Spindle:
         self.failures = 0
         self.service_ms = self.modeled_ms = self.backing_ms = 0.0
         if direct:
-            # Fail at startup for filesystems without aligned direct reads.
-            self.read_at(0, ALIGNMENT)
+            # Test aligned direct I/O and finish startup inside the image
+            # span. The separate header can be far from the data extents.
+            self.read_at(ALIGNMENT if size > ALIGNMENT else 0, ALIGNMENT)
 
     def read_at(self, offset: int, count: int) -> bytes:
         fd, offset = self.coverage.route(self.fd, offset, count)

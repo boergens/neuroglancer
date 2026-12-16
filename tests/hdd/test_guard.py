@@ -21,6 +21,12 @@ from hdd.sections import Camera, visible_regions
 
 
 class MappingTests(unittest.TestCase):
+    def test_distant_header_is_outside_the_image_span(self):
+        runs = [(0, 15 * P, P, 0), (P, 2 * P, 3 * P, LAST)]
+        self.assertEqual(placement(runs, 4 * P).span, 14 * P)
+        self.assertEqual(placement(runs, 4 * P, header=P).span, 3 * P)
+        self.assertEqual(placement([(0, 3 * P, P, LAST)], P, header=P).span, 0)
+
     def test_merge_extents_and_bound_ranges(self):
         m = placement(
             [(0, 9 * P, 2 * P, 0), (2 * P, 11 * P, P, 0), (3 * P, 4 * P, 8 * P, LAST)],
@@ -59,7 +65,7 @@ class MappingTests(unittest.TestCase):
         self.assertIsNone(arrange(m, [(0, 13 * P)]))
 
 
-def fake_allocation(fd, size, *, reserved=False):
+def fake_allocation(fd, size, *, reserved=False, header=0):
     if reserved:
         return Placement(size, 70 * P, 70 * P + size, ())
     return Placement(size, 0, size + 4 * P, (4 * P, 5 * P, 26 * P, size - P))

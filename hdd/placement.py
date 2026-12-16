@@ -67,7 +67,7 @@ def extents(fd, length):
                 return
 
 
-def placement(records, length, *, reserved=False):
+def placement(records, length, *, reserved=False, header=0):
     """Merge adjacent extents. Require a known mapping for every requested byte."""
     low = high = previous = None
     position = 0
@@ -88,16 +88,20 @@ def placement(records, length, *, reserved=False):
             breaks.append(offset)
         previous = physical + end - offset
         position = end
-        low = physical if low is None else min(low, physical)
-        high = previous if high is None else max(high, previous)
+        # Headers are read only on open. A distant 4 KiB header should not
+        # enlarge the reported head travel of subsequent image requests.
+        if end > header:
+            first = physical + max(0, header - offset)
+            low = first if low is None else min(low, first)
+            high = previous if high is None else max(high, previous)
         if end == length:
-            return Placement(length, low, high, tuple(breaks))
+            return Placement(length, low or 0, high or 0, tuple(breaks))
     raise ValueError("Extent map does not cover the file")
 
 
-def locate(fd, length, *, reserved=False):
+def locate(fd, length, *, reserved=False, header=0):
     try:
-        return placement(extents(fd, length), length, reserved=reserved)
+        return placement(extents(fd, length), length, reserved=reserved, header=header)
     except (ImportError, OSError, ValueError, OverflowError):
         return None
 

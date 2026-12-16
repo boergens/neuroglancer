@@ -18,10 +18,12 @@ import {
   initialLayout,
   isBand,
   panelAxes,
+  pyramid,
   spindlePlan,
 } from "#src/sliceview/spindle_plan.js";
 import { SliceViewVolumeRenderLayer } from "#src/sliceview/volume/renderlayer.js";
 import { SpindleComparison } from "#src/ui/spindle_comparison.js";
+import { SectionJump } from "#src/ui/spindle_jump.js";
 import type { Sample } from "#src/ui/spindle_timing.js";
 import { percentile, runJumps } from "#src/ui/spindle_timing.js";
 import { DataType } from "#src/util/data_type.js";
@@ -204,6 +206,7 @@ const controls: [keyof Hardware, string][] = [
 
 /** A per-volume estimate that is recomputed on layout or layer changes. */
 export class SpindleWidget extends RefCounted {
+  readonly jump: SectionJump;
   element = document.createElement("button");
   private dialog = document.createElement("dialog");
   private output = document.createElement("div");
@@ -226,6 +229,7 @@ export class SpindleWidget extends RefCounted {
 
   constructor(private viewer: Viewer) {
     super();
+    this.jump = this.registerDisposer(new SectionJump(viewer));
     const { element, dialog, output, profile } = this;
     element.className = "neuroglancer-spindles";
     element.type = "button";
@@ -385,6 +389,15 @@ export class SpindleWidget extends RefCounted {
         this.apply.hidden = true;
         this.report.textContent = "";
         this.data = data;
+        const volume = data.length === 1 ? data[0] : undefined;
+        if (volume?.disk && viewer.position.value.length === 3) {
+          this.jump.update(
+            volume.size,
+            pyramid(volume.size, volume.tile).length,
+          );
+        } else {
+          this.jump.update();
+        }
         if (!this.userProfile) {
           const capacity = data.some((v) =>
             v.disk?.simulation.startsWith("7200"),
@@ -568,6 +581,28 @@ export class SpindleWidget extends RefCounted {
       (this.data[0]?.disk?.copies === 2
         ? " The second copy served " + second + " of " + reads + " reads."
         : "");
+    if (cold.every((s) => Number.isFinite(s.ramMs))) {
+      const replay = cold.map((s) => s.ramMs!);
+      const delta = cold.map((s) => s.elapsed - s.ramMs!);
+      report.textContent +=
+        " Replaying the same bytes from RAM took " +
+        percentile(replay, 0.5).toFixed(1) +
+        " ms median and " +
+        percentile(replay, 0.95).toFixed(1) +
+        " ms p95. Median paired difference (disk minus RAM) " +
+        percentile(delta, 0.5).toFixed(1) +
+        " ms.";
+    }
+    const guarded = samples.reduce((n, s) => n + (s.guardReads ?? 0), 0);
+    const split = samples.reduce((n, s) => n + (s.splitReads ?? 0), 0);
+    if (guarded || split) {
+      report.textContent +=
+        " " +
+        guarded +
+        " reads used guard files. " +
+        split +
+        " crossed known filesystem breaks.";
+    }
     if (errors) {
       const warning = document.createElement("strong");
       warning.className = "warning";

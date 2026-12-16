@@ -14,7 +14,9 @@ python -m hdd demo demo --grid 1x3 --block fullx384 --tile 128
 python -m hdd serve demo --native
 ```
 
-Open the printed loopback URL. **HDD** in the Neuroglancer toolbar shows the estimated drive count. For a local OpenGL 3.3 window choose **Open fullscreen**, then **J** to enter X Y Z and an optional zoom in voxels per pixel. **Shift+R** jumps randomly, **T** times 48 jumps, **Shift+T** stresses the peak number of reads and **Esc** returns to the browser. The server terminal stays open until you press Ctrl+C.
+Open the printed loopback URL. Press **J**, enter `120 200 55 1.25` and press **Enter** to change X, Y, Z and zoom together. The zoom is optional and expressed in voxels per pixel. **Alt+J** chooses a random position and magnification.
+
+**HDD** in the toolbar shows the estimated drive count. Choose **Open fullscreen** to use the same shortcuts in a local OpenGL 3.3 window. **T** times 48 jumps, **Shift+T** stresses the peak number of reads and **Esc** returns to the browser. The server terminal stays open until you press Ctrl+C.
 
 For a browser-only visit, install `hdd/requirements.txt` instead and omit `--native`. On Linux, add `--direct` to bypass the OS file cache on supported filesystems. The demo uses one filesystem, so it cannot test parallel head movement.
 
