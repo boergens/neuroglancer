@@ -13,10 +13,19 @@ export interface Run {
   method: string;
   simulation: boolean;
   difference?: number;
+  targetMs?: number;
+  refreshHz?: number;
+  intervals?: number;
 }
 
 interface Summary {
   gpu?: string;
+  target_ms?: number;
+  targetMs?: number;
+  refresh_hz?: number;
+  refreshHz?: number;
+  display_intervals?: number;
+  displayIntervals?: number;
   size: number[];
   screen?: number[];
   viewport?: { width: number; height: number };
@@ -262,8 +271,14 @@ export function readRun(name: string, input: unknown): Run {
       (overview.ram.length
         ? " The two overview rows compare the same jumps at preloaded levels, first with disk reads and then from the overview cache."
         : "");
+  const hz = browser ? s.refreshHz : s.refresh_hz;
+  const goal = browser ? s.targetMs : s.target_ms;
+  const intervals = browser ? s.displayIntervals : s.display_intervals;
   return {
     name: name.replace(/\.json$/i, ""),
+    refreshHz: valid(hz) && hz >= 1 ? hz : undefined,
+    targetMs: valid(goal) && goal >= 0.01 && goal <= 1e6 ? goal : undefined,
+    intervals: intervals === 2 ? 2 : 1,
     disk: sort(disk),
     reference: sort(reference),
     workloads: suite

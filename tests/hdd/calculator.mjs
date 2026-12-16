@@ -27,6 +27,18 @@ try {
     assert.equal(await page.locator("#time").textContent(), time);
   };
   await check("6", "27.80");
+  await input("scanout").check();
+  await check("9", "29.16");
+  assert.match(
+    await page.locator("#parts").textContent(),
+    /Refresh \+ scanout 8\.33 ms/,
+  );
+  assert.match(
+    await page.locator("#probe").textContent(),
+    /--budget-ms 14\.666 /,
+  );
+  await input("scanout").uncheck();
+  await check("6", "27.80");
   assert.match(
     await page.locator("#pack-command").textContent(),
     /--grid 1x2 --block fullx768 --tile 128/,
@@ -233,6 +245,9 @@ try {
   await input("profile").selectOption("fast");
   await check("4", "29.05");
   assert(await input("nearSeekMs").isHidden());
+  await input("scanout").check();
+  await check("7", "29.79");
+  await input("scanout").uncheck();
   await input("refreshHz").fill("60");
   await result.waitFor();
   assert.equal(await page.locator("#count").textContent(), "Out of reach");

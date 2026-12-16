@@ -133,6 +133,10 @@
                   value="240"
               /></label>
             </div>
+            <label class="toggle">
+              <input type="checkbox" name="scanout" /> Add one interval for
+              scanout
+            </label>
           </fieldset>
           <fieldset>
             <legend>Drive assumptions</legend>
@@ -330,9 +334,9 @@
           <aside>
             <strong>Before buying disks</strong>
             <p id="assumptions"></p>
-            Seek times are assumptions. This estimate allows one refresh
-            interval. Queued reads, retries and display scanout can add delay.
-            Measure on the actual array with <b>HDD → Time 48 jumps</b>.
+            Seek times are assumptions. Input delay, queued reads, retries and
+            panel response can add time. Measure on the actual array with
+            <b>HDD → Time 48 jumps</b>.
           </aside>
         </section>
       </div>

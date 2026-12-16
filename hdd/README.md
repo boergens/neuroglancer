@@ -2,7 +2,9 @@
 
 This fork is for jumping to unrelated places and magnifications in a single-channel, isotropic 8-bit volume. The default voxel size is 20 nm. It keeps a small address table and the ordinary Neuroglancer tile cache in memory. A jump to uncached data can start with all the required disks seeking in parallel.
 
-**30 ms is a design target.** The toolbar predicts the drive count from the dataset, visible panels and editable hardware assumptions. The timing test measures the running viewer separately. Neither includes a measurement of photons reaching a physical screen. See [measurements](#measurements) before buying disks.
+**30 ms is a design target.** The toolbar predicts the drive count from the dataset, visible panels and editable hardware assumptions. The timing test measures the running viewer separately. Neither includes a measurement of photons reaching a physical screen. The timing results below use simulated HDD delays on real reads. Test your drives before committing to an array.
+
+[Try it](#try-it) · [Drive counts](#how-many-spindles) · [Test one disk](#screen-a-drive-before-packing) · [Pack a volume](#pack-your-own-data) · [Test the array](#check-an-actual-array-in-one-run) · [Timing results](#combined-workload-results)
 
 ![The HDD dialog on an image of the fly medulla, showing a six-spindle estimate and warning about shared storage](spindle-estimate.png)
 
@@ -76,6 +78,8 @@ Click **HDD** on a visible 3D uint8 image, including an ordinary Precomputed sou
 
 Use **Measure browser Hz** to replace the 240 Hz assumption with the median browser frame rate over 32 refresh intervals. A compositor or power-saving mode can limit this rate. For fullscreen OpenGL, enter the physical display mode manually.
 
+The default model reserves one full interval for the wait until the next refresh. Choose **Add one interval for scanout** to reserve a second interval for the scan to reach the bottom of the screen. At 240 Hz the combined allowance is 8.33 ms. [NVIDIA's latency overview](https://www.nvidia.com/en-us/geforce/news/reflex-low-latency-platform/) explains the wait for synchronization and line-by-line scanout. The two-interval allowance is a planning assumption. Both estimates exclude input delivery, any additional frames in a queue and pixel response. Measure the total with the [live markers](#time-live-jumps-on-a-real-screen) before deciding that a jump is fast enough.
+
 Expand **Compare block sizes for a display** to size a fullscreen layout. Choose **Use this screen** or type the display dimensions in physical pixels. **Find fewest drives** compares 344 choices of bands, rectangular blocks and tiles. It starts with the least expensive layout by drive count that meets the budget, then lists configurations that reduce modeled time. Select a row for the exact packer options. A row labeled **over** misses the time budget even after parallelizing the reads. Change the viewer budget or drive assumptions to match your equipment.
 
 The command line and toolbar share the [same planner](../src/sliceview/spindle_plan.ts). No volume or installed packages are needed for these commands.
@@ -85,6 +89,7 @@ node hdd/plan.mjs --size 10000x10000x10000 --views xy --panel 1920x1080
 node hdd/plan.mjs --size 10000x10000x10000 --views xy,xz,yz --panel 960x540
 node hdd/plan.mjs --size 10000x10000x10000 --views xy --panel 1920x1080 --optimize
 node hdd/plan.mjs --size 10000x10000x10000 --views xy,xz,yz --panel 960x540 --optimize
+node hdd/plan.mjs --size 10000x10000x10000 --views xy,xz,yz --panel 960x540 --optimize --include-scanout
 node hdd/plan.mjs --size 10000x10000x10000 --views xy,xz,yz --panel 960x540 --block fullx384 --tile 128
 node hdd/plan.mjs --size 10000x10000x10000 --views xy --profile 7200 --json
 node hdd/plan.mjs --help
@@ -101,6 +106,8 @@ node hdd/plan.mjs --help
 | Three 960 × 540 |      6 | `--grid 1x2 --block fullx768 --tile 128` |     1.184 MB | 27.80 ms | 2.20 ms |
 | Three 960 × 540 |  **9** | `--grid 1x3 --block fullx384 --tile 128` |     0.594 MB | 24.99 ms | 5.01 ms |
 | Three 960 × 540 |     12 | `--grid 1x4 --block fullx256 --tile 128` |     0.397 MB | 24.06 ms | 5.94 ms |
+
+With the second interval for scanout the same search gives a minimum of **seven drives for XY (29.79 ms)** and **nine for three panels (29.16 ms)**. The margins fall to 0.21 and 0.84 ms. This leaves only 14.67 ms for the disk reads, including transfer. A faster display can be more useful than adding spindles when every drive already handles a single read. Measure the cost of the renderer on your own GPU. The following tables use the default one-interval allowance.
 
 The following are minima within the search at 30 ms. The counts include space for all scales. Capacities use decimal TB. Keeping the source, a backup or an additional mirror requires more storage.
 
@@ -339,7 +346,7 @@ python -m hdd benchmark /data/volume-hdd --direct --require-hdd --require-target
 
 ### Check an actual array in one run
 
-Stop other viewers and background I/O on the array. Use a new output file, your actual display resolution and refresh rate, and the same upload mode you intend to use. Add `--mapped` if you use it in the local window.
+Stop other viewers and background I/O on the array. Use a new output file, your actual display resolution and refresh rate, and the same upload mode you intend to use. Add `--mapped` if you use it in the local window. The following example reserves one refresh interval. For a full screen, add **`--include-scanout`** to reserve two. Both the native and browser tests accept this option with `--refresh-hz`.
 
 ```sh
 python -m hdd benchmark /data/volume-hdd --suite --direct --verify \
@@ -369,9 +376,48 @@ Each cell below gives **p95 / maximum** in ms through GPU completion. The last c
 
 Across the two runs **8,000 of 8,000** finished on the GPU under 30 ms. Adding the display interval put the slowest XY jump at 30.10 ms. Median and p95 were 14.05 and 18.12 ms for XY and 14.03 and 18.04 ms for three panels. The tests covered all eight and six levels respectively. No drive served more than one read per jump. Kernel counters matched 26,933,653,504 requested bytes, including 492 guard reads. No reads crossed known allocation breaks and all 2,160,000 pixel checks passed. Other runs on the same hardware missed 30 ms before refresh. See [Larger than RAM](#larger-than-ram) for the longer trials and slowest jumps.
 
+I also recalculated the same jumps with **two** intervals, one each for the wait and scanout. These are modeled misses out of 4,000 per layout. Changing the display allowance reuses the same GPU timings. Neither the input device nor a physical screen was tested.
+
+| Refresh | Allowance | XY ≥30 ms | Three panels ≥30 ms |
+| ------: | --------: | --------: | ------------------: |
+|  144 Hz |  13.89 ms |     1,082 |                 604 |
+|  240 Hz |   8.33 ms |        12 |                   9 |
+|  360 Hz |   5.56 ms |         3 |                   2 |
+|  480 Hz |   4.17 ms |         1 |                   0 |
+
+At 240 Hz the two-interval maxima were 34.27 ms and 33.38 ms. A **35 ms** budget would cover all 8,000 of these jumps. It would still miss two of the 10,000 jumps in the [two-device three-panel test](#nine-stripes-on-two-storage-devices), where the maximum with two intervals was 46.06 ms.
+
+#### Same jumps from storage and RAM
+
+I repeated all four workloads on the same two packs, with a CPU RAM replay of each frame. The first condition lets seeks cover the drive. In the second I limited travel to the rounded-up share of each 0.9 TB drive needed by the **1 TB planning example**. The simulator places that range toward the slower end of the drive. The actual files occupied 21.95 GB and 141.54 GB across two NVMe devices. Those files provided image data, with Linux direct I/O on every primary jump. The drive model supplies the minimum service time. Neither physical head travel nor a 1 TB pack was measured.
+
+Each row represents 4,000 jumps that required storage reads and 4,000 RAM replays. Times are in ms. The difference is the median of the individual paired differences. The last column includes **two** 240 Hz intervals. Other columns stop at GPU completion.
+
+| Layout         | Travel | Storage median |   p95 |   Max | RAM median | Difference | ≥30 ms with display |
+| -------------- | -----: | -------------: | ----: | ----: | ---------: | ---------: | ------------------: |
+| 7 XY           |   Full |          13.60 | 17.96 | 23.41 |       2.77 |      10.35 |                   6 |
+| 7 XY           |  18.2% |          11.12 | 13.67 | 19.73 |       2.35 |       8.22 |                   0 |
+| 9 three panels |   Full |          12.60 | 15.15 | 18.16 |       2.83 |       9.55 |                   0 |
+| 9 three panels |  42.4% |          11.29 | 13.60 | 16.24 |       2.81 |       8.21 |                   0 |
+
+The 16,000 storage frames and their replays passed 8,640,000 pixel checks. Kernel counters matched all 53,867,307,008 bytes requested. The cameras, read sizes and stripe counts matched the original runs. I also recalculated the mechanical delay from the camera positions, pack geometry, seeded rotations and transfer rates for each jump. The full-span three-panel trial had zero misses with two intervals here and nine without RAM replays in the earlier trial. Replaying each view changes the pacing of the jumps. Use the test without replays to check the deadline and the paired test to assess how much time the storage adds.
+
+The two limited-travel runs had maxima of **28.07 ms and 24.57 ms** with the display allowance. These were variable seeks and random rotational waits. When I instead charged the maximum limited seek and a full rotation on every [peak jump](#limiting-travel-on-the-15000-rpm-drives), the same display allowance put 4 of 500 XY jumps and 2 of 500 three-panel jumps over budget. Even a successful trial cannot guarantee a deadline. Viewer and RAM times also varied between runs.
+
+For a sizing check, choose **Add one interval for scanout**, **Estimate short stroking** and a 0.6 ms minimum seek. In the standalone calculator choose **Use measured viewer time** and **Use max** with each limited-travel file. For a 10,000³ volume, the observed viewer budgets of 10.2 ms and 9.6 ms yield seven drives at 29.31 ms and nine at 29.53 ms respectively. This reuses the same sample for calibration. Validate independently with new positions on the actual array.
+
+To repeat the limited-travel tests, substitute the matching pack and percentage. For the full-span condition omit `--stroke-percent`. On real drives omit both simulation flags, verify the file span with [audit](#check-physical-placement-on-linux) and add `--require-hdd --require-target`.
+
+```sh
+python -m hdd benchmark PACK --direct --mapped --engine aio --verify \
+  --suite --seed 518 --count 1000 --screen 1920x1080 --compare-ram \
+  --refresh-hz 240 --include-scanout --target-ms 30 \
+  --simulate 15k --stroke-percent 18.2 --output xy-paired.json
+```
+
 ### Inspect recorded jumps
 
-Open **latency.html** from the portable zip. Choose **Add measurements** and select one or more JSON files from the native GPU or browser benchmarks. Change the deadline or display allowance to recompute percentiles and misses for the recorded jumps. A browser cache hit is distinct from a paired CPU RAM replay. **Save report** creates an offline copy containing filenames, setup descriptions and timings. It omits image data, paths and jump coordinates. Review filenames and hardware descriptions before sharing.
+Open **latency.html** from the portable zip. Choose **Add measurements** and select one or more JSON files from the native GPU or browser benchmarks. The first file sets the deadline, refresh rate and display allowance where recorded. The same controls apply to all files in the comparison. Select **GPU only**, **Wait for refresh** (one interval) or **Wait + scanout** (two intervals). Enter the actual refresh rate to recompute percentiles and misses. A browser cache hit is distinct from a paired CPU RAM replay. **Save report** creates an offline copy containing filenames, setup descriptions and timings. It omits image data, paths and jump coordinates. Review filenames and hardware descriptions before sharing.
 
 Expand **Jumps by pyramid level** on a mixed-scale run to see slow jumps at each resolution. Level 0 is the original image. Each coarser level covers twice the distance per voxel. This breakdown includes only jumps requiring reads. The p99.9 column uses nearest rank and equals the maximum for fewer than 1,000 observations. Review the number of misses and the maximum as well.
 

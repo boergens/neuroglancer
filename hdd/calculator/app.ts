@@ -14,6 +14,7 @@ import {
   blockOptions,
   capacityDrives,
   compareBlockOptions,
+  displayBudgetMs,
   driveTest,
   fastDrives,
   isBand,
@@ -97,6 +98,9 @@ async function update() {
   const hardware: Hardware = { ...fastDrives };
   for (const key of Object.keys(hardware) as (keyof Hardware)[])
     hardware[key] = value(key);
+  const scanout = field("scanout").checked;
+  if (scanout) hardware.displayIntervals = 2;
+  const displayMs = displayBudgetMs(hardware);
   if (stroke) {
     hardware.nearSeekMs = value("nearSeekMs");
     if (hardware.nearSeekMs > hardware.seekMs) {
@@ -119,16 +123,8 @@ async function update() {
     }
   }
   const choices = compareBlockOptions(candidates);
-  const {
-    seekMs,
-    rateMB,
-    controllerGB,
-    refreshHz,
-    driveTB,
-    rpm,
-    targetMs,
-    softwareMs,
-  } = hardware;
+  const { seekMs, rateMB, controllerGB, driveTB, rpm, targetMs, softwareMs } =
+    hardware;
   id("assumptions").textContent =
     rpm.toLocaleString("en-US") +
     " RPM, " +
@@ -139,7 +135,10 @@ async function update() {
     rateMB +
     " MB/s per drive and " +
     controllerGB +
-    " GB/s shared.";
+    " GB/s shared. " +
+    (scanout
+      ? "Two display intervals cover refresh and scanout."
+      : "One display interval covers the wait for refresh.");
   if (!choices.length) {
     status.textContent =
       "No tested layout fits the available capacity and viewport. Check the volume, tile size and space per drive.";
@@ -147,10 +146,7 @@ async function update() {
   }
   const first = choices[0];
   const floor =
-    (hardware.nearSeekMs ?? seekMs) +
-    60000 / rpm +
-    softwareMs +
-    1000 / refreshHz;
+    (hardware.nearSeekMs ?? seekMs) + 60000 / rpm + softwareMs + displayMs;
   id("comparison").textContent = first.onTime
     ? "Of " +
       tried +
@@ -168,7 +164,7 @@ async function update() {
         ? "The example grid fits the volume and permits parallel reads."
         : "The fastest that fits is shown.") +
       (floor >= targetMs
-        ? " Even before transfer, one seek, rotation, viewer and refresh use " +
+        ? " Even before transfer, one seek, rotation, viewer and display use " +
           floor.toFixed(2) +
           " ms."
         : "");
@@ -229,7 +225,7 @@ async function update() {
       ["Seek + rotation", plan.positioningMs * rec.rounds, "#68d9c3"],
       ["Transfer", rec.transferMs, "#88a7fb"],
       ["Viewer", softwareMs, "#d1a9ff"],
-      ["Refresh", 1000 / refreshHz, "#e5c481"],
+      [scanout ? "Refresh + scanout" : "Refresh", displayMs, "#e5c481"],
     ];
     const bar = id("bar"),
       parts = id("parts");

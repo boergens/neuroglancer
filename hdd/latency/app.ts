@@ -1,19 +1,28 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { Run } from "./results.js";
 import { percentile, readRun } from "./results.js";
+import { displayBudgetMs } from "../../src/sliceview/spindle_plan.js";
 
 const id = (name: string) => document.getElementById(name)!;
 const pick = id("run") as HTMLSelectElement;
 const display = id("display") as HTMLSelectElement;
+const hz = id("hz") as HTMLInputElement;
 const target = id("target") as HTMLInputElement;
 const files = id("files") as HTMLInputElement;
 const save = id("save") as HTMLButtonElement;
 const template = document.documentElement.cloneNode(true) as HTMLElement;
-type State = { runs: Run[]; selected: number; target: number; display: string };
+type State = {
+  runs: Run[];
+  selected: number;
+  target: number;
+  display: string;
+  hz: number;
+};
 const stored: State | [] = JSON.parse(id("measurements").textContent!);
 const runs: Run[] = Array.isArray(stored) ? [] : stored.runs;
 if (!Array.isArray(stored)) {
   display.value = stored.display;
+  hz.value = String(stored.hz);
   target.value = String(stored.target);
 }
 
@@ -209,6 +218,8 @@ function row(
 }
 
 function render() {
+  const displayIntervals = Number(display.value);
+  hz.disabled = displayIntervals === 0;
   id("empty").hidden = runs.length > 0;
   id("results").hidden = !runs.length;
   save.disabled = !runs.length || !target.validity.valid;
@@ -220,8 +231,15 @@ function render() {
     showError("Choose a deadline between 0.01 and 1,000,000 ms.");
     return;
   }
+  if (!hz.disabled && !hz.validity.valid) {
+    save.disabled = true;
+    showError("Enter a refresh rate of at least 1 Hz.");
+    return;
+  }
   showError();
-  const cost = Number(display.value) ? 1000 / Number(display.value) : 0;
+  const cost = displayIntervals
+    ? displayBudgetMs({ refreshHz: hz.valueAsNumber, displayIntervals })
+    : 0;
   const missed = late(current.disk, cost, goal);
   const total = current.disk.length;
   id("on-time").textContent =
@@ -237,7 +255,12 @@ function render() {
     current.method +
     " " +
     (cost
-      ? "The chart and tables include a modeled " + ms(cost) + " ms interval."
+      ? "The chart and tables add " +
+        ms(cost) +
+        " ms for " +
+        (displayIntervals === 2
+          ? "refresh and scanout (two intervals)."
+          : "refresh (one interval).")
       : "Timings stop at GPU completion.") +
     " The chart covers at least the 99th percentile. The table includes every outlier.";
   id("difference").textContent =
@@ -294,8 +317,18 @@ files.onchange = async () => {
     }
   }
   files.value = "";
+  // Use the original budget for the first measurement. Keep it fixed when
+  // comparing subsequent files so a change of run cannot move the deadline.
+  if (!selected && runs.length) {
+    const first = runs[0];
+    if (first.targetMs !== undefined) target.value = String(first.targetMs);
+    if (first.refreshHz !== undefined) {
+      display.value = String(first.intervals);
+      hz.value = String(first.refreshHz);
+    }
+  }
   if (runs.length > selected) refresh(selected);
-  showError(errors.join(" "));
+  if (errors.length) showError(errors.join(" "));
 };
 
 save.onclick = () => {
@@ -303,6 +336,7 @@ save.onclick = () => {
     runs,
     selected: pick.selectedIndex,
     display: display.value,
+    hz: hz.valueAsNumber >= 1 ? hz.valueAsNumber : 240,
     target: target.valueAsNumber,
   };
   const page = template.cloneNode(true) as HTMLElement;
@@ -319,7 +353,8 @@ save.onclick = () => {
   setTimeout(() => URL.revokeObjectURL(link.href), 30000);
 };
 
-for (const el of [target, display, pick]) el.addEventListener("input", render);
+for (const el of [target, display, hz, pick])
+  el.addEventListener("input", render);
 refresh(Array.isArray(stored) ? 0 : stored.selected);
 let width = 0;
 new ResizeObserver(([entry]) => {

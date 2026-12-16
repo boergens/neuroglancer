@@ -96,8 +96,17 @@ try {
     await probe.locator("code").textContent(),
     /python -m hdd probe .*--read-bytes \d+ --span-bytes \d+ --budget-ms 18\.833 --require-hdd --require-target/,
   );
-  await probe.locator("summary").click();
+  const scanout = plan.getByLabel("Add one interval for scanout");
   const profile = plan.getByLabel("Drive profile");
+  const initialProfile = await profile.inputValue();
+  await scanout.check();
+  assert.equal(await profile.inputValue(), initialProfile);
+  assert.match(
+    await plan.locator("article").textContent(),
+    /--budget-ms 14\.666 /,
+  );
+  await scanout.uncheck();
+  await probe.locator("summary").click();
   const inputs = plan.locator("input");
   await plan.getByRole("button", { name: "Measure browser Hz" }).click();
   await page.waitForFunction(
@@ -193,6 +202,13 @@ try {
   assert.match(report, /jumps with reads/);
   assert.match(report, /0 partial first frames/);
   assert.match(report, /240 Hz interval/);
+  await scanout.check();
+  assert.match(
+    await plan.locator('[role="status"]').textContent(),
+    /two 240 Hz intervals for refresh and scanout/,
+  );
+  await scanout.uncheck();
+  assert.equal(await plan.locator('[role="status"]').textContent(), report);
   if (
     (await plan.locator("article").textContent()).includes("mirrored stripes")
   )

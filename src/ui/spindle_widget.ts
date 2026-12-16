@@ -13,6 +13,7 @@ import {
   blockArgument,
   blockShape,
   capacityDrives,
+  displayBudgetMs,
   driveTest,
   fastDrives,
   initialLayout,
@@ -219,6 +220,7 @@ export class SpindleWidget extends RefCounted {
   private inputs = new Map<keyof Hardware, HTMLInputElement>();
   private profile = document.createElement("select");
   private shortStroke = document.createElement("input");
+  private scanout = document.createElement("input");
   private near = document.createElement("input");
   private data: Volume[] = [];
   private signature = "";
@@ -259,7 +261,7 @@ export class SpindleWidget extends RefCounted {
       </div>
       <div class="settings"></div>
       <div class="stroke"></div>
-      <footer>Estimates cover random jumps at all zooms for isotropic 8-bit images in the current orthogonal panels. Each drive starts idle. The budget includes one refresh interval. Queued work, scheduling, retries and display scanout can add delay.</footer>`;
+      <footer>Estimates cover all zooms for isotropic 8-bit images in the current orthogonal panels. Each drive starts idle. The budget includes one interval to wait for refresh. Allow a second for the scan to reach the bottom of the screen. Input delay, queueing, retries and panel response can add time.</footer>`;
     dialog.querySelector("section")!.append(output);
     dialog.querySelector("footer")!.before(this.comparison.element);
     output.setAttribute("aria-live", "polite");
@@ -337,10 +339,15 @@ export class SpindleWidget extends RefCounted {
     explanation.textContent =
       "Experimental. Dedicate the entire drive to one contiguous file. Seek time varies with the square root of the fraction used.";
     explanation.hidden = true;
-    stroke.append(toggle, seek, explanation);
-    this.registerEventListener(stroke, "input", () => {
-      this.userProfile = true;
-      profile.value = "custom";
+    const scan = document.createElement("label");
+    this.scanout.type = "checkbox";
+    scan.append(this.scanout, " Add one interval for scanout");
+    stroke.append(scan, toggle, seek, explanation);
+    this.registerEventListener(stroke, "input", (event) => {
+      if (event.target !== this.scanout) {
+        this.userProfile = true;
+        profile.value = "custom";
+      }
       seek.hidden = explanation.hidden = !shortStroke.checked;
       this.render();
     });
@@ -604,17 +611,16 @@ export class SpindleWidget extends RefCounted {
     const errors = samples.reduce((n, s) => n + (s.readErrors ?? 0), 0);
     const second = samples.reduce((n, s) => n + (s.mirrorWins ?? 0), 0);
     const reads = samples.reduce((n, s) => n + s.reads, 0);
-    const late = cold.filter((s) => s.elapsed + 1000 / hz >= target).length;
+    const displayMs = displayBudgetMs(this.hardware());
+    const late = cold.filter((s) => s.elapsed + displayMs >= target).length;
     report.textContent =
       prefix +
       summary +
-      (hz > 0
-        ? " Adding one " +
-          hz +
-          " Hz interval gives " +
-          late +
-          (late === 1 ? " modeled miss." : " modeled misses.")
-        : "") +
+      (this.scanout.checked
+        ? " Adding two " + hz + " Hz intervals for refresh and scanout gives "
+        : " Adding one " + hz + " Hz interval gives ") +
+      late +
+      (late === 1 ? " modeled miss." : " modeled misses.") +
       (this.data[0]?.disk?.copies === 2
         ? " The second copy served " + second + " of " + reads + " reads."
         : "");
@@ -729,6 +735,7 @@ export class SpindleWidget extends RefCounted {
     const hw: Hardware = { ...fastDrives };
     for (const [key, input] of this.inputs) hw[key] = input.valueAsNumber;
     if (this.shortStroke.checked) hw.nearSeekMs = this.near.valueAsNumber;
+    if (this.scanout.checked) hw.displayIntervals = 2;
     return hw;
   }
 
@@ -912,7 +919,12 @@ export class SpindleWidget extends RefCounted {
       const costs = [
         ["Seek + rotation", plan.positioningMs * rec.rounds],
         ["Transfer", rec.transferMs],
-        ["Viewer + refresh", plan.fixedMs],
+        [
+          this.scanout.checked
+            ? "Viewer + refresh + scanout"
+            : "Viewer + refresh",
+          plan.fixedMs,
+        ],
       ] as const;
       const bar = line("div", "");
       bar.className = "cost";

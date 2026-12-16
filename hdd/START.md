@@ -30,7 +30,9 @@ On Linux with `libaio` and a compatible OpenGL 4.4 driver, also try `python -m h
 
 ## Plan your installation
 
-For a 10,000³ volume (1 TB raw), one 1920 × 1080 display and a 240 Hz refresh rate, start testing seven independent 15,000 RPM drives for XY or nine for three orthogonal panels. The model finds smaller arrays with less margin. The demo stores all nine files on one filesystem so you can try it before assigning drives.
+For a 10,000³ volume (1 TB raw), one 1920 × 1080 display and a 240 Hz refresh rate, start testing seven independent 15,000 RPM drives for XY or nine for three orthogonal panels. The demo stores all nine files on one filesystem so you can try it before assigning drives.
+
+In the calculator or **HDD** dialog, select **Add one interval for scanout** to reserve 8.33 ms at 240 Hz. Half covers the wait for refresh and half allows the scan to reach the bottom of the screen. The default reserves only the first 4.17 ms and gives smaller drive counts. In **latency.html** select **Wait + scanout** and enter your display rate to check saved measurements against the larger allowance.
 
 Open `spindles.html` directly in a browser. It needs no installation or running server. Set the volume dimensions or choose **Read dimensions from file** for a NumPy, Precomputed, Zarr or packed image. Check the voxel size, layout, refresh rate and drive assumptions. Select a drive count to see its timing estimate, required space and packer command. On Linux, expand **Test a candidate drive before packing** to check the read budget on existing data. On the actual machine, replace the example mount paths with independent disks.
 
@@ -38,12 +40,12 @@ Open `latency.html` to inspect saved jump times. For example, record `python -m 
 
 Open [the local guide](hdd/README.md) at **Size the array**. The earlier source-build steps are already done. Use the **HDD** dialog to compare layouts at your display resolution and drive speeds. A 30 ms result is a hardware target. The built-in tests stop at GPU completion and exclude display refresh and scanout.
 
-To test real disks, run the following on Linux with EGL, changing the pack, screen and refresh rate to match your installation. Add `--mapped` if you use it in the local window. Open the resulting file in `latency.html`. This runs 1,000 jumps in each of four workloads. It returns a failure status if the OS cannot confirm independent HDDs and storage reads, or a jump misses the budget with one refresh interval.
+To test real disks, run the following on Linux with EGL, changing the pack, screen and refresh rate to match your installation. Add `--mapped` if you use it in the local window. Open the resulting file in `latency.html`. This runs 1,000 jumps in each of four workloads. It returns a failure status if the OS cannot confirm independent HDDs and storage reads, or a jump misses the budget including the two display intervals.
 
 ```sh
 python -m hdd benchmark /data/volume-hdd --suite --direct --verify \
   --count 1000 --screen 1920x1080 --refresh-hz 240 --target-ms 30 \
-  --require-hdd --require-target --output array-test.json
+  --include-scanout --require-hdd --require-target --output array-test.json
 ```
 
 The optional terminal planner uses Node 24. The browser benchmarks also need `npm install` and `npx playwright install chromium` in this folder. For the TypeScript source, build instructions and full unit tests, see [the fork](https://github.com/boergens/neuroglancer/tree/instant-access). The archive's source revision is recorded in `REVISION`.

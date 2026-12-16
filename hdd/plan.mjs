@@ -28,6 +28,7 @@ const help = `Estimate independent spindles for an 8-bit isotropic volume.
   --profile 15k|7200       select a starting profile (default 15k)
   --target-ms 30           strict latency target
   --refresh-hz 240         display refresh
+  --include-scanout        add a second display interval for scanout
   --software-ms 7          time outside drive service and refresh
   --drive-tb 0.9           usable space on each drive
   --rpm 15000              drive speed
@@ -71,6 +72,7 @@ function main() {
       views: { type: "string", default: "xy" },
       grid: { type: "string" },
       mirrored: { type: "boolean" },
+      "include-scanout": { type: "boolean" },
       block: { type: "string" },
       tile: { type: "string" },
       optimize: { type: "boolean" },
@@ -92,6 +94,7 @@ function main() {
   if (!["15k", "7200"].includes(a.profile))
     throw new Error("Use --profile 15k or 7200");
   const hardware = { ...(a.profile === "15k" ? fastDrives : capacityDrives) };
+  if (a["include-scanout"]) hardware.displayIntervals = 2;
   for (const [arg, key] of Object.entries(overrides))
     if (a[arg] !== undefined) hardware[key] = Number(a[arg]);
   const copies = a.mirrored ? 2 : 1;
@@ -262,7 +265,10 @@ function main() {
   console.log(
     "Includes " +
       hardware.softwareMs +
-      " ms for software and one refresh at " +
+      " ms for software and " +
+      (a["include-scanout"]
+        ? "two intervals for refresh and scanout at "
+        : "one refresh at ") +
       hardware.refreshHz +
       " Hz. Test on the actual hardware.",
   );

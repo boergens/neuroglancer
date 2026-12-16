@@ -114,8 +114,22 @@ try {
     "0",
   ]);
   assert.equal(await levels.last().locator("td").last().textContent(), "1");
-  await page.locator("#display").selectOption("240");
+  const hz = page.locator("#hz");
+  assert(await hz.isDisabled());
+  await page.locator("#display").selectOption("1");
   assert.equal(await levels.first().locator("td").last().textContent(), "1");
+  assert.match(await page.locator("#on-time").textContent(), /2 of 4/);
+  await page.locator("#display").selectOption("2");
+  assert.equal(await levels.first().locator("td").last().textContent(), "2");
+  assert.match(await page.locator("#on-time").textContent(), /1 of 4/);
+  assert.match(
+    await page.locator("#method").textContent(),
+    /8\.33 ms for refresh and scanout/,
+  );
+  await hz.fill("0");
+  assert(await page.locator("#save").isDisabled());
+  assert.match(await page.locator("#error").textContent(), /refresh rate/);
+  await hz.fill("480");
   assert.match(await page.locator("#on-time").textContent(), /2 of 4/);
   await page.locator("#target").fill("40");
   assert.match(await page.locator("#on-time").textContent(), /4 of 4/);
@@ -136,7 +150,8 @@ try {
   await page.goto(pathToFileURL(saved).href);
   assert.equal(await page.locator("#run").inputValue(), "1");
   assert.equal(await page.locator("#target").inputValue(), "40");
-  assert.equal(await page.locator("#display").inputValue(), "240");
+  assert.equal(await page.locator("#display").inputValue(), "2");
+  assert.equal(await hz.inputValue(), "480");
   assert.match(await page.locator("#on-time").textContent(), /1 of 2/);
   await page.locator("#run").selectOption("0");
   assert.equal(await timingRows.count(), 8);
@@ -157,6 +172,48 @@ try {
   await page.getByRole("alert").waitFor();
   assert.match(await page.getByRole("alert").textContent(), /GPU benchmark/);
   assert.equal(await page.locator("#run option").count(), 2);
+  for (const browserRun of [false, true]) {
+    await page.goto(pathToFileURL(file).href);
+    const native = input(
+      "Local",
+      {
+        screen: [1920, 1080],
+        gpu: "Test GPU",
+        count: 1,
+        target_ms: 20,
+        refresh_hz: 240,
+        display_intervals: 2,
+      },
+      [{ reads: 1, ms: 13 }],
+    );
+    const web = input(
+      "Web",
+      {
+        viewport: { width: 1920, height: 1080 },
+        targetMs: 25,
+        refreshHz: 120,
+      },
+      [{ reads: 1, fence: 13 }],
+    );
+    await page
+      .locator("#files")
+      .setInputFiles(browserRun ? [web, native] : [native, web]);
+    await page.locator("#results").waitFor();
+    await page.locator("#run").selectOption("1");
+    assert.equal(
+      await page.locator("#target").inputValue(),
+      browserRun ? "25" : "20",
+    );
+    assert.equal(
+      await page.locator("#display").inputValue(),
+      browserRun ? "1" : "2",
+    );
+    assert.equal(await hz.inputValue(), browserRun ? "120" : "240");
+    assert.match(
+      await page.locator("#on-time").textContent(),
+      browserRun ? /1 of 1/ : /0 of 1/,
+    );
+  }
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

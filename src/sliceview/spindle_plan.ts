@@ -54,7 +54,18 @@ export interface Hardware {
   controllerGB: number;
   softwareMs: number;
   refreshHz: number;
+  // One interval to wait for refresh, optionally a second for scanout.
+  displayIntervals?: number;
   targetMs: number;
+}
+
+export function displayBudgetMs({
+  refreshHz,
+  displayIntervals = 1,
+}: Pick<Hardware, "refreshHz" | "displayIntervals">) {
+  if (displayIntervals !== 1 && displayIntervals !== 2)
+    throw new Error("Choose one or two display intervals.");
+  return (1000 * displayIntervals) / refreshHz;
 }
 
 /** Use the same conservative rounding for live timings and saved trials.
@@ -223,7 +234,7 @@ export function spindlePlan(
   }
   const sizes = pyramid(size, tile);
   const hw = hardware;
-  const fixedMs = hw.softwareMs + 1000 / hw.refreshHz;
+  const fixedMs = hw.softwareMs + displayBudgetMs(hw);
   const near = hw.nearSeekMs;
   const views = [...new Set(panels.map((p) => p.plane))];
   if (views.length !== panels.length)

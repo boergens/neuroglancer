@@ -318,6 +318,11 @@ def main():
         help="Include one modeled display interval in the --require-target check",
     )
     bench.add_argument(
+        "--include-scanout",
+        action="store_true",
+        help="With --refresh-hz, add a second display interval for scanout",
+    )
+    bench.add_argument(
         "--require-hdd",
         action="store_true",
         help="Require direct reads and a distinct reported HDD per file, without simulation",
@@ -365,6 +370,8 @@ def main():
         help="Enable the local OpenGL section window from the HDD dialog",
     )
     args = parser.parse_args()
+    if getattr(args, "include_scanout", False) and args.refresh_hz is None:
+        parser.error("--include-scanout needs --refresh-hz")
     if getattr(args, "suite", False) and (
         args.zoom != "mixed" or args.max_reads or args.alternate_ends
     ):

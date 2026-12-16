@@ -31,6 +31,7 @@ const { values: args } = parseArgs({
     "mixed-edges": { type: "boolean" },
     "target-ms": { type: "string", default: "30" },
     "refresh-hz": { type: "string" },
+    "include-scanout": { type: "boolean" },
     "require-target": { type: "boolean" },
     "require-hdd": { type: "boolean" },
     burst: { type: "string", default: "0" },
@@ -46,6 +47,9 @@ const viewport = { width: +args.width, height: +args.height };
 const targetMs = Number(args["target-ms"]);
 const refreshHz =
   args["refresh-hz"] === undefined ? undefined : Number(args["refresh-hz"]);
+if (args["include-scanout"] && refreshHz === undefined)
+  throw new Error("--include-scanout needs --refresh-hz");
+const displayIntervals = args["include-scanout"] ? 2 : 1;
 const burst = Number(args.burst);
 if (
   !Number.isFinite(targetMs) ||
@@ -319,7 +323,9 @@ function summarize(rows) {
     modeledMissesWithRefresh:
       refreshHz === undefined
         ? undefined
-        : rows.filter((r) => r.fence + 1000 / refreshHz >= targetMs).length,
+        : rows.filter(
+            (r) => r.fence + (1000 * displayIntervals) / refreshHz >= targetMs,
+          ).length,
     mirrorWins: rows.reduce((n, r) => n + r.mirrorWins, 0),
     readErrors: rows.reduce((n, r) => n + r.readErrors, 0),
     blitted: rows.filter((r) => r.blitted).length,
@@ -592,6 +598,7 @@ try {
     viewport,
     targetMs,
     refreshHz,
+    displayIntervals: refreshHz === undefined ? undefined : displayIntervals,
     burst,
     seed: +args.seed,
     zoom: args.zoom,

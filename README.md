@@ -4,16 +4,16 @@ This fork adds fast random jumps through isotropic 8-bit image volumes. It packs
 
 Click **Jump** or press **J** to enter X Y Z and an optional zoom in voxels per pixel. Press **Alt+J** for a random position and zoom. For the shortest path, choose **HDD → Open fullscreen** to use the same controls in a local OpenGL window. **Esc** returns to the browser. The [setup and measurements guide](hdd/README.md) covers the drive layout, timing model and measured misses. No physical array has been verified to meet 30 ms on every jump. The upstream web demo below runs the original viewer.
 
-**How many drives?** For a 10,000³ image (1 TB raw) at 1920 × 1080 and 240 Hz, the planner estimates at least four 15,000 RPM drives for one XY view or six for three orthogonal panels. I would test **seven or nine** respectively for more time to absorb slow reads. [Check the assumptions and packing options](hdd/README.md#how-many-spindles) for your screen and volume. A 1 mm cube at 20 nm already needs 125 TB before packing.
+**How many drives?** For a 10,000³ image (1 TB raw) at 1920 × 1080 and 240 Hz, I would test **seven 15,000 RPM drives for one XY view or nine for three orthogonal panels**. These are the smallest arrays the planner finds when you select **Add one interval for scanout**. The default budget includes just the wait for refresh and gives four or six respectively. [Check the assumptions and packing options](hdd/README.md#how-many-spindles) for your screen and volume. A 1 mm cube at 20 nm already needs 125 TB before packing.
 
-**How fast was it?** In [two 4,000-jump tests](hdd/README.md#combined-workload-results), p95 GPU completion was 18.12 ms for XY and 18.04 ms for three panels. Adding one 240 Hz interval put one XY jump at 30.10 ms. The remaining 7,999 stayed under 30 ms. These tests used direct reads from two NVMe devices with simulated 15,000 RPM delays. [Longer runs on packs larger than RAM](hdd/README.md#larger-than-ram) also show misses before refresh.
+**How fast was it?** In [two 4,000-jump tests](hdd/README.md#combined-workload-results), p95 GPU completion was 18.12 ms for XY and 18.04 ms for three panels. With one 240 Hz interval for refresh, 7,999 jumps stayed under 30 ms. Allowing a second interval for scanout gave 7,979 under 30 ms and all 8,000 under 35 ms. These tests used direct reads from two NVMe devices with simulated 15,000 RPM delays. [Longer runs on packs larger than RAM](hdd/README.md#larger-than-ram) also show misses before refresh.
 
 Press **T**, **Shift+T** and **Ctrl+T** in the local window to time mixed zooms, peak reads and scale changes. **HDD** uses your measured viewer cost to estimate spindles for the tested layout. Press **L** for [physical screen timing](hdd/README.md#time-live-jumps-on-a-real-screen).
 
 Try the planner with Node 24, even before installing dependencies.
 
 ```sh
-node hdd/plan.mjs --size 10000x10000x10000 --views xy,xz,yz --panel 960x540 --optimize
+node hdd/plan.mjs --size 10000x10000x10000 --views xy,xz,yz --panel 960x540 --optimize --include-scanout
 ```
 
 Build the viewer and open a small generated volume on Linux or macOS. Open the local URL printed by the last command.

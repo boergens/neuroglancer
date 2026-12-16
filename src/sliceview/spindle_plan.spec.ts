@@ -20,6 +20,29 @@ function panel(plane: Plane, width = 1920, height = 1080): PanelSize {
 const three = (["xy", "xz", "yz"] as Plane[]).map((p) => panel(p, 960, 540));
 
 describe("independent spindle planning", () => {
+  it("reserves a second interval for scanout in sizing and probe budgets", () => {
+    const hw = { ...fastDrives, displayIntervals: 2 };
+    const xy = compareBlockOptions(blockOptions(size, [panel("xy")], hw));
+    expect(xy[0].spindles).toBe(7);
+    expect(xy[0].latencyMs).toBeCloseTo(29.79, 2);
+    const triple = compareBlockOptions(blockOptions(size, three, hw));
+    expect(triple[0].spindles).toBe(9);
+    expect(triple[0].latencyMs).toBeCloseTo(29.16, 2);
+    const plan = spindlePlan(size, three, ["full", 384], 128, hw);
+    expect(plan.fixedMs).toBeCloseTo(7 + 2000 / 240);
+    expect(driveTest(plan)?.command).toContain("--budget-ms 14.666 ");
+    expect(
+      spindlePlan(size, three, ["full", 384], 128, { ...hw, refreshHz: 480 })
+        .fixedMs,
+    ).toBe(spindlePlan(size, three, ["full", 384], 128, fastDrives).fixedMs);
+    expect(() =>
+      spindlePlan(size, three, ["full", 384], 128, {
+        ...hw,
+        displayIntervals: 3,
+      }),
+    ).toThrow(/one or two/);
+  });
+
   it("sizes the viewer budget from complete per-jump overhead samples", () => {
     const costs = [8.21, ...Array(19).fill(3.22)];
     expect(viewerBudgets(costs)).toEqual({ max: 8.3, p95: 3.3 });

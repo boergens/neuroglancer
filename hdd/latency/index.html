@@ -60,7 +60,9 @@ python -m hdd benchmark PACK --direct --compare-ram --verify --count 500 --outpu
         >
         <p>
           Use <b>Save report</b> to keep a copy with timing data and hardware
-          descriptions. It excludes voxel coordinates and image data.
+          descriptions. It excludes voxel coordinates and image data. The first
+          file sets the initial deadline and display allowance when available.
+          All measurements share these settings for comparison.
         </p>
       </section>
       <section id="results" hidden>
@@ -78,16 +80,19 @@ python -m hdd benchmark PACK --direct --compare-ram --verify --count 500 --outpu
           <label
             >Display allowance<select id="display">
               <option value="0">GPU only</option>
-              <option value="60">+ 1 interval at 60 Hz</option>
-              <option value="90">+ 1 interval at 90 Hz</option>
-              <option value="120">+ 1 interval at 120 Hz</option>
-              <option value="144">+ 1 interval at 144 Hz</option>
-              <option value="165">+ 1 interval at 165 Hz</option>
-              <option value="240">+ 1 interval at 240 Hz</option>
-              <option value="360">+ 1 interval at 360 Hz</option>
-              <option value="480">+ 1 interval at 480 Hz</option>
+              <option value="1">Wait for refresh</option>
+              <option value="2">Wait + scanout</option>
             </select></label
           >
+          <label
+            >Refresh (Hz)<input
+              id="hz"
+              type="number"
+              required
+              min="1"
+              step="any"
+              value="240"
+          /></label>
         </div>
         <p id="conditions"></p>
         <div class="panel">
@@ -171,9 +176,10 @@ python -m hdd benchmark PACK --direct --compare-ram --verify --count 500 --outpu
       </section>
       <footer>
         All timing calculations run locally. A deadline miss includes a jump
-        finishing exactly at the deadline. A display allowance adds one fixed
-        refresh interval to each observation. Physical scanout, input delay and
-        panel response are unmeasured.
+        finishing exactly at the deadline. Wait for refresh adds one full
+        interval. Wait + scanout adds two, allowing time for the scan to reach
+        the bottom of the screen. Input delay, physical scanout and panel
+        response were not measured.
       </footer>
     </main>
     <script type="application/json" id="measurements">

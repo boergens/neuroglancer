@@ -484,10 +484,12 @@ async def benchmark(args):
                 ),
             }
         if args.refresh_hz is not None:
-            interval = 1000 / args.refresh_hz
+            intervals = 2 if args.include_scanout else 1
+            display_ms = 1000 * intervals / args.refresh_hz
             report["refresh_hz"] = args.refresh_hz
+            report["display_intervals"] = intervals
             report["modeled_misses_with_refresh"] = sum(
-                t + interval >= args.target_ms for t in elapsed
+                t + display_ms >= args.target_ms for t in elapsed
             )
         if args.suite:
             report["workloads"] = {}
@@ -503,7 +505,7 @@ async def benchmark(args):
                 )
                 if args.refresh_hz is not None:
                     group["modeled_misses_with_refresh"] = sum(
-                        t + interval >= args.target_ms for t in times
+                        t + display_ms >= args.target_ms for t in times
                     )
                 report["workloads"][name] = group
         print(json.dumps(report, indent=2))
